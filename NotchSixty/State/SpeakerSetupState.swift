@@ -1,0 +1,152 @@
+import Foundation
+
+// E39 S6e: one value for a speaker setup. Pure and rate-free: no engine access except `capture`, no Core Audio, no
+// callers yet (S6f adds `commit`). The setup of one or more DACs is spread over nine places today; this value holds
+// every piece that decides how the outputs are wired, so one check (`SpeakerSetupPlanner`) and one write can cover it.
+// Processing choices (EQ, dynamics, gain) are not part of it.
+
+/// One piece of a setup. *Not captured* is different from *none*: a part that was not captured is never written, while a
+/// captured `nil` (no group, no routing) is written as "none". Encoded as `{"captured": false}` or
+/// `{"captured": true, "value": ...}`, so a stored value keeps the difference.
+enum SetupPart<Value: Codable & Equatable & Sendable>: Codable, Equatable, Sendable {
+    case notCaptured
+    case captured(Value)
+
+    var isCaptured: Bool { if case .captured = self { return true } else { return false } }
+    var value: Value? { if case .captured(let value) = self { return value } else { return nil } }
+
+    private enum CodingKeys: String, CodingKey { case captured, value }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self = try c.decode(Bool.self, forKey: .captured) ? .captured(try c.decode(Value.self, forKey: .value)) : .notCaptured
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .notCaptured: try c.encode(false, forKey: .captured)
+        case .captured(let value):
+            try c.encode(true, forKey: .captured)
+            try c.encode(value, forKey: .value)
+        }
+    }
+}
+
+/// What a setup holds. Each part is `SetupPart`; an optional inside a part is a real "none".
+struct SpeakerSetupState: Codable, Equatable, Sendable {
+    static let currentSchemaVersion = 1
+
+    var schemaVersion: Int = SpeakerSetupState.currentSchemaVersion
+    /// The device the engine plays through (the leader of a group).
+    var selectedOutputUID: SetupPart<String?> = .notCaptured
+    /// The output the Playback System remembers (`PlaybackSystemState.associatedOutputUID`).
+    var associatedOutputUID: SetupPart<String?> = .notCaptured
+    /// The output group; nil is a single device.
+    var group: SetupPart<OutputGroup?> = .notCaptured
+    var arrangement: SetupPart<SystemArrangement?> = .notCaptured
+    var routing: SetupPart<SpeakerRoutingConfiguration?> = .notCaptured
+    var bass: SetupPart<BassManagementConfiguration> = .notCaptured
+    var outputDeviceProfile: SetupPart<OutputDeviceProfileConfiguration?> = .notCaptured
+    /// The stereo alignment the arrangement compiles to (mono bass filter and speaker feed trims).
+    var stereoAlignment: SetupPart<StereoBassAlignment?> = .notCaptured
+    var roomCorrection: SetupPart<RoomCorrectionConfiguration> = .notCaptured
+    var roomCorrectionCalibration: SetupPart<RoomCorrectionCalibrationSummary?> = .notCaptured
+
+    init() {}
+
+    /// A decode refuses a version this build does not know (it never reads a newer value as if it were its own).
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let version = try c.decode(Int.self, forKey: .schemaVersion)
+        guard version >= 1, version <= Self.currentSchemaVersion else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .schemaVersion, in: c, debugDescription: "unsupported speaker setup schema \(version)")
+        }
+        schemaVersion = version
+        func part<T: Codable & Equatable & Sendable>(_ key: CodingKeys) throws -> SetupPart<T> {
+            try c.decodeIfPresent(SetupPart<T>.self, forKey: key) ?? .notCaptured
+        }
+        selectedOutputUID = try part(.selectedOutputUID)
+        associatedOutputUID = try part(.associatedOutputUID)
+        group = try part(.group)
+        arrangement = try part(.arrangement)
+        routing = try part(.routing)
+        bass = try part(.bass)
+        outputDeviceProfile = try part(.outputDeviceProfile)
+        stereoAlignment = try part(.stereoAlignment)
+        roomCorrection = try part(.roomCorrection)
+        roomCorrectionCalibration = try part(.roomCorrectionCalibration)
+    }
+
+    /// The group in effect: the stored group, else the arrangement's, else the routing's (the order the engine uses).
+    /// nil when none is captured or the setup is a single device (a group of one is no group).
+    var effectiveGroup: OutputGroup? {
+        if let group = group.value ?? nil, !group.isSingleDevice { return group }
+        if let arrangement = arrangement.value ?? nil, !arrangement.outputs.group.isSingleDevice {
+            return arrangement.outputs.group
+        }
+        if let routing = routing.value ?? nil, let group = routing.outputGroup, !group.isSingleDevice { return group }
+        return nil
+    }
+
+    /// Every device the setup plays through: the group's members, else the selected output.
+    var deviceUIDs: [String] {
+        if let group = effectiveGroup { return group.orderedForTransport.map(\.deviceUID) }
+        if let arrangement = arrangement.value ?? nil { return arrangement.outputs.group.deviceUIDs }
+        return (selectedOutputUID.value ?? nil).map { [$0] } ?? []
+    }
+
+    /// The part values of `base` with every part this value captured written over them. A part this value did not
+    /// capture keeps `base`'s. Used by the planner so the target is always complete.
+    func overlaid(on base: SpeakerSetupState) -> SpeakerSetupState {
+        var result = base
+        if selectedOutputUID.isCaptured { result.selectedOutputUID = selectedOutputUID }
+        if associatedOutputUID.isCaptured { result.associatedOutputUID = associatedOutputUID }
+        if group.isCaptured { result.group = group }
+        if arrangement.isCaptured { result.arrangement = arrangement }
+        if routing.isCaptured { result.routing = routing }
+        if bass.isCaptured { result.bass = bass }
+        if outputDeviceProfile.isCaptured { result.outputDeviceProfile = outputDeviceProfile }
+        if stereoAlignment.isCaptured { result.stereoAlignment = stereoAlignment }
+        if roomCorrection.isCaptured { result.roomCorrection = roomCorrection }
+        if roomCorrectionCalibration.isCaptured { result.roomCorrectionCalibration = roomCorrectionCalibration }
+        return result
+    }
+
+    /// The speaker lanes fed by the bass-managed subwoofer lanes of a routing.
+    static func subLaneCount(_ routing: SpeakerRoutingConfiguration?) -> Int {
+        guard let routing, routing.enabled else { return 0 }
+        return Set(routing.speakers.filter { $0.source.kind == .sub }.map(\.source.index)).count
+    }
+}
+
+extension SpeakerSetupState {
+    /// The one capture. Every part is read from the engine, or, where the engine does not hold it (the arrangement and
+    /// the calibration summary), from the selected Playback System. Nothing is left "not captured".
+    @MainActor
+    static func capture(engine: AudioIOEngine, profiles: ProductProfileController) -> SpeakerSetupState {
+        var state = SpeakerSetupState()
+        let stored = profiles.selectedSystemProfile?.state
+        let arrangement = stored?.systemArrangement
+        let routing = engine.speakerRoutingConfiguration
+        state.selectedOutputUID = .captured(engine.routeConfiguration.selectedOutputUID)
+        state.associatedOutputUID = .captured(stored?.associatedOutputUID)
+        // A single device is no group; a group lives in the arrangement, else in a routing-only system's routing.
+        let group = arrangement?.outputs.group ?? routing?.outputGroup
+        state.group = .captured(group?.isSingleDevice == false ? group : nil)
+        state.arrangement = .captured(arrangement)
+        state.routing = .captured(routing)
+        state.bass = .captured(engine.bassManagementConfiguration)
+        state.outputDeviceProfile = .captured(engine.outputDeviceProfileConfiguration)
+        var alignment: StereoBassAlignment?
+        if let arrangement, case .success(let compiled) = SystemArrangementCompiler.compile(
+            arrangement, preserving: engine.outputDeviceProfileConfiguration, allowsOutputGroups: true) {
+            alignment = compiled.stereoAlignment
+        }
+        state.stereoAlignment = .captured(alignment)
+        state.roomCorrection = .captured(engine.roomCorrectionConfiguration)
+        state.roomCorrectionCalibration = .captured(stored?.roomCorrectionCalibration)
+        return state
+    }
+}
