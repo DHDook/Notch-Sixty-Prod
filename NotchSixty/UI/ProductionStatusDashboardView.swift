@@ -102,6 +102,9 @@ extension DashboardInputs {
         let correction = engine.roomCorrectionConfiguration
         i.correctionEnabled = correction.enabled
         i.correctionFilterName = correction.filter?.name
+        if FeatureFlags().isEnabled(.seatPresets) {
+            i.correctionSeatPresetName = profiles.playingCorrectionCalibration?.seatPresetName
+        }
 
         if FeatureFlags().isEnabled(.systemPages) {
             let reasons = SystemChecklistModel.outOfDateReasons(.make(engine: engine, profiles: profiles))

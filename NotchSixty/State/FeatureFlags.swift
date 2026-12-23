@@ -45,7 +45,7 @@ extension FeatureFlag {
         .upmixer, .silenceWhenOff, .crossoverSuggest,
         .distortionVsLevel, .imd, .crossoverPhaseModes, .dynamicsRestore, .restoreSeparation, .vuFaceplate, .dynamicsModes,
         .measureWithMusic,
-        .everyday, .multiDAC
+        .everyday, .multiDAC, .seatPresets
     ]
 
     /// E4 S14: the control plane renews a dead-man lease on the live anti-noise; the render path
@@ -877,5 +877,14 @@ extension FeatureFlag {
         id: "e39.multi-dac",
         title: "Multi-DAC output groups",
         epic: "E39"
+    )
+
+    /// E10 S11: named seat weightings on the Room Correction page. Each is designed once from the stored measurements
+    /// and played through the normal verified deploy. Swift only; the engine never reads it. Off: no preset card, no
+    /// preset line on the Dashboard, and stored presets are kept in the project untouched.
+    static let seatPresets = FeatureFlag(
+        id: "e10.seat-presets",
+        title: "Seat presets",
+        epic: "E10"
     )
 }

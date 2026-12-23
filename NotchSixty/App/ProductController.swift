@@ -925,6 +925,7 @@ final class ProductController: @MainActor ObservableObject {
         roomCorrectionProjects.measurementContextProvider = {
             MeasurementContext(stamp: pageProfiles.currentCalibrationStamp())
         }
+        roomCorrectionProjects.connectSeatPresetLookups()
         audioEngine.roomCorrectionFilterAdapter = { [weak self] filter, sampleRate in
             self?.roomCorrectionProjects.rateAdaptedDeploymentFilter(
                 matching: filter,

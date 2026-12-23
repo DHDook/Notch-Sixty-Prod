@@ -1,0 +1,703 @@
+import AppKit
+import SwiftUI
+import XCTest
+@testable import NotchSixty
+
+/// E10 S11 (`e10.seat-presets`): named seat weightings, designed once from the stored measurements and switched through
+/// the page's verified deploy. Real core designs through the production controllers and stores; no Core Audio session.
+@MainActor
+final class RoomCorrectionSeatPresetTests: XCTestCase {
+    private static let rates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]
+    private struct OutputCatalogFixture: OutputDeviceCataloging {
+        func outputDevices() throws -> [AudioOutputDevice] { [] }
+    }
+
+    private struct Rig {
+        let root: URL
+        let engine: AudioIOEngine
+        let profiles: ProductProfileController
+        let projects: RoomCorrectionProjectController
+        let parameters: RoomCorrectionDesignParameters
+        var seats: [UUID] = []
+
+        @MainActor var playing: RoomCorrectionConfiguration? { profiles.selectedSystemProfile?.state.roomCorrection }
+        @MainActor var summary: RoomCorrectionCalibrationSummary? {
+            profiles.selectedSystemProfile?.state.roomCorrectionCalibration
+        }
+        @MainActor func design(_ preset: RoomCorrectionSeatPreset) -> RoomCorrectionDesign? {
+            projects.designs.first { $0.id == preset.designID }
+        }
+        @MainActor func weights(_ values: [Double]) throws {
+            for (id, value) in zip(seats, values) {
+                if value > 0 { try projects.setMeasurementWeight(id: id, weight: value) }
+                try projects.setMeasurementIncluded(id: id, included: value > 0)
+            }
+        }
+    }
+
+    private let flags = FeatureFlags()
+    private var roots: [URL] = []
+
+    override func tearDown() async throws {
+        flags.resetOverrides()
+        for root in roots {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        roots = []
+    }
+
+    private func newRoot() throws -> URL {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("NotchSixty-E10S11-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        roots.append(root)
+        return root
+    }
+
+    private static func parameters(_ rate: Double) -> RoomCorrectionDesignParameters {
+        RoomCorrectionDesignParameters(
+            correctionLowHz: 40, correctionHighHz: min(16_000, rate * 0.4), smoothingOctaves: 1.0 / 6.0, maximumBoostDB: 4,
+            maximumCutDB: 8, requestedTapCount: rate > 100_000 ? 16_384 : 4_096)
+    }
+
+    private static func sweep(_ rate: Double) -> RoomCorrectionSweepSettings {
+        RoomCorrectionSweepSettings(
+            sampleRate: rate, startFrequencyHz: 20, endFrequencyHz: min(20_000, rate * 0.45), durationSeconds: 5,
+            levelDBFS: -18, leadInSeconds: 0.5, tailSeconds: 1, fadeSeconds: 0.02)
+    }
+
+    private static let microphone = RoomCorrectionMicrophone(
+        stableID: "mic-1", displayName: "Measurement Mic", manufacturer: nil, inputChannelIndex: 0, calibration: nil)
+
+    /// Each seat has its own response and an impulse response with an arrival, so every design kind is possible.
+    private static func analysis(_ rate: Double, seat: Int, at date: TimeInterval) -> RoomCorrectionMeasurementAnalysis {
+        let top = min(20_000, rate * 0.45)
+        let frequencies = (0..<256).map { 20 * pow(top / 20, Double($0) / 255) }
+        func channel(_ shift: Double) -> RoomCorrectionChannelMeasurement {
+            var impulse = [Float](repeating: 0, count: Int(0.2 * rate))
+            let arrival = Int(0.004 * rate) + seat * Int(0.0002 * rate)
+            impulse[arrival] = 1
+            impulse[arrival + Int(0.001 * rate)] = 0.4
+            return RoomCorrectionChannelMeasurement(
+                capturedAt: Date(timeIntervalSince1970: date), rawCapture: [0, Float(seat) * 0.01 + 0.2],
+                impulseResponse: impulse,
+                transferFunction: RoomCorrectionFrequencyResponse(
+                    frequenciesHz: frequencies,
+                    magnitudeDB: frequencies.map { 4 * sin(log2($0 / 20) * 1.7 + Double(seat) * 1.3 + shift) },
+                    phaseRadians: frequencies.map { _ in 0 }),
+                quality: RoomCorrectionMeasurementQuality(
+                    clipped: false, playbackPeakDBFS: -18, capturePeakDBFS: -12, estimatedNoiseFloorDBFS: -70,
+                    estimatedSNRDB: 60, sweepComplete: true, directArrivalSeconds: Double(arrival) / rate,
+                    usableLowHz: frequencies.first, usableHighHz: frequencies.last, warnings: []))
+        }
+        return RoomCorrectionMeasurementAnalysis(sampleRate: rate, left: channel(0), right: channel(0.4))
+    }
+
+    private static func measure(_ projects: RoomCorrectionProjectController, rate: Double, count: Int) throws -> [UUID] {
+        let ids = try (0..<count).map { seat in
+            try projects.retainMeasurement(
+                analysis(rate, seat: seat, at: Double(seat + 1)), sweep: sweep(rate), microphone: microphone,
+                name: "Seat \(seat + 1)")
+        }
+        try projects.setTarget(RoomCorrectionBuiltInTarget.flat.curve)
+        return ids
+    }
+
+    private func makeRig(rate: Double = 48_000, seats: Int = 2) throws -> Rig {
+        let root = try newRoot()
+        let engine = AudioIOEngine(deviceCatalog: OutputCatalogFixture())
+        let profiles = ProductProfileController(engine: engine, storageURL: root.appendingPathComponent("profiles-v1.json"))
+        let projects = RoomCorrectionProjectController(
+            profiles: profiles, store: RoomCorrectionProjectStore(rootDirectory: root.appendingPathComponent("Rooms")))
+        projects.seatPresetsEnabled = true
+        projects.everydayEnabled = true
+        var rig = Rig(root: root, engine: engine, profiles: profiles, projects: projects, parameters: Self.parameters(rate))
+        rig.seats = try Self.measure(projects, rate: rate, count: seats)
+        return rig
+    }
+
+    /// "Just me" (seat 1 only) and "Whole sofa" (both, 1 and 0.5).
+    private func makePresets(_ rig: Rig) async throws -> (me: RoomCorrectionSeatPreset, sofa: RoomCorrectionSeatPreset) {
+        try rig.weights([1, 0])
+        let me = try await rig.projects.saveSeatPreset(name: "Just me", kind: .levelOnly, parameters: rig.parameters)
+        try rig.weights([1, 0.5])
+        let sofa = try await rig.projects.saveSeatPreset(name: " Whole sofa ", kind: .levelOnly, parameters: rig.parameters)
+        return (me, sofa)
+    }
+
+    private func current(_ preset: RoomCorrectionSeatPreset, _ rig: Rig) throws -> RoomCorrectionSeatPreset {
+        try XCTUnwrap(rig.projects.seatPresets.first { $0.id == preset.id })
+    }
+
+    private func assertThrows(
+        line: UInt = #line, _ body: () async throws -> Void, _ check: (Error) -> Void = { _ in }
+    ) async {
+        do { try await body(); XCTFail("expected an error", line: line) } catch { check(error) }
+    }
+
+    /// The same system, files and engine with a page controller that has only just loaded the project.
+    private func opened(_ rig: Rig) -> Rig {
+        let projects = RoomCorrectionProjectController(profiles: rig.profiles, store: rig.projects.store)
+        projects.seatPresetsEnabled = true
+        projects.everydayEnabled = true
+        projects.prepareForUse()
+        return Rig(root: rig.root, engine: rig.engine, profiles: rig.profiles, projects: projects,
+                   parameters: rig.parameters, seats: rig.seats)
+    }
+
+    private func untilBusy(_ rig: Rig, line: UInt = #line) async {
+        for _ in 0..<10_000 where !rig.projects.seatPresetInProgress { await Task.yield() }
+        XCTAssertTrue(rig.projects.seatPresetInProgress, "it never waited", line: line)
+    }
+
+    private func assertOutOfDate(_ preset: RoomCorrectionSeatPreset, _ rig: Rig, says text: String, line: UInt = #line) async throws {
+        let live = try current(preset, rig)
+        XCTAssertTrue(rig.projects.seatPresetReasons(live).contains { $0.contains(text) },
+                      "\(rig.projects.seatPresetReasons(live))", line: line)
+        let playing = rig.playing, summary = rig.summary
+        await assertThrows(line: line, { try await rig.projects.useSeatPreset(id: preset.id) }) {
+            guard case .outOfDate(_, let reasons)? = $0 as? RoomCorrectionSeatPresetError else { return XCTFail("\($0)", line: line) }
+            XCTAssertTrue(reasons.contains { $0.contains(text) }, "\(reasons)", line: line)
+        }
+        XCTAssertEqual(rig.playing, playing, "nothing was played", line: line)
+        XCTAssertEqual(rig.summary, summary, line: line)
+    }
+
+    // MARK: Design once, switch without designing
+
+    func testEachPresetIsDesignedOnceAndASwitchPublishesItsStoredDesignUnchangedAtEveryRate() async throws {
+        for rate in Self.rates {
+            let label = "\(rate) Hz"
+            let rig = try makeRig(rate: rate)
+            try rig.weights([1, 0])
+            let plain = try await rig.projects.generateDesignOffMain(parameters: rig.parameters)
+            let (me, sofa) = try await makePresets(rig)
+            XCTAssertEqual(sofa.name, "Whole sofa", label)
+            XCTAssertNil(rig.playing?.filter, "saving plays nothing, \(label)")
+            let mine = try XCTUnwrap(rig.design(me)), whole = try XCTUnwrap(rig.design(sofa))
+            XCTAssertEqual(mine.filter.leftTaps, plain.filter.leftTaps, "the page's own design, \(label)")
+            XCTAssertEqual(mine.sampleRate, rate, label)
+            XCTAssertNotEqual(mine.filter.leftTaps, whole.filter.leftTaps, label)
+            XCTAssertEqual(mine.sourcePositions?.map(\.id), [rig.seats[0]], label)
+            XCTAssertEqual(whole.sourcePositions?.map(\.weight), [1, 0.5], label)
+
+            let designs = rig.projects.designs
+            for (preset, design) in [(me, mine), (sofa, whole), (me, mine)] {
+                try await rig.projects.useSeatPreset(id: preset.id)
+                XCTAssertEqual(rig.playing, RoomCorrectionConfiguration(enabled: true, filter: try design.deploymentFilter()), label)
+                XCTAssertEqual(rig.engine.roomCorrectionConfiguration, rig.playing, label)
+                XCTAssertEqual(rig.summary?.activeDesignID, design.id, label)
+                XCTAssertEqual(rig.summary?.seatPresetID, preset.id, label)
+                XCTAssertEqual(rig.summary?.seatPresetName, preset.name, label)
+                XCTAssertEqual(rig.projects.seatPresetStatus(preset), .playing, label)
+                XCTAssertEqual(rig.projects.designs, designs, "a switch designs nothing, \(label)")
+                XCTAssertEqual(rig.projects.positions.map(\.included), preset.id == me.id ? [true, false] : [true, true], label)
+            }
+            XCTAssertEqual(rig.projects.seatPresetStatus(sofa), .idle, label)
+        }
+    }
+
+    func testALevelAndTimingPresetPlaysItsStoredLanes() async throws {
+        let rig = try makeRig(seats: 3)
+        rig.projects.pageTimingEnabled = true
+        let cache = RoomCorrectionRateCache()
+        rig.projects.laneEnvironment = {
+            RoomCorrectionPageLaneEnvironment(
+                frontLeftLane: 0, frontRightLane: 1, programLaneCount: 2, subwooferCount: 0, sampleRates: [48_000],
+                plan: { design, rate in try cache.plan(for: design, sampleRate: rate) })
+        }
+        let timed = try await rig.projects.saveSeatPreset(name: "Timed", kind: .levelAndTiming, parameters: rig.parameters)
+        let level = try await rig.projects.saveSeatPreset(name: "Level", kind: .levelOnly, parameters: rig.parameters)
+        XCTAssertEqual(rig.design(timed)?.kind, .levelAndTiming, rig.projects.laneDesignNotice ?? "")
+        try await rig.projects.useSeatPreset(id: timed.id)
+        XCTAssertEqual(rig.playing?.lanes, rig.design(timed)?.laneInstall)
+        try await rig.projects.useSeatPreset(id: level.id)
+        XCTAssertNil(rig.playing?.lanes)
+        try await rig.projects.useSeatPreset(id: timed.id)
+        XCTAssertEqual(rig.playing?.lanes, rig.design(timed)?.laneInstall)
+        XCTAssertEqual(rig.projects.seatPresetStatus(timed), .playing)
+    }
+
+    func testTheDesignAndTheSwitchKeepTheMainThreadFree() async throws {
+        let rig = try makeRig()
+        let (me, _) = try await makePresets(rig)
+        let probe = MainThreadStallProbe()
+        probe.start()
+        _ = try await rig.projects.redesignSeatPreset(id: me.id)
+        try await rig.projects.useSeatPreset(id: me.id)
+        probe.stop()
+        XCTAssertNil(probe.failure("redesign and switch"))
+    }
+
+    // MARK: Names
+
+    func testNamesRenameAndDelete() async throws {
+        let rig = try makeRig()
+        let (me, sofa) = try await makePresets(rig)
+        await assertThrows({ _ = try await rig.projects.saveSeatPreset(name: "  ", kind: .levelOnly, parameters: rig.parameters) }) {
+            XCTAssertEqual($0 as? RoomCorrectionSeatPresetError, .emptyName)
+        }
+        await assertThrows({ _ = try await rig.projects.saveSeatPreset(name: "just ME", kind: .levelOnly, parameters: rig.parameters) }) {
+            XCTAssertEqual($0 as? RoomCorrectionSeatPresetError, .nameInUse("Just me"))
+        }
+        XCTAssertThrowsError(try rig.projects.renameSeatPreset(id: me.id, to: sofa.name))
+        try await rig.projects.useSeatPreset(id: me.id)
+        let playing = rig.playing
+        try rig.projects.renameSeatPreset(id: me.id, to: "My chair")
+        XCTAssertEqual(rig.summary?.seatPresetName, "My chair", "the Dashboard follows the rename")
+        XCTAssertEqual(rig.projects.seatPresetStatus(me), .playing)
+        try rig.projects.deleteSeatPreset(id: me.id)
+        XCTAssertEqual(rig.projects.seatPresets.map(\.id), [sofa.id])
+        XCTAssertEqual(rig.playing, playing, "deleting the playing preset keeps its correction playing")
+        XCTAssertNil(rig.summary?.seatPresetID)
+        XCTAssertNil(rig.summary?.seatPresetName)
+        XCTAssertNotNil(rig.design(me), "its design stays in the list")
+        try rig.weights([0, 0])
+        await assertThrows({ _ = try await rig.projects.saveSeatPreset(name: "Nobody", kind: .levelOnly, parameters: rig.parameters) }) {
+            XCTAssertEqual($0 as? RoomCorrectionSeatPresetError, .noWeightedSeat)
+        }
+    }
+
+    // MARK: Out of date
+
+    func testAMeasurementOrDesignChangeMarksThePresetAndARedesignClearsIt() async throws {
+        let rig = try makeRig()
+        let (me, sofa) = try await makePresets(rig)
+        try await rig.projects.useSeatPreset(id: sofa.id)
+        let playing = rig.playing
+
+        let added = try rig.projects.retainMeasurement(
+            Self.analysis(48_000, seat: 2, at: 9), sweep: Self.sweep(48_000), microphone: Self.microphone, name: "Seat 3")
+        try await assertOutOfDate(me, rig, says: "A position was added.")
+        let redesigned = try await rig.projects.redesignSeatPreset(id: me.id)
+        XCTAssertEqual(rig.projects.seatPresetReasons(redesigned), [])
+        XCTAssertEqual(redesigned.seats.first { $0.id == added }?.included, false, "a new position is left out")
+        XCTAssertEqual(rig.design(redesigned)?.sourcePositions?.map(\.id), [rig.seats[0]])
+        XCTAssertEqual(rig.playing, playing, "a redesign plays nothing")
+
+        try rig.projects.deleteDesign(id: try XCTUnwrap(redesigned.designID))
+        try await assertOutOfDate(me, rig, says: "Its design was deleted.")
+        try await assertOutOfDate(sofa, rig, says: "A position was added.")
+
+        // The playing preset, redesigned: what plays is the earlier design until it is played again.
+        let sofaAgain = try await rig.projects.redesignSeatPreset(id: sofa.id)
+        XCTAssertEqual(rig.projects.seatPresetStatus(sofaAgain), .playingEarlierDesign)
+        XCTAssertEqual(rig.playing, playing)
+        try await rig.projects.useSeatPreset(id: sofa.id)
+        XCTAssertEqual(rig.projects.seatPresetStatus(sofaAgain), .playing)
+
+        // Measured again: same position, another capture.
+        var project = try XCTUnwrap(rig.projects.project)
+        project.measurements[0].left.capturedAt = Date(timeIntervalSince1970: 99)
+        try rig.projects.persistAndPublish(project)
+        try await assertOutOfDate(sofa, rig, says: "A position was measured again.")
+    }
+
+    func testASystemChangeMarksThePresetAndATargetChangeIsOnlyANote() async throws {
+        let rig = try makeRig()
+        let (me, sofa) = try await makePresets(rig)
+        try await rig.projects.useSeatPreset(id: sofa.id)
+        XCTAssertNil(rig.projects.seatPresetTargetNote(me))
+        try rig.projects.setTarget(RoomCorrectionBuiltInTarget.allCases.first { $0 != .flat }!.curve)
+        XCTAssertNotNil(rig.projects.seatPresetTargetNote(me))
+        XCTAssertEqual(rig.projects.seatPresetReasons(me), [], "it keeps the target it was made with")
+        try await rig.projects.useSeatPreset(id: me.id)
+
+        var bass = rig.engine.bassManagementConfiguration
+        let original = bass
+        bass.frequencyHz += 20
+        try rig.profiles.replaceSelectedSystemBassManagement(bass)
+        XCTAssertFalse(rig.projects.seatPresetReasons(sofa).isEmpty, "another crossover")
+        try await assertOutOfDate(sofa, rig, says: "The crossover changed.")
+        try rig.profiles.replaceSelectedSystemBassManagement(original)
+        XCTAssertEqual(rig.projects.seatPresetReasons(sofa), [], "put back, it fits again")
+    }
+
+    // MARK: Refused and failed switches
+
+    func testAPlaybackSystemChangeDuringASwitchOrDesignWritesNothing() async throws {
+        let rig = try makeRig()
+        let (me, sofa) = try await makePresets(rig)
+        try await rig.projects.useSeatPreset(id: sofa.id)
+        let home = try XCTUnwrap(rig.profiles.selectedSystemProfileID)
+        let other = rig.profiles.saveCurrentSystemProfile(named: "Other")
+        try rig.profiles.replaceSelectedSystemRoomCorrection(RoomCorrectionConfiguration(), calibrationSummary: nil)
+        XCTAssertEqual(rig.profiles.selectSystemProfile(home), .applied)
+        let before = rig.playing
+
+        for work in [{ try await $0.useSeatPreset(id: me.id) }, { _ = try await $0.redesignSeatPreset(id: me.id) }]
+            as [@MainActor (RoomCorrectionProjectController) async throws -> Void] {
+            // Just opened, so nothing is verified yet and the switch has to wait for it.
+            let rig = opened(rig)
+            let task = Task { @MainActor in try await work(rig.projects) }
+            await untilBusy(rig)
+            XCTAssertEqual(rig.profiles.selectSystemProfile(other), .applied)
+            await assertThrows({ try await task.value })
+            XCTAssertNil(rig.playing?.filter, "the other system got nothing")
+            XCTAssertNil(rig.summary)
+            XCTAssertEqual(rig.engine.roomCorrectionConfiguration.enabled, false)
+            XCTAssertEqual(rig.profiles.selectSystemProfile(home), .applied)
+            XCTAssertEqual(rig.playing, before, "and the first keeps what it played")
+            XCTAssertEqual(try current(me, rig).designID, me.designID)
+        }
+
+        // There and back again is a change too: the switch was for the earlier visit.
+        let again = opened(rig)
+        let task = Task { @MainActor in try await again.projects.useSeatPreset(id: me.id) }
+        await untilBusy(again)
+        _ = await rig.profiles.selectSystemProfileOffMain(other)
+        _ = await rig.profiles.selectSystemProfileOffMain(home)
+        _ = try? await task.value
+        XCTAssertTrue(rig.playing == before || rig.summary?.seatPresetID == me.id, "either whole outcome, never a mix")
+    }
+
+    func testASecondActionWhileOneRunsIsRefused() async throws {
+        let rig = try makeRig()
+        let (me, sofa) = try await makePresets(rig)
+        let task = Task { @MainActor in try await rig.projects.redesignSeatPreset(id: me.id) }
+        await untilBusy(rig)
+        await assertThrows({ try await rig.projects.useSeatPreset(id: sofa.id) }) {
+            XCTAssertEqual($0 as? RoomCorrectionSeatPresetError, .busy)
+        }
+        XCTAssertThrowsError(try rig.projects.deleteSeatPreset(id: sofa.id))
+        _ = try await task.value
+        XCTAssertFalse(rig.projects.isSeatPresetBusy)
+    }
+
+    func testAFailedSwitchKeepsTheEarlierCorrectionAndThePage() async throws {
+        let rig = try makeRig()
+        let (me, sofa) = try await makePresets(rig)
+        try await rig.projects.useSeatPreset(id: sofa.id)
+        let playing = rig.playing, summary = rig.summary, seats = rig.projects.positions.map(\.included)
+        // The profile file cannot be written, so the deploy fails after the engine accepted the filter.
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: rig.root.path)
+        await assertThrows({ try await rig.projects.useSeatPreset(id: me.id) })
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: rig.root.path)
+        XCTAssertEqual(rig.playing, playing)
+        XCTAssertEqual(rig.engine.roomCorrectionConfiguration, playing)
+        XCTAssertEqual(rig.summary, summary)
+        XCTAssertEqual(rig.projects.positions.map(\.included), seats, "the page shows what plays")
+        XCTAssertEqual(rig.projects.seatPresetStatus(sofa), .playing)
+        try await rig.projects.useSeatPreset(id: me.id)
+        XCTAssertEqual(rig.projects.seatPresetStatus(me), .playing)
+    }
+
+    // MARK: Strength and rate
+
+    func testAStrengthChangeMovesThePlayingPresetAndMarksTheOthers() async throws {
+        let rig = try makeRig()
+        let (me, sofa) = try await makePresets(rig)
+        try await rig.projects.useSeatPreset(id: me.id)
+        try rig.weights([1, 0.7])   // edited since: must not reach what plays
+        try await rig.projects.setCorrectionStrength(0.5)
+        let moved = try current(me, rig)
+        XCTAssertNotEqual(moved.designID, me.designID)
+        XCTAssertEqual(rig.projects.seatPresetStatus(moved), .playing)
+        XCTAssertEqual(rig.design(moved)?.sourcePositions?.map(\.id), [rig.seats[0]], "the preset's weights, not the page's")
+        XCTAssertEqual(rig.projects.seatPresetReasons(moved), [])
+        try await assertOutOfDate(sofa, rig, says: "strength")
+        let again = try await rig.projects.redesignSeatPreset(id: sofa.id)
+        XCTAssertEqual(rig.design(again)?.parameters.strength, 0.5)
+        try await rig.projects.useSeatPreset(id: sofa.id)
+    }
+
+    func testARateChangeUsesThePlayingPresetsOwnWeights() async throws {
+        let rig = try makeRig()
+        let (me, _) = try await makePresets(rig)
+        try await rig.projects.useSeatPreset(id: me.id)
+        let deployed = try XCTUnwrap(rig.playing?.filter)
+        let expected = try XCTUnwrap(rig.projects.rateAdaptedDeploymentFilter(matching: deployed, sampleRate: 96_000))
+        try rig.weights([0.2, 1])
+        let adapted = try XCTUnwrap(rig.projects.rateAdaptedDeploymentFilter(matching: deployed, sampleRate: 96_000))
+        XCTAssertEqual(adapted.leftTaps, expected.leftTaps, "the page's weights do not reach the playing preset")
+        XCTAssertEqual(adapted.rightTaps, expected.rightTaps)
+    }
+
+    // MARK: Storage
+
+    func testPresetsSurviveARelaunchAndAnOlderFileLoads() async throws {
+        let rig = try makeRig()
+        let older = try JSONEncoder().encode(try XCTUnwrap(rig.projects.project))
+        XCTAssertFalse(String(decoding: older, as: UTF8.self).contains("seatPresets"), "no presets, no new key")
+        XCTAssertNil(try JSONDecoder().decode(RoomCorrectionProject.self, from: older).seatPresets)
+
+        let (me, sofa) = try await makePresets(rig)
+        try await rig.projects.useSeatPreset(id: me.id)
+        let stored = rig.projects.seatPresets, playing = rig.playing
+        let profiles = ProductProfileController(
+            engine: AudioIOEngine(deviceCatalog: OutputCatalogFixture()), storageURL: rig.root.appendingPathComponent("profiles-v1.json"))
+        let projects = RoomCorrectionProjectController(profiles: profiles, store: rig.projects.store)
+        projects.seatPresetsEnabled = true
+        projects.everydayEnabled = true
+        projects.prepareForUse()
+        XCTAssertEqual(projects.seatPresets, stored)
+        XCTAssertEqual(profiles.selectedSystemProfile?.state.roomCorrection, playing)
+        XCTAssertEqual(projects.seatPresetStatus(me), .playing)
+        XCTAssertEqual(projects.seatPresetReasons(sofa), [], "a relaunch is not a change")
+        try await projects.useSeatPreset(id: sofa.id)
+        XCTAssertEqual(projects.seatPresetStatus(sofa), .playing)
+
+        // Switched off: nothing shows, every action refuses, an edit keeps the presets in the file.
+        projects.seatPresetsEnabled = false
+        XCTAssertTrue(projects.seatPresets.isEmpty)
+        await assertThrows({ try await projects.useSeatPreset(id: me.id) }) { XCTAssertEqual($0 as? RoomCorrectionSeatPresetError, .off) }
+        try projects.renameMeasurement(id: rig.seats[0], to: "Chair")
+        XCTAssertEqual(try projects.store.load(try XCTUnwrap(projects.project?.id)).seatPresets, stored)
+    }
+
+    func testPresetsBelongToTheirPlaybackSystem() async throws {
+        let rig = try makeRig()
+        let (me, _) = try await makePresets(rig)
+        try await rig.projects.useSeatPreset(id: me.id)
+        let home = try XCTUnwrap(rig.profiles.selectedSystemProfileID)
+        _ = rig.profiles.saveCurrentSystemProfile(named: "Other")
+        try rig.profiles.replaceSelectedSystemRoomCorrection(RoomCorrectionConfiguration(), calibrationSummary: nil)
+        rig.projects.prepareForUse()
+        XCTAssertTrue(rig.projects.seatPresets.isEmpty)
+        await assertThrows({ try await rig.projects.useSeatPreset(id: me.id) })
+        XCTAssertNil(rig.playing?.filter)
+        XCTAssertEqual(rig.profiles.selectSystemProfile(home), .applied)
+        rig.projects.prepareForUse()
+        XCTAssertEqual(rig.projects.seatPresetStatus(me), .playing)
+    }
+
+    func testPresetsTravelInTheBackup() async throws {
+        let rig = try makeRig()
+        let (me, _) = try await makePresets(rig)
+        try await rig.projects.useSeatPreset(id: me.id)
+        let id = try XCTUnwrap(rig.projects.project?.id)
+        func backup(_ profiles: ProductProfileController, _ room: RoomCorrectionProjectStore, _ name: String) -> NotchSixtyBackupService {
+            NotchSixtyBackupService(
+                profiles: profiles, roomStore: room,
+                labStore: SpeakerMeasurementLabSessionStore(rootDirectory: rig.root.appendingPathComponent("\(name)-lab", isDirectory: true)),
+                binauralStore: BinauralProfileAssetStore(rootURL: rig.root.appendingPathComponent("\(name)-binaural", isDirectory: true)))
+        }
+        let prefs = NotchSixtyBackupPreferences(appearance: "light", presence: "tray", volumeStepResolution: 64)
+        let data = try backup(rig.profiles, rig.projects.store, "a").exportData(preferences: prefs, appVersion: "1", appBuild: "1")
+        let profiles = ProductProfileController(
+            engine: AudioIOEngine(deviceCatalog: OutputCatalogFixture()), storageURL: rig.root.appendingPathComponent("restored.json"))
+        let store = RoomCorrectionProjectStore(rootDirectory: rig.root.appendingPathComponent("Restored"))
+        _ = try backup(profiles, store, "b").restore(data)
+        XCTAssertTrue(profiles.systemProfiles.contains { $0.state.roomCorrectionCalibration?.seatPresetID == me.id })
+        // Backup dates are whole seconds, for the captures and the presets alike.
+        let restored = RoomCorrectionProjectController(profiles: profiles, store: store)
+        restored.seatPresetsEnabled = true
+        restored.everydayEnabled = true
+        XCTAssertEqual(profiles.selectSystemProfile(try XCTUnwrap(rig.profiles.selectedSystemProfileID)), .applied)
+        restored.prepareForUse()
+        XCTAssertEqual(restored.project?.id, id)
+        XCTAssertEqual(restored.seatPresets.map(\.name), ["Just me", "Whole sofa"])
+        XCTAssertEqual(restored.seatPresets.map(\.designID), rig.projects.seatPresets.map(\.designID))
+        XCTAssertEqual(restored.seatPresets.map { restored.seatPresetReasons($0) }, [[], []], "nothing to redesign")
+        try await restored.useSeatPreset(id: restored.seatPresets[1].id)
+        XCTAssertEqual(restored.seatPresetStatus(restored.seatPresets[1]), .playing)
+    }
+
+    func testASnapshotTakenWithOnePresetComesBackAfterASwitchToAnother() async throws {
+        let rig = try makeRig()
+        rig.projects.connectSeatPresetLookups()
+        let (me, sofa) = try await makePresets(rig)
+        try await rig.projects.useSeatPreset(id: me.id)
+        let mine = rig.playing
+        let service = ConfigurationSnapshotService(
+            engine: rig.engine, profiles: rig.profiles, store: ConfigurationSnapshotStore(url: rig.root.appendingPathComponent("snapshots.json")))
+        let saved = service.save(named: "Evening")
+        try await rig.projects.useSeatPreset(id: sofa.id)
+        let whole = rig.playing
+        let before = try service.restore(saved.id)
+        XCTAssertEqual(rig.engine.roomCorrectionConfiguration, mine)
+        XCTAssertEqual(rig.profiles.captureSystemState().roomCorrectionCalibration?.seatPresetID, me.id, "a save now keeps the pair")
+        XCTAssertNotNil(rig.projects.rateAdaptedDeploymentFilter(matching: try XCTUnwrap(mine?.filter), sampleRate: 96_000))
+        XCTAssertEqual(rig.projects.seatPresetStatus(me), .playing, "the page and the Dashboard name what plays")
+        XCTAssertEqual(rig.projects.seatPresetStatus(sofa), .idle)
+        _ = try service.restore(before.id)
+        XCTAssertEqual(rig.engine.roomCorrectionConfiguration, whole)
+        XCTAssertEqual(rig.projects.seatPresetStatus(sofa), .playing)
+    }
+
+    // MARK: Undo
+
+    func testUndoPutsBackTheExactCorrectionPresetsAndWeights() async throws {
+        let rig = try makeRig()
+        let (me, sofa) = try await makePresets(rig)
+        try await rig.projects.useSeatPreset(id: sofa.id)
+        let start = rig.projects.seatPresetEditState
+        try await rig.projects.useSeatPreset(id: me.id)
+        let switched = RoomCorrectionSeatPresetEditState.step(before: start, after: rig.projects.seatPresetEditState)
+        try rig.projects.applySeatPresetEditState(switched.before)
+        XCTAssertEqual(rig.projects.seatPresetEditState, start)
+        XCTAssertEqual(rig.engine.roomCorrectionConfiguration, start.correction)
+        XCTAssertEqual(rig.projects.positions.map(\.included), [true, true])
+        try rig.projects.applySeatPresetEditState(switched.after)
+        XCTAssertEqual(rig.projects.seatPresetStatus(me), .playing)
+        XCTAssertEqual(rig.projects.positions.map(\.included), [true, false])
+
+        let named = rig.projects.seatPresetEditState
+        try rig.projects.deleteSeatPreset(id: me.id)
+        try rig.projects.applySeatPresetEditState(named)
+        XCTAssertEqual(rig.projects.seatPresets.map(\.id), [me.id, sofa.id])
+        XCTAssertEqual(rig.projects.seatPresetStatus(me), .playing)
+
+        // Refused, with nothing written: another system, or a design that is gone.
+        try rig.projects.deleteDesign(id: try XCTUnwrap(sofa.designID))
+        let playing = rig.playing
+        XCTAssertThrowsError(try rig.projects.applySeatPresetEditState(switched.before)) {
+            XCTAssertEqual($0 as? RoomCorrectionSeatPresetError, .undoUnavailable)
+        }
+        var foreign = switched.after
+        foreign.systemID = UUID()
+        XCTAssertThrowsError(try rig.projects.applySeatPresetEditState(foreign)) {
+            XCTAssertEqual($0 as? RoomCorrectionSeatPresetError, .systemChanged)
+        }
+        XCTAssertEqual(rig.playing, playing)
+    }
+
+    // MARK: Production wiring and the page
+
+    /// The user's path: weights on the Room Correction page, save, play, another preset, Cmd-Z, a snapshot, the Dashboard
+    /// line. `ProductController` builds every object as the app does.
+    func testTheRoomCorrectionPageSavesPlaysAndUndoesThroughProductionWiring() async throws {
+        flags.setEnabled(true, for: .seatPresets)
+        let rig = try OfflineSetupRig(rate: 48_000)
+        defer { rig.tearDown() }
+        let product = ProductController(audioEngine: rig.engine)
+        let projects = product.roomCorrectionProjects, profiles = product.profiles
+        XCTAssertTrue(projects.seatPresetsEnabled, "production reads the flag")
+        try projects.startNewProject()
+        let seats = try Self.measure(projects, rate: 48_000, count: 2)
+        let directory = projects.store.projectDirectory(for: try XCTUnwrap(projects.project?.id))
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let page = HostedPage(
+            ProductionRoomCorrectionWorkspace(
+                engine: rig.engine, calibration: product.calibration, projects: projects, profiles: profiles),
+            size: CGSize(width: 1_280, height: 3_000))
+        page.window.undoManager?.groupsByEvent = false
+        func wait(_ what: String, _ done: () -> Bool) async throws {
+            for _ in 0..<200 where !done() { try await Task.sleep(for: .milliseconds(50)) }
+            XCTAssertTrue(done(), what)
+            page.settle()
+        }
+
+        try projects.setMeasurementIncluded(id: seats[1], included: false)
+        XCTAssertTrue(page.setText("Just me", inField: "Seat preset name"))
+        try await wait("saved") { projects.seatPresets.count == 1 && !projects.isSeatPresetBusy }
+        try projects.setMeasurementIncluded(id: seats[1], included: true)
+        XCTAssertTrue(page.setText("Whole sofa", inField: "Seat preset name"))
+        try await wait("saved") { projects.seatPresets.count == 2 && !projects.isSeatPresetBusy }
+        XCTAssertEqual(projects.seatPresets.map(\.name), ["Just me", "Whole sofa"])
+
+        XCTAssertTrue(clickPlay(row: 0, on: page))
+        try await wait("playing") { projects.seatPresetStatus(projects.seatPresets[0]) == .playing && !projects.isSeatPresetBusy }
+        let mine = rig.engine.roomCorrectionConfiguration
+        XCTAssertEqual(mine.filter, try projects.designs.first { $0.id == projects.seatPresets[0].designID }?.deploymentFilter())
+        let snapshot = product.snapshots.save(named: "Evening")
+        XCTAssertEqual(dashboardLine(rig.engine, profiles), "Seat preset: Just me")
+
+        XCTAssertTrue(clickPlay(row: 1, on: page))
+        try await wait("switched") { projects.seatPresetStatus(projects.seatPresets[1]) == .playing && !projects.isSeatPresetBusy }
+        XCTAssertNotEqual(rig.engine.roomCorrectionConfiguration, mine)
+        XCTAssertEqual(dashboardLine(rig.engine, profiles), "Seat preset: Whole sofa")
+
+        if FeatureFlags.isEnabledProcessWide(.signalPath) {
+            XCTAssertTrue(NSApp.sendAction(Selector(("undo:")), to: page.window, from: nil))
+            page.settle()
+            XCTAssertEqual(rig.engine.roomCorrectionConfiguration, mine, "Cmd-Z plays the earlier preset")
+            XCTAssertTrue(NSApp.sendAction(Selector(("redo:")), to: page.window, from: nil))
+            page.settle()
+            XCTAssertEqual(projects.seatPresetStatus(projects.seatPresets[1]), .playing)
+        }
+        _ = try product.snapshots.restore(snapshot.id)
+        XCTAssertEqual(rig.engine.roomCorrectionConfiguration, mine, "the snapshot finds the preset's stored design")
+        XCTAssertEqual(projects.seatPresetStatus(projects.seatPresets[0]), .playing)
+    }
+
+    /// Clicks the row's Play button with a real mouse event: SwiftUI draws it without an AppKit control, just left of the
+    /// row's "More" menu.
+    private func clickPlay(row: Int, on page: HostedPage) -> Bool {
+        guard let name = page.field("Seat preset name") else { return false }
+        page.window.orderFront(nil)
+        defer { page.window.orderOut(nil) }
+        page.settle()
+        name.view.scrollToVisible(name.view.bounds.insetBy(dx: 0, dy: -250))
+        page.settle()
+        func frame(_ view: NSView) -> CGRect { view.convert(view.bounds, to: page.hosting) }
+        let menus = page.controls(of: .popup).map { frame($0.view) }
+            .filter { $0.minX > page.hosting.bounds.width * 0.8 && $0.maxY <= frame(name.view).minY }
+        guard menus.count >= 2 else { return false }
+        let menu = menus.suffix(2)[menus.count - 2 + row]
+        let point = page.hosting.convert(CGPoint(x: menu.minX - 34, y: menu.midY), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: page.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+            else { return false }
+            page.window.sendEvent(event)
+            page.settle(0.1)
+        }
+        page.settle()
+        return true
+    }
+
+    private func dashboardLine(_ engine: AudioIOEngine, _ profiles: ProductProfileController) -> String? {
+        let inputs = DashboardInputs.make(
+            engine: engine, profiles: profiles, history: SessionEventHistory(store: nil), telemetry: DashboardTelemetry(),
+            failsafeMessage: nil, usesDecibels: true)
+        return DashboardModel.cards(inputs).first { $0.id == "correction" }?.line
+    }
+
+    func testTheCardIsAbsentWithTheFlagOff() throws {
+        let rig = try OfflineSetupRig(rate: 48_000)
+        defer { rig.tearDown() }
+        for on in [false, true] {
+            let tested = try makeRig()
+            tested.projects.seatPresetsEnabled = on
+            let page = HostedPage(ProductionRoomCorrectionWorkspace(
+                engine: tested.engine, calibration: rig.microphone, projects: tested.projects, profiles: tested.profiles))
+            XCTAssertEqual(page.field("Seat preset name") != nil, on)
+        }
+    }
+
+    /// AGENTS.md section 13, with long names, every row state and the longest reason text.
+    func testThePageFitsAtBothReferenceSizes() async throws {
+        let offline = try OfflineSetupRig(rate: 48_000)
+        defer { offline.tearDown() }
+        let rig = try makeRig(seats: 6)
+        for name in ["Just me", "The whole sofa and both armchairs by the window on a Saturday evening", "Third"] {
+            try rig.weights(name == "Third" ? [1, 0.75, 0.5, 0.25, 1, 1] : [1, 0, 0, 0, 0, 0])
+            _ = try await rig.projects.saveSeatPreset(name: name, kind: .levelOnly, parameters: rig.parameters)
+        }
+        try await rig.projects.useSeatPreset(id: rig.projects.seatPresets[1].id)
+        for stale in [false, true] {
+            if stale {
+                _ = try rig.projects.retainMeasurement(
+                    Self.analysis(48_000, seat: 7, at: 70), sweep: Self.sweep(48_000), microphone: Self.microphone, name: "New")
+                var bass = rig.engine.bassManagementConfiguration
+                bass.frequencyHz += 20
+                try rig.profiles.replaceSelectedSystemBassManagement(bass)
+            }
+            for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {
+                let page = HostedPage(ProductionRoomCorrectionWorkspace(
+                    engine: rig.engine, calibration: offline.microphone, projects: rig.projects, profiles: rig.profiles), size: size)
+                XCTAssertNotNil(page.field("Seat preset name"))
+                for control in page.controls {
+                    let frame = control.view.convert(control.view.bounds, to: page.hosting)
+                    XCTAssertLessThanOrEqual(frame.maxX, size.width + 0.5, "\(control.searchText) at \(size.width)")
+                    XCTAssertGreaterThanOrEqual(frame.minX, -0.5, control.searchText)
+                }
+            }
+        }
+    }
+
+    func testTheDashboardLine() {
+        var inputs = DashboardInputs()
+        inputs.correctionFilterName = "Living room"
+        inputs.correctionSeatPresetName = "Just me"
+        func line() -> String? { DashboardModel.cards(inputs).first { $0.id == "correction" }?.line }
+        XCTAssertEqual(line(), "Living room is loaded but off", "a preset that does not play is not shown as playing")
+        inputs.correctionEnabled = true
+        XCTAssertEqual(line(), "Seat preset: Just me")
+        inputs.correctionSeatPresetName = nil
+        XCTAssertEqual(line(), "Living room")
+    }
+}

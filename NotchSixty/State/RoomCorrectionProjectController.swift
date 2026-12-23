@@ -293,6 +293,12 @@ final class RoomCorrectionProjectController: ObservableObject {
     var everydayEnabled = FeatureFlags().isEnabled(.everyday)
     /// E30 S2: bumped by every strength change, so a re-synthesis that finishes late knows it was replaced.
     var strengthRevision = 0
+    /// E10 S11: named seat weightings (`RoomCorrectionSeatPresets.swift`). A stored value so a test can set it.
+    var seatPresetsEnabled = FeatureFlags().isEnabled(.seatPresets)
+    /// True while a seat preset is designed or switched; a second action is refused.
+    @Published var seatPresetInProgress = false
+    /// The snapshot hash of each preset design already asked for (designs never change once stored).
+    var seatPresetHashes: [UUID: String] = [:]
     /// E30 S3: the live system's context, stamped on each new design while `e30.everyday` is on. Set by `ProductController`.
     var measurementContextProvider: () -> MeasurementContext? = { nil }
     /// E38 S6 (Q22): why the last design is level only although a lane kind was asked for, or nil.
@@ -808,7 +814,12 @@ final class RoomCorrectionProjectController: ObservableObject {
     }
 
     func deploymentSummary(for design: RoomCorrectionDesign) throws -> RoomCorrectionCalibrationSummary {
-        let current = try requiredProject()
+        try deploymentSummary(for: design, in: requiredProject())
+    }
+
+    func deploymentSummary(
+        for design: RoomCorrectionDesign, in current: RoomCorrectionProject
+    ) throws -> RoomCorrectionCalibrationSummary {
         guard current.designs.contains(where: { $0.id == design.id }) else {
             throw RoomCorrectionProjectControllerError.designNotFound(design.id)
         }
@@ -821,7 +832,7 @@ final class RoomCorrectionProjectController: ObservableObject {
             .flatMap { [$0.left.capturedAt, $0.right.capturedAt] }
             .max()
         let targetName = design.target?.name ?? current.target?.name ?? "Custom Target"
-        return RoomCorrectionCalibrationSummary(
+        var summary = RoomCorrectionCalibrationSummary(
             projectID: current.id,
             activeDesignID: design.id,
             measurementDate: measurementDate,
@@ -837,6 +848,10 @@ final class RoomCorrectionProjectController: ObservableObject {
             algorithmVersion: design.algorithmVersion,
             measurementContext: design.measurementContext
         )
+        let preset = seatPresetsEnabled ? current.seatPresets?.first { $0.designID == design.id } : nil
+        summary.seatPresetID = preset?.id
+        summary.seatPresetName = preset?.name
+        return summary
     }
 
     /// E38 S23 (I9, G86): what a design's prediction verification reads, gathered on the main actor.
@@ -1037,15 +1052,16 @@ final class RoomCorrectionProjectController: ObservableObject {
     /// Re-synthesizes the selected Playback System's deployed room-correction
     /// filter for another output sample rate from its stored design (same
     /// aggregate, target and parameters). Returns nil when `deployed` is not the
-    /// filter of the system's active design, or the design's source positions
-    /// no longer match the project's aggregate, so a stale design is never
-    /// silently substituted.
+    /// filter of the system's active design, or one of the design's source
+    /// positions is no longer in the project, so a stale design is never
+    /// silently substituted. With seat presets on, the design's own recorded
+    /// weights are used, whatever the page's weights are now (E10 S11).
     func rateAdaptedDeploymentFilter(
         matching deployed: RoomCorrectionFilter,
         sampleRate: Double
     ) -> RoomCorrectionFilter? {
         guard sampleRate.isFinite, sampleRate > 0,
-              let summary = profiles.selectedSystemProfile?.state.roomCorrectionCalibration,
+              let summary = profiles.playingCorrectionCalibration,
               let source = (project?.id == summary.projectID ? project : nil)
                 ?? (try? store.load(summary.projectID)),
               let design = source.designs.first(where: { $0.id == summary.activeDesignID }),
@@ -1167,7 +1183,7 @@ final class RoomCorrectionProjectController: ObservableObject {
         return (low, high)
     }
 
-    private func aggregateOrNil(
+    func aggregateOrNil(
         _ positions: [RoomCorrectionMeasurementPosition],
         generatedAt: Date
     ) throws -> RoomCorrectionAggregateResponse? {
@@ -1231,6 +1247,8 @@ final class RoomCorrectionProjectController: ObservableObject {
         of project: RoomCorrectionProject, design: RoomCorrectionDesign
     ) -> (aggregate: RoomCorrectionAggregateResponse, sourceIDs: [UUID])? {
         let stored = project.id == self.project?.id ? magnitudeSource : (try? store.loadMagnitudeSource(projectID: project.id))
+        let project = seatPresetsEnabled
+            ? ((try? designSeats(design, in: project, sourceID: stored?.id)) ?? nil) ?? project : project
         if let stored, design.sourcePositions?.contains(where: { $0.id == stored.id }) == true {
             guard let source = try? combinedSource(in: project, source: stored) else { return nil }
             return (source.combined.aggregate, [stored.id])

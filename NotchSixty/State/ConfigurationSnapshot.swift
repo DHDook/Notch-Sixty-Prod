@@ -69,6 +69,7 @@ enum ConfigurationSnapshotHash {
         _ reference: ConfigurationSnapshotCorrection, engine: AudioIOEngine, profiles: ProductProfileController
     ) -> RoomCorrectionConfiguration? {
         resolve(reference, among: [engine.roomCorrectionConfiguration] + profiles.systemProfiles.map(\.state.roomCorrection))
+            ?? profiles.storedCorrectionLookup?(reference)
     }
 
     static func hash(_ configuration: RoomCorrectionConfiguration) -> String {

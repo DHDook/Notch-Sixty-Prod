@@ -46,6 +46,7 @@ extension RoomCorrectionProjectController {
         }
         // The user switched correction off themselves: keep their choice, the new strength applies to the next design.
         if !state.roomCorrection.enabled && previous != 0 { return }
+        try showSeats(of: installed)
         // An earlier change that is still running stores its design while this one computes, which changes the
         // inputs; try again (a newer call ends this one at once).
         var made: RoomCorrectionDesign?
@@ -63,12 +64,16 @@ extension RoomCorrectionProjectController {
             try? deleteDesign(id: made.id)
             return
         }
+        // E10 S11: the playing preset follows its weights to the new strength; the others are marked for a redesign.
+        var movedPreset: RoomCorrectionSeatPreset?
         do {
+            movedPreset = try moveSeatPreset(from: installed, to: made)
             try await deploySelectedDesignOffMain()
         } catch {
+            putBackSeatPreset(movedPreset)
             try? deleteDesign(id: made.id)
             throw error
         }
-        if made.id != installed.id { try? deleteDesign(id: installed.id) }
+        if made.id != installed.id, seatPreset(for: installed) == nil { try? deleteDesign(id: installed.id) }
     }
 }

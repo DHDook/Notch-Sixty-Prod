@@ -235,11 +235,15 @@ extension RoomCorrectionProjectController {
         let parameters = withProfileStrength(rawParameters)
         laneDesignNotice = nil
         let kind = pageTimingEnabled ? requested : .levelOnly
+        let started = designInputsRevision
         guard kind.isLaneKind else {
             return try await generateDesignOffMain(parameters: parameters, name: name, createdAt: createdAt)
         }
 
         func fallback(_ reason: String) async throws -> RoomCorrectionDesign {
+            // E10 S11: a fallback after the lanes were tried designs only what was asked for, never a project or
+            // weights that changed meanwhile.
+            guard started == designInputsRevision else { throw RoomCorrectionProjectControllerError.designInputsChanged }
             laneDesignNotice = "Level and timing was not possible, so this design corrects level only. \(reason)"
             return try await generateDesignOffMain(parameters: parameters, name: name, createdAt: createdAt)
         }
