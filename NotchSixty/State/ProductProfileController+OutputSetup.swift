@@ -85,7 +85,7 @@ extension ProductProfileController {
         } catch {
             engine.setOutputGroup(previousGroup)
             if bass != previousBass { try? replaceSelectedSystemBassManagement(previousBass) }
-            try? replaceSelectedSystemSpeakerRouting(previousRouting)
+            try? replaceSelectedSystemSpeakerRouting(previousRouting, lowerHighPass: .goingBack)
             try? replaceSelectedSystemArrangement(previousArrangement)
             throw error
         }

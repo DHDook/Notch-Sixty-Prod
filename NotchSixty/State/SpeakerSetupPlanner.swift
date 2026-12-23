@@ -22,6 +22,9 @@ struct SpeakerSetupFacts: Equatable, Sendable {
     /// Settings outside the value that own the outputs when on, so no speaker routing can run beside them (G86).
     var legacyRoutingOn = false
     var headphoneProfileOn = false
+    /// G87: the user confirmed that a tweeter's high-pass goes down by more than an octave.
+    var highPassLoweringConfirmed = false
+    var highPassReferences: HighPassReferences = [:]
 }
 
 /// Why a change was refused. Each case reads as one sentence the user can act on, and names what it is about.
@@ -29,6 +32,8 @@ enum SpeakerSetupRefusal: Error, Equatable, Sendable, LocalizedError {
     case changeRunning
     /// A driver behind a crossover or high-pass would play without it. `speaker` reads like "Left tweeter".
     case crossoverLost(speaker: String)
+    /// A tweeter's high-pass goes down by more than an octave and the user has not confirmed it (G87).
+    case highPassLowered(HighPassLowering)
     case deviceNotConnected(String)
     case tooFewChannels(device: String, needed: Int, available: Int)
     case noCommonRate([String])
@@ -46,6 +51,8 @@ enum SpeakerSetupRefusal: Error, Equatable, Sendable, LocalizedError {
             return "Another change to the speaker setup is still running. Wait for it to finish."
         case .crossoverLost(let speaker):
             return "\(speaker) would play without its crossover. Change that speaker's wiring first."
+        case .highPassLowered(let lowering):
+            return lowering.message + " It was not changed: confirm it in the routing editor on the Speakers & Room page."
         case .deviceNotConnected(let device):
             return "\(device) is not connected, so the setup cannot use it. Connect it or remove it from the setup."
         case .tooFewChannels(let device, let needed, let available):
@@ -68,6 +75,8 @@ enum SpeakerSetupStopReason: String, Equatable, Sendable {
     /// Other outputs or another channel layout on the same devices: the session is built again. Given only when no other
     /// reason applies.
     case wiringChanged
+    /// The same devices with the same leader, but other settings of the group itself (G89). Also only on its own.
+    case groupChanged
 }
 
 struct SpeakerSetupPlan: Equatable, Sendable {
@@ -127,7 +136,14 @@ enum SpeakerSetupPlanner {
         if intent == .change { try checkActivation(from: from, target: target, bassOn: bassOn, facts: facts) }
 
         let unavailable = try checkDevices(target, facts: facts, intent: intent)
-        if intent == .change { try checkCrossoverKept(from: from, target: target) }
+        if intent == .change {
+            try checkCrossoverKept(from: from, target: target)
+            // With no routing left, the check above has judged every output that still plays.
+            if !facts.highPassLoweringConfirmed, routing != nil, let lowering = HighPassLoweringCheck.lowered(
+                from: enabledRouting(from), to: routing, references: facts.highPassReferences) {
+                throw SpeakerSetupRefusal.highPassLowered(lowering)
+            }
+        }
 
         let reasons = stopReasons(from: from, target: target)
         let stops = !reasons.isEmpty && facts.playback != .idle
@@ -289,14 +305,14 @@ enum SpeakerSetupPlanner {
     /// The way that filters each output. The routing compiler keeps the last way written to an endpoint as the lane's
     /// owner, and every other way or matrix entry on that endpoint is summed into the same lane before that owner's
     /// filters, so only the owner's filters are in effect.
-    private static func owners(_ routing: SpeakerRoutingConfiguration) -> [PhysicalOutputEndpoint: (RoutedSpeaker, RoutedWay)] {
+    static func owners(_ routing: SpeakerRoutingConfiguration) -> [PhysicalOutputEndpoint: (RoutedSpeaker, RoutedWay)] {
         var result: [PhysicalOutputEndpoint: (RoutedSpeaker, RoutedWay)] = [:]
         for speaker in routing.speakers { for way in speaker.ways { result[way.endpoint] = (speaker, way) } }
         return result
     }
 
     /// The sentence name of a driver: its own name ("Left Tweeter"), with the speaker's name in front when it lacks it.
-    private static func driverName(_ speaker: RoutedSpeaker, _ way: RoutedWay) -> String {
+    static func driverName(_ speaker: RoutedSpeaker, _ way: RoutedWay) -> String {
         if way.name.isEmpty { return speaker.name.isEmpty ? "A driver" : speaker.name }
         if speaker.name.isEmpty || way.name.localizedCaseInsensitiveContains(speaker.name) { return way.name }
         return "\(speaker.name) \(way.name)"
@@ -357,6 +373,13 @@ enum SpeakerSetupPlanner {
                 reasons.append(.wiringChanged)
             }
         }
+        // The session was built for the group as it was: its channel counts, offsets and resampling are not set live.
+        if reasons.isEmpty, playedGroup(from) != playedGroup(target) { reasons.append(.groupChanged) }
         return reasons
+    }
+
+    private static func playedGroup(_ state: SpeakerSetupState) -> OutputGroup? {
+        guard let group = state.effectiveGroup, !group.isSingleDevice else { return nil }
+        return group
     }
 }

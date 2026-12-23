@@ -949,8 +949,8 @@ final class AudioIOEngine {
         } else {
             replacementSwitchboard = nil
         }
-
-        stop()
+        stopForSetupChange(cause: .stop)  // E39 S6f (G61)
+        defer { endCrossoverGap() }
         stagedAudioUnitRack = replacementSwitchboard
 
         do {

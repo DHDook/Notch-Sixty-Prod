@@ -499,10 +499,13 @@ final class ProductController: @MainActor ObservableObject {
     /// normal start path, whose checks refuse a missing crossover. The engine shows a refusal's reason.
     private func installSetupChangeRestart() {
         audioEngine.transport.setupChangeRestart = { [weak self] in
-            // E39 S6f (G70): a Stop pressed while this start prepares is final. The flag ends with FC.
-            let stops = FeatureFlags().isEnabled(.multiDAC) ? self?.audioEngine.transport.userStops : nil
+            // E39 S6f (G70): a Stop pressed while this start prepares is final.
+            let stops = self?.audioEngine.transport.userStops
+            let gap = self?.audioEngine.recovery.crossoverGap.generation ?? 0
             Task { @MainActor [weak self] in
-                guard let self, audioEngine.lifecycleState == .idle else { return }
+                guard let self else { return }
+                defer { audioEngine.endCrossoverGap(ifStill: gap) }  // a start has ended it; a refused one ends it here (G61)
+                guard audioEngine.lifecycleState == .idle else { return }
                 do { try await startProcessing(unlessStoppedSince: stops) } catch { profiles.reportRestartFailure(error) }
             }
         }

@@ -27,6 +27,7 @@ final class OutputFollowCoordinatorTests: XCTestCase {
     @MainActor private final class FakeEngine: OutputFollowSwitching {
         var selectedOutputUID: String? = "a"
         var isFailed = false
+        var setupChangeRunning = false
         var rates: [String: Double] = [:]
         var runningRate: Double?
         var failApply = false
@@ -217,6 +218,22 @@ final class OutputFollowCoordinatorTests: XCTestCase {
         let note = r.coordinator.announcement
         XCTAssertEqual(note?.title, "Now on Device b with Desk")
         XCTAssertEqual(note?.disarmLine, "Quiet Zone and Feed-forward and Room Treatment disarmed: output changed")
+    }
+
+    /// E39 S6f (G91): an output change during a setup change is not lost; it is applied when the change has ended.
+    func testASwitchThatArrivesDuringASetupChangeIsMadeAfterIt() {
+        let r = rig()
+        r.coordinator.setFollowing(true)
+        r.log.lines.removeAll()
+        r.engine.setupChangeRunning = true
+        change(r, to: "b")
+        XCTAssertEqual(r.log.lines, [], "nothing is switched under the change")
+        r.coordinator.exclusionEnded()
+        XCTAssertEqual(r.log.lines, [])
+        r.engine.setupChangeRunning = false
+        r.coordinator.exclusionEnded()
+        XCTAssertEqual(r.engine.selectedOutputUID, "b")
+        XCTAssertEqual(r.log.lines.last, "start b @\(Int(r.engine.rates["b"] ?? 0))")
     }
 
     func testBoundProfileAppliesOnEachOfTheEightRates() {

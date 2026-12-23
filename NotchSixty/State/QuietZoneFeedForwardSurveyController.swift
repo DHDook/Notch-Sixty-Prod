@@ -296,6 +296,7 @@ final class QuietZoneFeedForwardSurveyController: ObservableObject {
             guard RoomCorrectionCalibrationController.canClaimHardware(
                 audioLifecycle: quietZone.engine.lifecycleState
             ) else { throw QuietZoneFeedForwardSurveyError.playbackMustBeIdle }
+            try quietZone.engine.requireStoredCrossover()  // E39 S6f (G60): the sweep never goes through Start
             guard let output = calibration.selectedOutputDevice else {
                 throw QuietZoneFeedForwardSurveyError.noOutputSelected
             }
@@ -396,6 +397,7 @@ final class QuietZoneFeedForwardSurveyController: ObservableObject {
             guard RoomCorrectionCalibrationController.canClaimHardware(
                 audioLifecycle: quietZone.engine.lifecycleState
             ) else { throw QuietZoneFeedForwardSurveyError.playbackMustBeIdle }
+            try quietZone.engine.requireStoredCrossover()  // E39 S6f (G60): the sweep never goes through Start
             guard let output = calibration.selectedOutputDevice else {
                 throw QuietZoneFeedForwardSurveyError.noOutputSelected
             }

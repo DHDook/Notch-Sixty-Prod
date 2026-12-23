@@ -124,6 +124,7 @@ final class LevelSessionNoisePlayer: SystemSetupNoisePlaying {
             else { try session.update(settings, selection: selection) }
             return
         }
+        try engine.requireStoredCrossover()  // E39 S6f (G60): this plays straight to the outputs, past Start
         engine.takeDeviceFromProcessingOffHold()  // E38 I6: the noise needs a session that plays, not the silent one
         if engine.liveGraphEditsAvailable {
             try engine.setLiveGenerator(settings, selection: selection)

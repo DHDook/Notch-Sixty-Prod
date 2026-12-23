@@ -1,0 +1,1022 @@
+import CoreAudio
+import SwiftUI
+import XCTest
+@testable import NotchSixty
+
+/// E39 S6f part 2: the gaps left by the one commit path. Every test drives the production engine, profile controller and
+/// file; only the devices, their volume controls and the routed session's Core Audio are fakes.
+@MainActor
+final class SetupChangeGapTests: XCTestCase {
+    private let flags = FeatureFlags()
+    private var root: URL!
+    private var engines: [AudioIOEngine] = []
+
+    override func setUp() async throws {
+        flags.setEnabled(true, for: .multiDAC)
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("NotchSixty-E39S6f2-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() async throws {
+        for engine in engines {
+            engine.transport.setupWriteObserverForTesting = nil
+            engine.transport.setupChangeRunning = false
+            engine.stop()
+            engine.transport.routedSessionFactoryForTesting = nil
+            engine.transport.buildTransportInterceptorForTesting = nil
+        }
+        engines = []
+        flags.resetOverrides()
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    // MARK: Fakes
+
+    private final class Catalog: OutputDeviceCataloging {
+        var devices: [AudioOutputDevice]
+        init(_ devices: [AudioOutputDevice]) { self.devices = devices }
+        func outputDevices() throws -> [AudioOutputDevice] { devices }
+    }
+
+    private final class Monitor: AudioHardwareEvents {
+        var onDeviceListChanged: (() -> Void)?
+        var onSelectedOutputSampleRateChanged: (() -> Void)?
+        var onWillSleep: (() -> Void)?
+        var onDidWake: (() -> Void)?
+        var owner: pid_t?
+        /// Refuses the listener that a start adds once its session is built.
+        var refusesListener = false
+        func start() throws {}
+        func monitorSampleRate(of deviceID: AudioDeviceID?) throws { if refusesListener, deviceID != nil { throw Injected() } }
+        func monitorMemberSampleRates(of deviceIDs: [AudioDeviceID]) throws {}
+        func monitorExclusiveAccess(of deviceID: AudioDeviceID, onChange: @escaping () -> Void) throws {}
+        func exclusiveAccessOwner(of deviceID: AudioDeviceID) -> pid_t? { owner }
+        func removeSelectedOutputSampleRateMonitor() {}
+        func stop() {}
+    }
+
+    /// The device's own mute and volume, per device.
+    private final class Volume: MasterVolumeDeviceControlling {
+        var onExternalChange: (() -> Void)?
+        var levels: [AudioDeviceID: Double] = [:]
+        var loudest: [AudioDeviceID: Double] = [:]
+        var muted: Set<AudioDeviceID> = []
+        var hasMute = true
+        var refusesUnmute = false
+        /// The device applies a write only when `land()` runs, after the read back.
+        var late = false
+        private var pending: [() -> Void] = []
+        func land() { late = false; pending.forEach { $0() }; pending = [] }
+        func inspect(deviceID: AudioDeviceID) throws -> MasterVolumeDeviceSnapshot {
+            var snapshot = MasterVolumeDeviceSnapshot(
+                capabilities: MasterVolumeDeviceCapabilities(
+                    volumeReadable: true, volumeWritable: true, muteReadable: hasMute, muteWritable: hasMute),
+                level: levels[deviceID] ?? 0.7, muted: hasMute ? muted.contains(deviceID) : nil)
+            if let loudest = loudest[deviceID] { snapshot.loudestLevel = loudest }
+            return snapshot
+        }
+        func setVolume(_ level: Double, deviceID: AudioDeviceID) throws {
+            if late { pending.append { self.levels[deviceID] = level } } else { levels[deviceID] = level }
+        }
+        func setMuted(_ muted: Bool, deviceID: AudioDeviceID) throws {
+            guard hasMute else { return }
+            if late { return pending.append { self.muted.insert(deviceID) } }
+            if muted { self.muted.insert(deviceID) } else if !refusesUnmute { self.muted.remove(deviceID) }
+        }
+        func monitor(deviceID: AudioDeviceID?) throws {}
+        func stopMonitoring() {}
+        func isSilent(_ id: AudioDeviceID) -> Bool { muted.contains(id) || levels[id] == 0 }
+    }
+
+    private final class Rates: OutputSampleRateControlling, @unchecked Sendable {
+        let catalog: Catalog
+        init(_ catalog: Catalog) { self.catalog = catalog }
+        func availableRates(deviceID: AudioDeviceID) throws -> [Double] { [] }
+        func nominalRate(deviceID: AudioDeviceID) throws -> Double {
+            catalog.devices.first { $0.deviceID == deviceID }?.nominalSampleRate ?? 0
+        }
+        func setNominalRate(_ rate: Double, deviceID: AudioDeviceID) throws {}
+        func observeNominalRate(deviceID: AudioDeviceID, handler: @escaping @Sendable () -> Void) -> OutputSampleRateObservation? { nil }
+    }
+
+    /// A build of a session that is not routed. Refused, so no test ever opens a real device.
+    private struct UnroutedBuild: Error {}
+    private struct Injected: LocalizedError { var errorDescription: String? { "injected" } }
+
+    private struct App {
+        let engine: AudioIOEngine
+        let profiles: ProductProfileController
+        let catalog: Catalog
+        let volume: Volume
+        let monitor: Monitor
+    }
+
+    private var store: URL { root.appendingPathComponent("profiles.json") }
+
+    private func launch(restore: Bool = true, devices: [String] = ["dac", "other", "third"]) throws -> App {
+        let catalog = Catalog(devices.map { uid in
+            AudioOutputDevice(
+                deviceID: ["dac": 70, "other": 71, "third": 72][uid]!, uid: uid, name: uid, nominalSampleRate: 48_000,
+                availableSampleRateRanges: [AudioSampleRateRange(minimum: 44_100, maximum: 384_000)], outputChannelCount: 8)
+        })
+        let monitor = Monitor(), volume = Volume()
+        let engine = AudioIOEngine(
+            deviceCatalog: catalog, initialRouteConfiguration: AudioRouteConfiguration(selectedOutputUID: devices[0]),
+            eventMonitor: monitor, masterVolumeController: volume)
+        engines.append(engine)
+        _ = try engine.refreshOutputDevices()
+        let driver = FakeSatelliteDriver()
+        driver.devices = catalog.devices
+        driver.buffer = 480
+        engine.recovery.groupRateController = Rates(catalog)
+        engine.transport.buildTransportInterceptorForTesting = { [weak engine] _ in
+            if engine?.speakerRoutingConfiguration?.enabled != true { throw UnroutedBuild() }
+        }
+        engine.transport.routedSessionFactoryForTesting = { request in
+            let descriptions = [kAudioChannelLabel_Left, kAudioChannelLabel_Right].map {
+                AudioChannelDescription(mChannelLabel: $0, mChannelFlags: [], mCoordinates: (0, 0, 0))
+            }
+            var inputMap = N60ProgramInputMap()
+            _ = descriptions.withUnsafeBufferPointer {
+                N60ProgramInputMapCompile($0.baseAddress!, UInt32($0.count), request.renderGraph.value.programLayout, &inputMap)
+            }
+            return try CoreAudioNChannelTransportSession(
+                testingSelectedOutput: request.output, routePlan: request.routePlan, renderGraph: request.renderGraph.value,
+                inputMap: inputMap, sampleRate: request.output.nominalSampleRate,
+                unifiedGraphConfiguration: request.configuration, satelliteDriver: driver)
+        }
+        let profiles = ProductProfileController(engine: engine, storageURL: store)
+        if restore { profiles.restoreSelectedLayers() }
+        return App(engine: engine, profiles: profiles, catalog: catalog, volume: volume, monitor: monitor)
+    }
+
+    // MARK: Fixtures
+
+    private static func ep(_ uid: String, _ channel: UInt32) -> PhysicalOutputEndpoint {
+        PhysicalOutputEndpoint(deviceUID: uid, channelIndex: channel)
+    }
+
+    private static func twoWay(_ crossover: Double = 2_000) -> SpeakerRoutingConfiguration {
+        SpeakerRoutingTemplate.twoWay.build(
+            mains: [.init(lane: 0, name: "Left", endpoints: [ep("dac", 0), ep("dac", 1)]),
+                    .init(lane: 1, name: "Right", endpoints: [ep("dac", 2), ep("dac", 3)])],
+            crossoverHz: [crossover])!
+    }
+
+    private static let active = twoWay()
+
+    /// `active` with other corners on the same drivers.
+    private static func corners(_ hz: Double) -> SpeakerRoutingConfiguration {
+        var routing = active
+        for s in routing.speakers.indices {
+            for w in routing.speakers[s].ways.indices {
+                routing.speakers[s].ways[w].highPass?.cornerHz = hz
+                routing.speakers[s].ways[w].lowPass?.cornerHz = hz
+            }
+        }
+        return routing
+    }
+
+    private static func group(_ uids: [String], channelsInUse: Int = 8) -> OutputGroup {
+        OutputGroup(
+            members: uids.map { OutputGroupMember(deviceUID: $0, detectedChannelCount: 8, channelsInUse: channelsInUse) },
+            leaderUID: uids[0])
+    }
+
+    private static func change(_ build: (inout SpeakerSetupState) -> Void) -> SpeakerSetupState {
+        var state = SpeakerSetupState()
+        build(&state)
+        return state
+    }
+
+    private static let toGroup = change { $0.group = .captured(group(["dac", "other"])) }
+
+    /// Starts as the product does, `failing` the first starts; `during` runs before each.
+    private func installStart(_ app: App, failing: Int = 0, during: @escaping () -> Void = {}) {
+        final class Count { var starts = 0 }
+        let count = Count()
+        app.engine.transport.setupChangeStart = { [weak engine = app.engine] stops in
+            count.starts += 1
+            during()
+            if count.starts <= failing { throw Injected() }
+            guard let engine, engine.transport.userStops == stops else { return }
+            try engine.start()
+        }
+    }
+
+    private func playingActive() throws -> App {
+        try? FileManager.default.removeItem(at: store)
+        let app = try launch()
+        try app.profiles.replaceSelectedSystemSpeakerRouting(Self.active)
+        try app.engine.start()
+        XCTAssertFalse(app.volume.isSilent(70), "nothing is muted before a change")
+        return app
+    }
+
+    private func editArchive(_ edit: (inout [String: Any]) -> Void) throws {
+        var archive = try JSONSerialization.jsonObject(with: Data(contentsOf: store)) as! [String: Any]
+        edit(&archive)
+        try JSONSerialization.data(withJSONObject: archive).write(to: store)
+    }
+
+    // MARK: G61, the gap between two sessions
+
+    func testADeviceFedByACrossoverIsMutedFromTheOldSessionToTheNextOne() async throws {
+        for hasMute in [true, false] {
+            let app = try playingActive()
+            app.volume.hasMute = hasMute
+            app.volume.levels[70] = 0.4
+            var seen = 0
+            let check = { [volume = app.volume] in
+                seen += 1
+                XCTAssertTrue(volume.isSilent(70), "mute control: \(hasMute)")
+                XCTAssertFalse(volume.isSilent(71), "a device without a crossover is left alone")
+            }
+            app.engine.transport.setupWriteObserverForTesting = { _ in check() }
+            installStart(app, during: check)
+            let result = await app.profiles.commit(Self.toGroup)
+            XCTAssertEqual(result.outcome, .committed)
+            XCTAssertGreaterThan(seen, 8)
+            XCTAssertEqual(app.engine.lifecycleState, .running)
+            XCTAssertTrue(app.volume.muted.isEmpty)
+            XCTAssertEqual(app.volume.levels[70], 0.4)
+            XCTAssertTrue(app.engine.recovery.exclusiveHoldRestores.isEmpty)
+        }
+    }
+
+    func testTheGapEndsWhenTheChangeGivesUpOrTheUserStops() async throws {
+        for kind in ["one failed start", "two failed starts", "Stop"] {
+            let app = try playingActive()
+            installStart(app, failing: kind == "one failed start" ? 1 : kind == "Stop" ? 0 : 2) {
+                XCTAssertTrue(app.volume.isSilent(70), kind)
+                if kind == "Stop" { app.engine.stop() }
+            }
+            let result = await app.profiles.commit(Self.toGroup)
+            XCTAssertEqual(result.processingWasStopped, kind != "one failed start", kind)
+            XCTAssertFalse(app.volume.isSilent(70), "\(kind): as a Stop leaves it")
+            XCTAssertFalse(app.engine.recovery.crossoverGap.active, kind)
+            XCTAssertTrue(app.engine.recovery.exclusiveHoldRestores.isEmpty, kind)
+        }
+    }
+
+    /// The product's own restart, when the start fails after it built its session: the teardown is part of the same gap.
+    func testARestartThatFailsAfterItsSessionWasBuiltUnmutesTheDevice() async throws {
+        let app = try launch()
+        let suite = "SetupChangeGapTests-\(UUID().uuidString)"
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let product = ProductController(audioEngine: app.engine, processingOffSilenceDefaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        app.engine.restoreSpeakerRoutingConfiguration(Self.active)
+        try app.engine.start()
+        app.monitor.refusesListener = true
+        try app.engine.stoppingForCrossoverChange(to: Self.corners(2_500)) {
+            app.engine.restoreSpeakerRoutingConfiguration(Self.corners(2_500))
+        }
+        XCTAssertTrue(app.volume.isSilent(70))
+        for _ in 0..<100 where app.engine.lifecycleState == .idle || app.volume.isSilent(70) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNotEqual(app.engine.lifecycleState, .running)
+        XCTAssertFalse(app.volume.isSilent(70))
+        XCTAssertFalse(app.engine.recovery.crossoverGap.active)
+        XCTAssertTrue(app.engine.recovery.exclusiveHoldRestores.isEmpty)
+        withExtendedLifetime(product) {}
+    }
+
+    /// A change made while stopped does not end the mute that an earlier change's restart still needs.
+    func testAChangeThatStopsNothingLeavesAnotherChangesGap() async throws {
+        let app = try playingActive()
+        let one = try XCTUnwrap(app.profiles.selectedSystemProfileID)
+        app.engine.stop()
+        _ = app.profiles.saveCurrentSystemProfile(named: "Second")
+        try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(2_500))
+        try app.engine.start()
+        app.engine.transport.setupChangeRestart = {}  // still loading its plug-ins
+        XCTAssertEqual(app.profiles.selectSystemProfile(one), .applied)
+        XCTAssertTrue(app.volume.isSilent(70))
+        installStart(app)
+        let result = await app.profiles.commit(Self.change { $0.routing = .captured(Self.corners(2_600)) })
+        XCTAssertEqual(result.outcome, .committed)
+        XCTAssertTrue(app.volume.isSilent(70))
+        try app.engine.start()
+        XCTAssertFalse(app.volume.isSilent(70))
+        app.engine.transport.setupChangeRestart = nil
+    }
+
+    /// With every flag off too: a system switch needs no group.
+    func testASystemSwitchMutesTheGapWithTheFlagOff() throws {
+        flags.setEnabled(false, for: .multiDAC)
+        for restarts in [true, false] {
+            let app = try playingActive()
+            let one = try XCTUnwrap(app.profiles.selectedSystemProfileID)
+            app.engine.stop()
+            XCTAssertFalse(app.volume.isSilent(70), "Stop is not a gap")
+            _ = app.profiles.saveCurrentSystemProfile(named: "Second")
+            try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(2_500))
+            try app.engine.start()
+            if restarts {
+                app.engine.transport.setupChangeRestart = { XCTAssertTrue(app.volume.isSilent(70)) }
+            }
+            XCTAssertEqual(app.profiles.selectSystemProfile(one), .applied)
+            XCTAssertEqual(app.volume.isSilent(70), restarts, "without a restart hook playback stays stopped, as after Stop")
+            if restarts {
+                try app.engine.start()
+                XCTAssertFalse(app.volume.isSilent(70))
+            }
+            app.engine.transport.setupChangeRestart = nil
+        }
+    }
+
+    func testARebuildMutesTheGapAndAStopEndsIt() throws {
+        let app = try playingActive()
+        app.engine.tearDownTransport(fadeOut: true, cause: .reconfiguration)
+        XCTAssertTrue(app.volume.isSilent(70))
+        app.engine.tearDownTransport(fadeOut: false, cause: .stop)
+        XCTAssertFalse(app.volume.isSilent(70))
+        // No crossover, no mute.
+        app.engine.transport.setSpeakerRoutingConfiguration(nil)
+        XCTAssertNil(app.engine.crossoverGapMute(cause: .reconfiguration))
+    }
+
+    func testTheUsersOwnMuteAndVolumeSurviveTheGap() async throws {
+        let muted = try playingActive()
+        muted.volume.muted = [70]
+        installStart(muted)
+        _ = await muted.profiles.commit(Self.toGroup)
+        XCTAssertTrue(muted.volume.muted.contains(70), "the user's mute stays")
+
+        let app = try playingActive()
+        try app.engine.syncMasterVolumeMonitorToSelectedOutput()
+        installStart(app) {
+            XCTAssertEqual(app.engine.masterVolumeConfiguration.muted, false, "the engine's own mute is not shown as the user's")
+            try? app.engine.setMasterVolumeLevel(0.3)
+            XCTAssertTrue(app.volume.isSilent(70), "a volume key in the gap does not end the mute")
+        }
+        _ = await app.profiles.commit(Self.toGroup)
+        XCTAssertFalse(app.volume.isSilent(70))
+        XCTAssertEqual(try XCTUnwrap(app.volume.levels[70]), 0.3, accuracy: 1e-6)
+    }
+
+    func testUnequalChannelsWithoutAMuteControlAreLeftAlone() async throws {
+        let app = try playingActive()
+        app.volume.hasMute = false
+        app.volume.levels[70] = 0.4
+        app.volume.loudest[70] = 0.8
+        app.engine.transport.setupWriteObserverForTesting = { _ in XCTAssertEqual(app.volume.levels[70], 0.4) }
+        installStart(app)
+        _ = await app.profiles.commit(Self.toGroup)
+        XCTAssertEqual(app.volume.levels[70], 0.4)
+    }
+
+    func testAForgottenGapEndsAtItsLimitAndQuitEndsItToo() throws {
+        let app = try playingActive()
+        app.engine.tearDownTransport(fadeOut: true, cause: .reconfiguration)
+        let gap = app.engine.recovery.crossoverGap.generation
+        app.engine.crossoverGapLimitReached(gap &- 1)
+        XCTAssertTrue(app.volume.isSilent(70), "an earlier gap's limit does nothing")
+        app.engine.transport.setupChangeRunning = true
+        app.engine.crossoverGapLimitReached(gap)
+        XCTAssertTrue(app.volume.isSilent(70), "a setup change ends its own gap")
+        app.engine.transport.setupChangeRunning = false
+        app.engine.crossoverGapLimitReached(gap)
+        XCTAssertFalse(app.volume.isSilent(70))
+
+        let quitting = try playingActive()
+        quitting.engine.tearDownTransport(fadeOut: true, cause: .reconfiguration)
+        XCTAssertTrue(quitting.volume.isSilent(70))
+        quitting.engine.stopMasterVolumeForTermination()
+        XCTAssertFalse(quitting.volume.isSilent(70))
+    }
+
+    func testARefusedUnmuteIsReportedAndTriedAgain() async throws {
+        let app = try playingActive()
+        app.volume.refusesUnmute = true
+        installStart(app)
+        _ = await app.profiles.commit(Self.toGroup)
+        XCTAssertTrue(app.volume.isSilent(70))
+        XCTAssertTrue((app.engine.lastErrorDescription ?? "").contains("while it changed your setup"), app.engine.lastErrorDescription ?? "")
+        app.volume.refusesUnmute = false
+        app.engine.restoreExclusiveHoldProtection()
+        XCTAssertFalse(app.volume.isSilent(70))
+    }
+
+    /// Core Audio may apply a write after the call has returned: the read back then shows the old value.
+    func testAMuteThatTheDeviceShowsLateIsStillPutBack() async throws {
+        for hasMute in [true, false] {
+            let app = try playingActive()
+            app.volume.hasMute = hasMute
+            app.volume.levels[70] = 0.4
+            app.volume.late = true
+            installStart(app) {
+                app.volume.land()
+                XCTAssertTrue(app.volume.isSilent(70))
+            }
+            _ = await app.profiles.commit(Self.toGroup)
+            XCTAssertEqual(app.engine.lifecycleState, .running)
+            XCTAssertFalse(app.volume.muted.contains(70), "mute control: \(hasMute)")
+            XCTAssertEqual(app.volume.levels[70], 0.4)
+            XCTAssertTrue(app.engine.recovery.exclusiveHoldRestores.isEmpty)
+        }
+    }
+
+    /// Applying a plug-in rack that cannot be swapped live restarts the engine.
+    func testAPlugInRackRestartMutesTheGapAndGivesTheDeviceBack() async throws {
+        for fails in [false, true] {
+            let app = try playingActive()
+            let build = try XCTUnwrap(app.engine.transport.routedSessionFactoryForTesting)
+            var builds = 0
+            app.engine.transport.routedSessionFactoryForTesting = {
+                builds += 1
+                XCTAssertTrue(app.volume.isSilent(70))
+                if fails { throw Injected() }
+                return try build($0)
+            }
+            let rack = try AudioUnitLiveRackRuntime(
+                format: AudioUnitRackProcessingFormat(sampleRate: 48_000, channelCount: 2, maximumFramesPerSlice: 4_096),
+                totalLatencyFrames: 0, stages: [], componentsBySlot: [])
+            if fails {
+                XCTAssertThrowsError(try app.engine.restoreAudioUnitRackAfterFormatChange(rack))
+            } else {
+                try app.engine.restoreAudioUnitRackAfterFormatChange(rack)
+                XCTAssertEqual(app.engine.lifecycleState, .running)
+            }
+            XCTAssertEqual(builds, fails ? 2 : 1)
+            XCTAssertFalse(app.volume.isSilent(70), "fails: \(fails)")
+            XCTAssertFalse(app.engine.recovery.crossoverGap.active || app.engine.recovery.crossoverGap.owned)
+        }
+    }
+
+    func testTheLimitWaitsForARestartThatOwnsItsGapAndAnOlderRestartLeavesANewerGap() throws {
+        let app = try playingActive()
+        app.engine.stopForSetupChange(cause: .stop)
+        let first = app.engine.recovery.crossoverGap.generation
+        app.engine.crossoverGapLimitReached(first)
+        XCTAssertTrue(app.volume.isSilent(70), "the plug-ins may take longer than the limit to load")
+        try app.engine.start()
+        app.engine.stopForSetupChange(cause: .stop)
+        app.engine.endCrossoverGap(ifStill: first)
+        XCTAssertTrue(app.volume.isSilent(70), "the first restart is over")
+        app.engine.endCrossoverGap(ifStill: app.engine.recovery.crossoverGap.generation)
+        XCTAssertFalse(app.volume.isSilent(70))
+    }
+
+    // MARK: G60, tools that open the output themselves
+
+    func testEveryToolThatPlaysPastStartIsRefusedWhileTheCrossoverIsMissing() async throws {
+        let app = try launch()
+        try app.profiles.replaceSelectedSystemSpeakerRouting(Self.active)
+        app.engine.transport.setSpeakerRoutingConfiguration(nil)
+        XCTAssertNotNil(app.profiles.storedCrossoverBlock)
+        let microphone = RoomCorrectionCalibrationController(engine: app.engine)
+        func refused(_ tool: String, _ body: () throws -> Void) {
+            app.engine.setLastError(nil)
+            XCTAssertThrowsError(try body(), tool) { XCTAssertTrue($0 is StoredCrossoverMissingError, "\(tool): \($0)") }
+        }
+        // The measurement laboratory, multichannel calibration (three ways in), BRIR and moving-microphone captures.
+        refused("measurements") { _ = try MeasurementPlaybackPolicy.stopPlaybackIfRunning(app.engine) }
+        refused("captures") { _ = try MeasurementPlaybackPolicy.stopPlaybackIfRunning(MeasurementPlaybackControl.engine(app.engine)) }
+        var stopped = false
+        XCTAssertThrowsError(try MeasurementPlaybackPolicy.stopPlaybackIfRunning(MeasurementPlaybackControl(
+            isRunning: { true }, stop: { stopped = true }, requireCrossover: { throw Injected() })))
+        XCTAssertFalse(stopped, "a refusal stops nothing")
+
+        let generator = MeasurementGeneratorController(engine: app.engine, profiles: app.profiles, microphone: microphone)
+        generator.play(SignalGeneratorSettings())
+        XCTAssertFalse(generator.isPlaying)
+        XCTAssertTrue((generator.message ?? "").contains("is not loaded"), generator.message ?? "no message")
+
+        let noise = LevelSessionNoisePlayer(
+            engine: app.engine,
+            environment: EngineLevelSessionEnvironment(engine: app.engine, profiles: app.profiles, microphone: microphone),
+            monitor: MeasurementInputMonitor())
+        var pink = SignalGeneratorSettings()
+        pink.kind = .pink
+        pink.levelDB = SystemSetupLevelPlan.ceilingDB
+        pink.ceilingDB = SignalGeneratorSettings.hardCeilingDB
+        refused("level noise") { try noise.start(pink, selection: .allProgram(includeLFE: false)) }
+        XCTAssertFalse(noise.isPlaying)
+
+        let capture = SpeakerOptimizerMeasurementController(engine: app.engine, profiles: app.profiles, microphone: microphone)
+        refused("optimizer measurement") { try capture.beginNextMeasurement() }
+    }
+
+    // MARK: G93, with every flag off
+
+    /// G79, flag off: a snapshot restore is one change, and one that fails at any write leaves the earlier setup.
+    func testASnapshotRestoreIsWholeWithTheFlagOff() async throws {
+        flags.setEnabled(false, for: .multiDAC)
+        let app = try playingActive()
+        let snapshots = ConfigurationSnapshotService(
+            engine: app.engine, profiles: app.profiles,
+            store: ConfigurationSnapshotStore(url: root.appendingPathComponent("snapshots.json")))
+        let saved = snapshots.save(named: "Two-way")
+        app.engine.stop()
+        try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(2_500))
+        try app.engine.start()
+        installStart(app)
+        for step in ["gain", "speaker wiring and crossover", "profile file"] {
+            let before = SpeakerSetupState.capture(engine: app.engine, profiles: app.profiles)
+            var failed = false  // once, so the undo of the same part works
+            app.engine.transport.setupWriteObserverForTesting = {
+                if $0 == step, !failed { failed = true; throw Injected() }
+            }
+            do {
+                _ = try await snapshots.restoreOffMain(saved.id)
+                XCTFail("not refused at \(step)")
+            } catch { XCTAssertEqual(error.localizedDescription, "injected", step) }
+            app.engine.transport.setupWriteObserverForTesting = nil
+            XCTAssertEqual(SpeakerSetupState.capture(engine: app.engine, profiles: app.profiles), before, step)
+            XCTAssertEqual(app.engine.lifecycleState, .running, step)
+        }
+        _ = try await snapshots.restoreOffMain(saved.id)
+        XCTAssertEqual(app.engine.speakerRoutingConfiguration, Self.active)
+        XCTAssertEqual(app.engine.lifecycleState, .running)
+        XCTAssertEqual(try launch().engine.speakerRoutingConfiguration, Self.active)
+    }
+
+    /// G77, flag off: an edit made while the stored crossover is not loaded loads the whole system first.
+    func testAnEditLoadsTheMissingSystemFirstWithTheFlagOff() throws {
+        flags.setEnabled(false, for: .multiDAC)
+        let first = try launch()
+        try first.profiles.replaceSelectedSystemSpeakerRouting(Self.active)
+        var gain = first.engine.gainConfiguration
+        gain.outputGainDB = -9
+        try first.engine.replaceGainConfiguration(gain)
+        first.profiles.overwriteSelectedSystemProfile()
+        let blocked = try launch(restore: false)
+        XCTAssertNotNil(blocked.profiles.storedCrossoverBlock)
+        XCTAssertNotEqual(blocked.engine.gainConfiguration.outputGainDB, -9)
+        try blocked.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(2_500))
+        XCTAssertEqual(blocked.engine.gainConfiguration.outputGainDB, -9, "the rest of the system came with it")
+        XCTAssertEqual(blocked.engine.speakerRoutingConfiguration, Self.corners(2_500))
+    }
+
+    /// G70, flag off, through the product's own restart: Stop while the start prepares is final.
+    func testAStopDuringTheRestartIsFinalWithTheFlagOff() async throws {
+        flags.setEnabled(false, for: .multiDAC)
+        let app = try launch()
+        let suite = "SetupChangeGapTests-\(UUID().uuidString)"
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let product = ProductController(audioEngine: app.engine, processingOffSilenceDefaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        app.engine.restoreSpeakerRoutingConfiguration(Self.active)
+        try app.engine.start()
+        try app.engine.stoppingForCrossoverChange(to: Self.corners(2_500)) {
+            app.engine.restoreSpeakerRoutingConfiguration(Self.corners(2_500))
+        }
+        XCTAssertTrue(app.volume.isSilent(70), "the gap is muted while the product prepares its start")
+        app.engine.stop()
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(app.engine.lifecycleState, .idle)
+        XCTAssertFalse(app.volume.isSilent(70))
+        withExtendedLifetime(product) {}
+    }
+
+    // MARK: G62, deleting a Playback System
+
+    func testDeletingTheSelectedSystemAppliesTheNextOneFirst() throws {
+        let app = try launch()
+        let kept = try XCTUnwrap(app.profiles.selectedSystemProfileID)
+        try app.profiles.replaceSelectedSystemSpeakerRouting(Self.active)
+        let second = app.profiles.saveCurrentSystemProfile(named: "Second")
+        try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(2_500))
+        app.profiles.deleteSelectedSystemProfile()
+        XCTAssertEqual(app.profiles.systemProfiles.map(\.id), [kept])
+        XCTAssertEqual(app.profiles.selectedSystemProfileID, kept)
+        XCTAssertEqual(app.engine.speakerRoutingConfiguration, Self.active, "the next one is loaded, not only selected")
+        XCTAssertNil(app.profiles.storedCrossoverBlock)
+        XCTAssertNoThrow(try app.engine.start())
+        app.engine.stop()
+        XCTAssertFalse(try launch().profiles.systemProfiles.contains { $0.id == second })
+
+        // The last one: a default system keeps what plays, with its crossover.
+        app.profiles.deleteSelectedSystemProfile()
+        XCTAssertEqual(app.profiles.systemProfiles.count, 1)
+        XCTAssertFalse(app.profiles.systemProfiles.contains { $0.id == second })
+        XCTAssertEqual(app.profiles.selectedSystemProfile?.state.speakerRouting, Self.active)
+        XCTAssertEqual(try launch().engine.speakerRoutingConfiguration, Self.active)
+    }
+
+    func testASystemIsNotDeletedWhenTheNextOneCannotBeApplied() throws {
+        let app = try launch()
+        let first = try XCTUnwrap(app.profiles.selectedSystemProfileID)
+        app.profiles.renameSelectedSystemProfile(to: "First")
+        let second = app.profiles.saveCurrentSystemProfile(named: "Second")
+        try app.profiles.replaceSelectedSystemSpeakerRouting(Self.active)
+        app.profiles.useSystem(first, for: OutputKey(deviceUID: "gone"))
+        app.profiles.deleteSelectedSystemProfile()
+        XCTAssertEqual(app.profiles.selectedSystemProfileID, second)
+        XCTAssertEqual(app.profiles.systemProfiles.count, 2)
+        XCTAssertEqual(app.engine.speakerRoutingConfiguration, Self.active)
+        let reason = app.profiles.lastErrorDescription ?? ""
+        XCTAssertTrue(reason.contains("“Second” was not deleted because “First”"), reason)
+    }
+
+    // MARK: G71, G76, G78: the file
+
+    func testACrossoverSurvivesAnOlderVersionRewritingTheFile() throws {
+        let app = try launch()
+        try app.profiles.replaceSelectedSystemSpeakerRouting(Self.active)
+        try editArchive { $0["storesCrossovers"] = nil }
+        let next = try launch()
+        XCTAssertEqual(next.engine.speakerRoutingConfiguration, Self.active)
+        XCTAssertNil(next.profiles.lastErrorDescription)
+        // Removed by the user, it is off the list too.
+        try next.profiles.replaceSelectedSystemSpeakerRouting(nil, lowerHighPass: .confirmed)
+        XCTAssertEqual(ProfileStoreRecovery.keptCrossoverIDs(for: store), [])
+    }
+
+    func testAnUnreadableFileIsKeptAndTheUserIsTold() throws {
+        let bytes = Data("not a profile file".utf8)
+        try bytes.write(to: store)
+        let app = try launch()
+        let notice = try XCTUnwrap(app.profiles.storageNotice)
+        let copies = try FileManager.default.contentsOfDirectory(atPath: root.path).filter { $0.contains("unreadable-") }
+        XCTAssertEqual(copies.count, 1)
+        XCTAssertTrue(notice.contains(copies[0]) && notice.contains("crossover"), notice)
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(copies[0])), bytes)
+        // The same bytes again make no second copy; other bytes do.
+        try bytes.write(to: store)
+        XCTAssertEqual(ProfileStoreRecovery.keepCopy(of: store), copies[0])
+        try Data("other".utf8).write(to: store)
+        XCTAssertNotEqual(ProfileStoreRecovery.keepCopy(of: store), copies[0])
+        app.profiles.dismissStorageNotice()
+        XCTAssertNil(app.profiles.storageNotice)
+    }
+
+    func testASystemLeftOutAtLoadIsNamedAndTheFileKept() throws {
+        let app = try launch()
+        _ = app.profiles.saveCurrentSystemProfile(named: "Den")
+        try app.profiles.replaceSelectedSystemSpeakerRouting(Self.active)
+        XCTAssertNil(try launch().profiles.storageNotice, "nothing to say about a good file")
+        // Bass off with a subwoofer in the device profile: a combination the load check drops.
+        let sub = OutputDeviceProfileConfiguration(
+            enabled: true, programLayout: .stereo,
+            speakerAssignments: [SemanticSpeakerOutputAssignment(role: .frontLeft, destination: Self.ep("dac", 0)),
+                                 SemanticSpeakerOutputAssignment(role: .frontRight, destination: Self.ep("dac", 1))],
+            subwooferAssignments: [PhysicalSubwooferOutputAssignment(index: 0, destination: Self.ep("dac", 4))])
+        let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(sub))
+        try editArchive { archive in
+            var systems = archive["systemProfiles"] as! [[String: Any]]
+            let index = systems.firstIndex { $0["name"] as? String == "Den" }!
+            var state = systems[index]["state"] as! [String: Any]
+            state["outputDeviceProfile"] = encoded
+            systems[index]["state"] = state
+            archive["systemProfiles"] = systems
+        }
+        let next = try launch()
+        XCTAssertFalse(next.profiles.systemProfiles.contains { $0.name == "Den" })
+        let notice = try XCTUnwrap(next.profiles.storageNotice)
+        XCTAssertTrue(notice.contains("The Playback System “Den”") && notice.contains("unreadable-"), notice)
+    }
+
+    func testARestoreSaysWhenACrossoverDidNotComeBack() throws {
+        let app = try launch()
+        let plain = app.profiles.makeBackupSnapshot()
+        app.profiles.renameSelectedSystemProfile(to: "Den")
+        try app.profiles.replaceSelectedSystemSpeakerRouting(Self.active)
+        let full = app.profiles.makeBackupSnapshot()
+        let uids: Set<String> = ["dac", "other", "third"]
+        var old = full
+        old.storesCrossovers = nil
+
+        XCTAssertNil(try app.profiles.restoreBackupSnapshot(full, availableOutputUIDs: uids).crossoverNotice)
+        let earlier = try app.profiles.restoreBackupSnapshot(old, availableOutputUIDs: uids)
+        XCTAssertTrue((earlier.crossoverNotice ?? "").contains("“Den” came back without one"), earlier.crossoverNotice ?? "no notice")
+        XCTAssertEqual(app.profiles.storageNotice, earlier.crossoverNotice)
+        XCTAssertNil(try app.profiles.restoreBackupSnapshot(full, availableOutputUIDs: uids).crossoverNotice)
+        XCTAssertNil(app.profiles.storageNotice)
+        let replaced = try app.profiles.restoreBackupSnapshot(plain, availableOutputUIDs: uids)
+        XCTAssertTrue((replaced.crossoverNotice ?? "").contains("“Den” had a crossover"), replaced.crossoverNotice ?? "no notice")
+    }
+
+    // MARK: G75, G80, G81: what a save carries
+
+    func testSaveAndSaveAsKeepTheHeadphoneListAndCorrectionStrength() throws {
+        let app = try launch()
+        app.profiles.setSelectedSystemCorrectionStrength(0.5)
+        try app.profiles.editSelectedSystemHeadphoneList { $0 = HeadphoneList() }
+        let list = app.profiles.selectedSystemProfile?.state.headphoneList
+        XCTAssertNotNil(list)
+        XCTAssertFalse(app.profiles.selectedSystemProfileIsDirty)
+        app.profiles.overwriteSelectedSystemProfile()
+        XCTAssertEqual(app.profiles.selectedSystemProfile?.state.correctionStrength, 0.5)
+        _ = app.profiles.saveCurrentSystemProfile(named: "Copy")
+        XCTAssertEqual(app.profiles.selectedSystemProfile?.state.correctionStrength, 0.5)
+        XCTAssertEqual(app.profiles.selectedSystemProfile?.state.headphoneList, list)
+    }
+
+    func testACopyOfASystemWaitingForReviewWaitsToo() throws {
+        let app = try launch()
+        try app.profiles.replaceSelectedSystemSpeakerRouting(Self.active)
+        app.profiles.associateSelectedSystemWithCurrentOutput()
+        var backup = app.profiles.makeBackupSnapshot()
+        backup.systemProfiles[0].state.associatedOutputUID = "gone"
+        let target = try launch(restore: false)  // the engine holds nothing of it
+        _ = try target.profiles.restoreBackupSnapshot(backup, availableOutputUIDs: ["dac"])
+        let imported = backup.systemProfiles[0].id
+        XCTAssertNotNil(target.profiles.hardwareMappingRequirement(for: imported))
+        _ = target.profiles.selectSystemProfile(imported)
+        let copy = target.profiles.saveCurrentSystemProfile(named: "Copy")
+        XCTAssertNotEqual(copy, imported)
+        XCTAssertEqual(target.profiles.hardwareMappingRequirement(for: copy)?.importedDeviceUIDs,
+                       target.profiles.hardwareMappingRequirement(for: imported)?.importedDeviceUIDs)
+        XCTAssertNotNil(target.profiles.hardwareMappingRequirement(for: copy))
+    }
+
+    func testSwitchingTheLegacyRoutingOffKeepsACrossoverStoredOnItsOwn() throws {
+        let app = try launch()
+        try app.profiles.replaceSelectedSystemSpeakerRouting(Self.active)
+        let buses: [SpeakerOutputBus] = [.leftFullRange, .rightFullRange]
+        let legacy = MultiOutputRoutingConfiguration(enabled: true, routes: buses.enumerated().map { index, bus in
+            SpeakerOutputRoute(name: bus.displayName, bus: bus, destination: Self.ep("dac", UInt32(index)))
+        })
+        var backup = app.profiles.makeBackupSnapshot()
+        backup.systemProfiles[0].state.outputRouting = legacy
+        _ = try app.profiles.restoreBackupSnapshot(backup, availableOutputUIDs: ["dac", "other", "third"])
+        XCTAssertEqual(app.profiles.selectSystemProfile(backup.systemProfiles[0].id), .applied)  // a restore only stores
+        XCTAssertEqual(app.engine.multiOutputRoutingConfiguration, legacy)
+        XCTAssertEqual(app.profiles.selectedSystemProfile?.state.speakerRouting, Self.active)
+        try app.profiles.replaceSelectedSystemOutputRouting(nil)
+        XCTAssertEqual(app.profiles.selectedSystemProfile?.state.speakerRouting, Self.active, "it is the crossover, not a leftover")
+        XCTAssertNotNil(app.profiles.storedCrossoverBlock, "and nothing plays until it is loaded")
+        XCTAssertNil(app.profiles.loadStoredCrossoverAgain())
+        XCTAssertEqual(app.engine.speakerRoutingConfiguration, Self.active)
+    }
+
+    // MARK: G87, lowering a tweeter's high-pass
+
+    private func assertAsks(_ error: Error, _ from: String, _ to: String?, file: StaticString = #filePath, line: UInt = #line) {
+        guard case SpeakerSetupRefusal.highPassLowered(let lowering) = error else {
+            return XCTFail("\(error)", file: file, line: line)
+        }
+        XCTAssertTrue(lowering.message.contains("Left High"), lowering.message, file: file, line: line)
+        XCTAssertTrue(lowering.message.contains(from), lowering.message, file: file, line: line)
+        if let to { XCTAssertTrue(lowering.message.contains(to), lowering.message, file: file, line: line) }
+    }
+
+    func testLoweringATweetersHighPassByMoreThanAnOctaveIsRefusedUntilConfirmed() throws {
+        for multiDAC in [false, true] {
+            flags.setEnabled(multiDAC, for: .multiDAC)
+            try? FileManager.default.removeItem(at: store)
+            let app = try launch()
+            let set = { try app.profiles.replaceSelectedSystemSpeakerRouting($0) }
+            try set(Self.corners(4_000))
+            let stored = app.profiles.selectedSystemProfile?.state
+            XCTAssertThrowsError(try set(Self.corners(1_999))) { assertAsks($0, "4000 Hz", "1999 Hz") }
+            XCTAssertEqual(app.engine.speakerRoutingConfiguration, Self.corners(4_000))
+            XCTAssertEqual(app.profiles.selectedSystemProfile?.state, stored, "nothing was written")
+            XCTAssertThrowsError(try set(nil)) { assertAsks($0, "4000 Hz", nil) }
+            try set(Self.corners(2_000))  // exactly one octave
+            XCTAssertThrowsError(try set(Self.corners(1_500)), "two small steps are one large one") { assertAsks($0, "4000 Hz", "1500 Hz") }
+            try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(1_500), lowerHighPass: .confirmed)
+            XCTAssertEqual(app.engine.speakerRoutingConfiguration, Self.corners(1_500))
+            try set(Self.corners(800))  // from the corner the user confirmed
+            try set(Self.corners(6_000))  // up is never asked
+        }
+    }
+
+    /// Neither an undo and redo nor another role for a while counts as the user's confirmation.
+    func testAnUndoOrARoleChangeDoesNotResetTheReference() throws {
+        let app = try launch()
+        func set(_ routing: SpeakerRoutingConfiguration, _ consent: HighPassConsent = .ask) throws {
+            try app.profiles.replaceSelectedSystemSpeakerRouting(routing, lowerHighPass: consent)
+        }
+        try set(Self.corners(2_000))
+        try set(Self.corners(1_100))
+        try set(Self.corners(2_000), .goingBack)
+        try set(Self.corners(1_100), .goingBack)
+        XCTAssertThrowsError(try set(Self.corners(600))) { assertAsks($0, "2000 Hz", "600 Hz") }
+        // An undone raise is not held against the user.
+        try set(Self.corners(5_000))
+        try set(Self.corners(1_100), .goingBack)
+        try set(Self.corners(1_050))
+
+        func midrange(_ hz: Double) -> SpeakerRoutingConfiguration {
+            var routing = Self.corners(hz)
+            for s in routing.speakers.indices {
+                for w in routing.speakers[s].ways.indices where routing.speakers[s].ways[w].effectiveHighPassHz != nil {
+                    routing.speakers[s].ways[w].role = .midrange
+                }
+            }
+            return routing
+        }
+        let tweeter = Self.corners(600)
+        var references = HighPassLoweringCheck.updated([:], from: nil, to: Self.corners(2_000), consent: .ask)
+        references = HighPassLoweringCheck.updated(references, from: Self.corners(2_000), to: midrange(2_000), consent: .ask)
+        XCTAssertNil(HighPassLoweringCheck.lowered(from: midrange(2_000), to: midrange(600), references: references), "no tweeter")
+        references = HighPassLoweringCheck.updated(references, from: midrange(2_000), to: midrange(600), consent: .ask)
+        XCTAssertEqual(HighPassLoweringCheck.lowered(from: midrange(600), to: tweeter, references: references)?.fromHz, 2_000)
+        references = HighPassLoweringCheck.updated(references, from: midrange(600), to: tweeter, consent: .confirmed)
+        XCTAssertNil(HighPassLoweringCheck.lowered(from: tweeter, to: Self.corners(400), references: references))
+    }
+
+    /// One answer names every tweeter it covers and starts afresh only for those.
+    func testAConfirmationCoversOnlyTheTweetersItMoved() throws {
+        func corners(_ left: Double, _ right: Double) -> SpeakerRoutingConfiguration {
+            var routing = Self.corners(left)
+            routing.speakers[1] = Self.corners(right).speakers[1]
+            return routing
+        }
+        var references = HighPassLoweringCheck.updated([:], from: nil, to: corners(4_000, 4_000), consent: .ask)
+        let both = HighPassLoweringCheck.lowered(from: corners(4_000, 4_000), to: corners(1_000, 1_500), references: references)
+        XCTAssertEqual(both?.driver, "Left High")
+        XCTAssertEqual(both?.others.map(\.driver), ["Right High"])
+        XCTAssertTrue(both?.message.contains("Right High, from 4000 Hz to 1500 Hz") == true, both?.message ?? "nil")
+
+        references = HighPassLoweringCheck.updated(references, from: corners(4_000, 4_000), to: corners(4_000, 2_000), consent: .ask)
+        references = HighPassLoweringCheck.updated(references, from: corners(4_000, 2_000), to: corners(1_500, 2_000), consent: .confirmed)
+        XCTAssertNil(HighPassLoweringCheck.lowered(from: corners(1_500, 2_000), to: corners(800, 2_000), references: references))
+        XCTAssertEqual(HighPassLoweringCheck.lowered(from: corners(1_500, 2_000), to: corners(1_500, 1_000), references: references)?.fromHz, 4_000)
+    }
+
+    func testUndoLaunchSwitchAndRestoresAreNotAskedAboutTheHighPass() async throws {
+        let app = try launch()
+        let low = try XCTUnwrap(app.profiles.selectedSystemProfileID)
+        try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(1_000))
+        let snapshots = ConfigurationSnapshotService(
+            engine: app.engine, profiles: app.profiles,
+            store: ConfigurationSnapshotStore(url: root.appendingPathComponent("snapshots.json")))
+        let saved = snapshots.save(named: "Low"), backup = app.profiles.makeBackupSnapshot()
+        let before = SpeakersPageEditState.current(engine: app.engine, profiles: app.profiles)
+        func raise() throws { try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(4_000)) }
+        func isLow(_ what: String) { XCTAssertEqual(app.engine.speakerRoutingConfiguration, Self.corners(1_000), what) }
+
+        try raise()
+        try SpeakersPageEditState.apply(before, engine: app.engine, profiles: app.profiles)
+        isLow("undo")
+        try raise()
+        try snapshots.restore(saved.id)
+        isLow("snapshot restore")
+        try raise()
+        let restored = await app.profiles.commit(Self.change { $0.routing = .captured(Self.corners(1_000)) }, intent: .restore)
+        XCTAssertEqual(restored.outcome, .committed)
+        isLow("undo of a setup change")
+        _ = app.profiles.saveCurrentSystemProfile(named: "High")
+        try raise()
+        XCTAssertEqual(app.profiles.selectSystemProfile(low), .applied)
+        isLow("switch")
+        XCTAssertThrowsError(try { try raise(); try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(1_000)) }(),
+                             "an edit after it is asked again")
+        _ = try app.profiles.restoreBackupSnapshot(backup, availableOutputUIDs: ["dac", "other", "third"])
+        XCTAssertEqual(app.profiles.selectSystemProfile(low), .applied)  // a restore only stores
+        isLow("backup restore")
+        XCTAssertEqual(try launch().engine.speakerRoutingConfiguration, Self.corners(1_000), "launch")
+    }
+
+    func testACommittedChangeAsksToo() async throws {
+        let app = try launch()
+        try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(4_000))
+        let lower = Self.change { $0.routing = .captured(Self.corners(1_500)) }
+        let asked = await app.profiles.commit(lower)
+        guard case .refused(let reason) = asked.outcome else { return XCTFail("\(asked.outcome)") }
+        XCTAssertTrue(reason.contains("4000 Hz") && reason.contains("1500 Hz"), reason)
+        XCTAssertEqual(app.engine.speakerRoutingConfiguration, Self.corners(4_000))
+        let confirmed = await app.profiles.commit(lower, lowersHighPass: true)
+        XCTAssertEqual(confirmed.outcome, .committed)
+        XCTAssertEqual(app.engine.speakerRoutingConfiguration, Self.corners(1_500))
+    }
+
+    // MARK: G88 to G92
+
+    /// What a page stores while playback starts again, and no setup change writes, survives the undo of a failed start.
+    func testAnEditDuringARestartThatFailsIsKept() async throws {
+        let app = try playingActive()
+        func editMeanwhile() {
+            app.profiles.setSelectedSystemCorrectionStrength(0.25)
+            XCTAssertThrowsError(try app.profiles.editSelectedSystemHeadphoneList { _ in }, "hardware edits are refused meanwhile")
+            app.profiles.useSelectedSystem(for: OutputKey(deviceUID: "third"))
+        }
+        installStart(app, failing: 1, during: editMeanwhile)
+        let result = await app.profiles.commit(Self.toGroup)
+        XCTAssertEqual(result.outcome, .rolledBack("injected"))
+        XCTAssertEqual(app.profiles.selectedSystemProfile?.state.correctionStrength, 0.25)
+        XCTAssertNotEqual(app.profiles.selectedSystemProfile?.state.associatedOutputUID, "third")
+        XCTAssertNil(app.profiles.selectedSystemProfile?.state.storedOutputGroup)
+        XCTAssertEqual(try launch().profiles.selectedSystemProfile?.state.correctionStrength, 0.25, "and saved")
+    }
+
+    func testAGroupWithOtherSettingsStopsFirst() async throws {
+        let app = try playingActive()
+        installStart(app)
+        _ = await app.profiles.commit(Self.toGroup)
+        let narrower = Self.change { $0.group = .captured(Self.group(["dac", "other"], channelsInUse: 6)) }
+        let plan = try SpeakerSetupPlanner.plan(
+            from: .capture(engine: app.engine, profiles: app.profiles), to: narrower, facts: app.profiles.setupFacts).get()
+        XCTAssertEqual(plan.playback, .stopFirst)
+        var starts = 0
+        installStart(app) { starts += 1 }
+        let result = await app.profiles.commit(narrower)
+        XCTAssertEqual(result.outcome, .committed)
+        XCTAssertEqual(starts, 1)
+        XCTAssertEqual(app.engine.activeOutputGroup, Self.group(["dac", "other"], channelsInUse: 6))
+    }
+
+    func testPartsThatCouldNotBePutBackRefuseEveryStartUntilTheSystemIsLoadedOrTheUserAccepts() async throws {
+        for accepts in [false, true] {
+            let app = try playingActive()
+            installStart(app)
+            app.engine.transport.setupWriteObserverForTesting = { if $0 == "gain" { throw Injected() } }
+            let result = await app.profiles.commit(Self.toGroup)
+            app.engine.transport.setupWriteObserverForTesting = nil
+            XCTAssertEqual(result.notRestored, ["gain"])
+            XCTAssertThrowsError(try app.engine.start()) {
+                XCTAssertTrue($0.localizedDescription.contains("Not put back: gain"), $0.localizedDescription)
+            }
+            // The card shows it within the page at both window sizes, with its two ways out.
+            for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {
+                let width = size.width - 280
+                let page = HostedPage(
+                    VStack(spacing: 0) {
+                        StoredCrossoverBanner(engine: app.engine, profiles: app.profiles)
+                        StoredCrossoverBlockCard(engine: app.engine, profiles: app.profiles)
+                    }.frame(width: width), size: CGSize(width: width, height: 500))
+                XCTAssertTrue(page.selectableTexts.contains { $0.text.contains("Not put back: gain") })
+                XCTAssertLessThanOrEqual(page.hosting.fittingSize.width, width + 0.5)
+                XCTAssertLessThan(page.hosting.fittingSize.height, 260)
+            }
+            if accepts { app.profiles.playWithoutMissingParts() } else { XCTAssertNil(app.profiles.loadStoredCrossoverAgain()) }
+            XCTAssertNil(app.profiles.storedCrossoverBlock)
+            XCTAssertNoThrow(try app.engine.start())
+        }
+    }
+
+    func testTheStorageNoticeFitsThePage() throws {
+        try Data("not a profile file".utf8).write(to: store)
+        let app = try launch()
+        for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {
+            let width = size.width - 280
+            let page = HostedPage(
+                StoredCrossoverBanner(engine: app.engine, profiles: app.profiles).frame(width: width),
+                size: CGSize(width: width, height: 400))
+            XCTAssertLessThanOrEqual(page.hosting.fittingSize.width, width + 0.5)
+            XCTAssertGreaterThan(page.hosting.fittingSize.height, 10, "it is shown")
+            XCTAssertLessThan(page.hosting.fittingSize.height, 140)
+        }
+    }
+
+    /// The signal Follow macOS output waits for comes once per change, after the change has ended.
+    func testTheEndOfASetupChangeIsAnnouncedOnce() async throws {
+        let app = try playingActive()
+        var ended = 0
+        app.engine.transport.setupChangeEnded = {
+            ended += 1
+            XCTAssertFalse(app.engine.setupChangeRunning)
+        }
+        installStart(app) { XCTAssertTrue(app.engine.setupChangeRunning) }
+        _ = await app.profiles.commit(Self.toGroup)
+        XCTAssertEqual(ended, 1, "with a restart")
+        app.engine.stop()
+        _ = await app.profiles.commit(Self.change { $0.group = .captured(nil) })
+        XCTAssertEqual(ended, 2, "without one")
+    }
+
+    func testAChangeWhilePlaybackWaitsForADeviceOrAnotherApp() async throws {
+        // Held by another app: the change is made and playback goes on waiting, on the new setup.
+        let held = try launch()
+        try held.profiles.replaceSelectedSystemSpeakerRouting(Self.active)
+        held.monitor.owner = 1  // launchd: alive, and not this app
+        try held.engine.start()
+        XCTAssertEqual(held.engine.lifecycleState, .outputHeldByAnotherApp)
+        installStart(held)
+        let result = await held.profiles.commit(Self.change { $0.routing = .captured(Self.corners(2_500)) })
+        XCTAssertEqual(result.outcome, .committed)
+        XCTAssertFalse(result.processingWasStopped)
+        XCTAssertEqual(held.engine.lifecycleState, .outputHeldByAnotherApp)
+        XCTAssertEqual(held.engine.speakerRoutingConfiguration, Self.corners(2_500))
+        held.monitor.owner = nil
+
+        // Unplugged: a change that still needs the device is refused by name, and playback goes on waiting for it.
+        let app = try playingActive()
+        installStart(app)
+        let dac = app.catalog.devices.removeFirst()
+        app.monitor.onDeviceListChanged?()
+        XCTAssertEqual(app.engine.lifecycleState, .recoveringOutput)
+        let refused = await app.profiles.commit(Self.change { $0.routing = .captured(Self.corners(2_500)) })
+        guard case .refused(let reason) = refused.outcome else { return XCTFail("\(refused.outcome)") }
+        XCTAssertTrue(reason.contains("not connected"), reason)
+        XCTAssertEqual(app.engine.lifecycleState, .recoveringOutput)
+        XCTAssertEqual(app.engine.speakerRoutingConfiguration, Self.active)
+        app.catalog.devices.insert(dac, at: 0)
+    }
+
+    // MARK: Full setup's Save (part 1, added after its review)
+
+    func testFullSetupSaveIsRefusedWhileASetupChangeRunsAndCanBePressedAgain() async throws {
+        let rig = try OfflineSetupRig(rate: 48_000)
+        defer { rig.tearDown() }
+        try await rig.driveToSave(label: "save")
+        rig.model.setProfileName("Refused")
+        let count = rig.profiles.systemProfiles.count
+        rig.engine.transport.setupChangeRunning = true
+        rig.model.save()
+        rig.engine.transport.setupChangeRunning = false
+        XCTAssertEqual(rig.model.message, SpeakerSetupRefusal.changeRunning.localizedDescription)
+        XCTAssertEqual(rig.model.step, .save)
+        XCTAssertTrue(rig.model.isRunning, "the flow is not finished")
+        XCTAssertNil(rig.model.savedProfileName)
+        XCTAssertEqual(rig.profiles.systemProfiles.count, count)
+        rig.model.save()
+        XCTAssertNil(rig.model.message)
+        XCTAssertNotNil(rig.model.savedProfileName)
+        XCTAssertEqual(rig.profiles.systemProfiles.count, count + 1)
+    }
+}

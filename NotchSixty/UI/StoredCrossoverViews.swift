@@ -8,12 +8,13 @@ struct StoredCrossoverBlockCard: View {
     let engine: AudioIOEngine
     @ObservedObject var profiles: ProductProfileController
     @State private var confirmingRemoval = false
+    @State private var confirmingParts = false
     @State private var actionError: String?
 
     var body: some View {
         if let block = profiles.storedCrossoverBlock {
             VStack(alignment: .leading, spacing: 10) {
-                Label("Crossover not loaded", systemImage: "exclamationmark.shield.fill").font(.headline)
+                Label(block.missingParts.isEmpty ? "Crossover not loaded" : "Speaker setup not complete", systemImage: "exclamationmark.shield.fill").font(.headline)
                 Text(actionError ?? block.localizedDescription)
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -21,8 +22,8 @@ struct StoredCrossoverBlockCard: View {
                     .textSelection(.enabled)
                 if !block.needsReview {
                     ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 10) { buttons }
-                        VStack(alignment: .leading, spacing: 8) { buttons }
+                        HStack(spacing: 10) { buttons(block) }
+                        VStack(alignment: .leading, spacing: 8) { buttons(block) }
                     }
                 }
             }
@@ -39,16 +40,31 @@ struct StoredCrossoverBlockCard: View {
             } message: {
                 Text("Every output will then play the full frequency range. Do this only if no tweeter or midrange is wired straight to an amplifier channel.")
             }
+            .confirmationDialog("Play without these settings?", isPresented: $confirmingParts) {
+                Button("Play Without Them", role: .destructive) {
+                    actionError = nil
+                    profiles.playWithoutMissingParts()
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("These settings are not as the Playback System stores them: \(block.missingParts.joined(separator: ", ")). Check them and turn the volume down before you play.")
+            }
         }
     }
 
-    @ViewBuilder private var buttons: some View {
+    @ViewBuilder private func buttons(_ block: StoredCrossoverMissingError) -> some View {
         Button("Load System Again") { reload() }
             .buttonStyle(.glass)
             .accessibilityIdentifier("stored-crossover-reload")
-        Button("Remove Crossover…") { confirmingRemoval = true }
-            .buttonStyle(.glass)
-            .accessibilityIdentifier("stored-crossover-remove")
+        if block.missingParts.isEmpty {
+            Button("Remove Crossover…") { confirmingRemoval = true }
+                .buttonStyle(.glass)
+                .accessibilityIdentifier("stored-crossover-remove")
+        } else {
+            Button("Play Without Them…") { confirmingParts = true }
+                .buttonStyle(.glass)
+                .accessibilityIdentifier("setup-parts-accept")
+        }
     }
 
     private func reload() {
@@ -61,7 +77,8 @@ struct StoredCrossoverBlockCard: View {
     }
 }
 
-/// The window banner: the block on every page, or the upgrade notice with its own dismissal.
+/// The window banner: the block on every page, or a notice with its own dismissal: saved data that was left out or came back
+/// without its crossover (E39 S6f, G76 and G78), then the upgrade notice.
 struct StoredCrossoverBanner: View {
     let engine: AudioIOEngine
     @ObservedObject var profiles: ProductProfileController
@@ -69,6 +86,12 @@ struct StoredCrossoverBanner: View {
     var body: some View {
         if let block = profiles.storedCrossoverBlock {
             banner(block.localizedDescription) { EmptyView() }
+        } else if let notice = profiles.storageNotice {
+            banner(notice) {
+                Button("Dismiss") { profiles.dismissStorageNotice() }
+                    .controlSize(.small)
+                    .accessibilityIdentifier("storage-notice-dismiss")
+            }
         } else if let notice = profiles.lostCrossoverNotice() {
             banner(notice) {
                 Button("Not Needed") { profiles.dismissLostCrossoverNotice() }

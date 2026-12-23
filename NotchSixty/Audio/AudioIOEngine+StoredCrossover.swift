@@ -19,19 +19,27 @@ struct HeadphoneProfileOverCrossoverError: LocalizedError, CrossoverStartRefusal
     }
 }
 
-/// Playback is refused because the selected Playback System stores an active crossover the engine does not hold.
+/// Playback is refused because the selected Playback System stores an active crossover the engine does not hold, or because
+/// a setup change could not be put back completely (`missingParts`).
 struct StoredCrossoverMissingError: LocalizedError, CrossoverStartRefusal, Equatable {
     var systemName: String
     /// Why loading the system failed, when it did.
     var restoreFailure: String?
     /// The system came from a backup with a device missing and is not selected yet.
     var needsReview = false
+    /// E39 S6f (G90): the settings the engine does not hold as the system stores them.
+    var missingParts: [String] = []
 
     var errorDescription: String? {
         if needsReview {
             return "“\(systemName)” plays this output through a crossover, but one of its devices is missing, so audio stays"
                 + " off to protect your speakers. Choose it in the Playback System menu to review its devices, or choose another"
                 + " system."
+        }
+        if !missingParts.isEmpty {
+            return "A change to “\(systemName)” could not be undone completely, so audio stays off to protect your speakers. Not"
+                + " put back: \(missingParts.joined(separator: ", "))." + (restoreFailure.map { " The reason was: \($0)" } ?? "")
+                + " On the Speakers & Room page, load the system again."
         }
         let cause = restoreFailure.map { " The reason was: \($0)" } ?? ""
         return "The crossover saved with “\(systemName)” is not loaded, so audio stays off to protect your speakers.\(cause)"
@@ -70,7 +78,7 @@ extension AudioIOEngine {
     /// Sets the routing of a Playback System being applied, in one step from the old one to the new one. With no session
     /// it is only stored: whether it can run is decided when the next session is built, which refuses rather than
     /// playing without it. With a session running a routing change is the caller's (`stoppingForCrossoverChange`, or
-    /// the snapshot restore, which sets it live itself), so only a switched-off routing is stored here.
+    /// a setup change, which sets it live itself), so only a switched-off routing is stored here.
     func restoreSpeakerRoutingConfiguration(_ configuration: SpeakerRoutingConfiguration?) {
         guard configuration != speakerRoutingConfiguration else { return }
         let enabled = configuration?.enabled == true || speakerRoutingConfiguration?.enabled == true
@@ -92,8 +100,9 @@ extension AudioIOEngine {
         let crossoverChanges = target != live && (target?.enabled == true || live?.enabled == true)
         guard transportSessionBuilt, crossoverChanges || groupChanges else { return try body() }
         if processingOffHoldBuilt { return try rebuildingProcessingOffHold(body) }
-        stop()
-        defer { transport.setupChangeRestart?() }
+        transport.noteUserStop()
+        stopForSetupChange(cause: .stop)
+        defer { if let restart = transport.setupChangeRestart { restart() } else { endCrossoverGap() } }
         return try body()
     }
 }

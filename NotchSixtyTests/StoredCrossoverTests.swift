@@ -370,7 +370,7 @@ final class StoredCrossoverTests: XCTestCase {
         XCTAssertEqual(blocked.engine.speakerRoutingConfiguration, Self.active)
         XCTAssertEqual(stored(), Self.active)
         // Loaded, it can be switched off like any other setting.
-        try blocked.profiles.replaceSelectedSystemSpeakerRouting(off)
+        try blocked.profiles.replaceSelectedSystemSpeakerRouting(off, lowerHighPass: .confirmed)
         XCTAssertNil(blocked.profiles.storedCrossoverBlock)
     }
 
@@ -568,7 +568,7 @@ final class StoredCrossoverTests: XCTestCase {
         let index = try XCTUnwrap(backup.systemProfiles.firstIndex { $0.id == backup.selectedSystemProfileID })
         backup.systemProfiles[index].state.associatedOutputUID = "gone"
         let target = try launch(devices: ["dac"])
-        try target.profiles.replaceSelectedSystemSpeakerRouting(nil)
+        try target.profiles.replaceSelectedSystemSpeakerRouting(nil, lowerHighPass: .confirmed)
         _ = try target.profiles.restoreBackupSnapshot(backup, availableOutputUIDs: ["dac"])
         for next in [target, try launch(devices: ["dac"])] {
             XCTAssertNil(next.profiles.selectedSystemProfileID)
@@ -623,7 +623,7 @@ final class StoredCrossoverTests: XCTestCase {
             store: ConfigurationSnapshotStore(url: root.appendingPathComponent("snapshots.json")))
         try setCrossover(Self.active, in: app)
         let twoWay = snapshots.save(named: "Two way")
-        try app.profiles.replaceSelectedSystemSpeakerRouting(nil)
+        try app.profiles.replaceSelectedSystemSpeakerRouting(nil, lowerHighPass: .confirmed)
         let buses: [SpeakerOutputBus] = [.leftFullRange, .rightFullRange]
         let mains = MultiOutputRoutingConfiguration(enabled: true, routes: buses.enumerated().map { index, bus in
             SpeakerOutputRoute(
@@ -655,7 +655,7 @@ final class StoredCrossoverTests: XCTestCase {
             RoutedWay(name: "Sub", endpoint: PhysicalOutputEndpoint(deviceUID: "dac", channelIndex: 4))]))
         try app.profiles.replaceSelectedSystemSpeakerRouting(withSub)
         let saved = snapshots.save(named: "With bass")
-        try app.profiles.replaceSelectedSystemSpeakerRouting(nil)
+        try app.profiles.replaceSelectedSystemSpeakerRouting(nil, lowerHighPass: .confirmed)
         try app.profiles.replaceSelectedSystemBassManagement(BassManagementConfiguration())
         try snapshots.restore(saved.id)
         let second = try launch()
@@ -805,7 +805,7 @@ final class StoredCrossoverTests: XCTestCase {
         XCTAssertNil(app.profiles.storedCrossoverBlock)
     }
 
-    /// Deleting the selected system selects another without loading it, so the engine still holds the deleted one's parts.
+    /// Deleting the selected system loads the next one (S6f, G62), so nothing of the deleted one is left to be saved.
     func testSavingAfterADeleteNeverMixesTwoSystems() throws {
         let app = try launch()
         let kept = try XCTUnwrap(app.profiles.selectedSystemProfileID)
@@ -820,7 +820,7 @@ final class StoredCrossoverTests: XCTestCase {
 
         app.profiles.overwriteSelectedSystemProfile()
         XCTAssertEqual(app.profiles.selectedSystemProfile?.state, stored, "nothing of the deleted system is saved")
-        XCTAssertTrue((app.profiles.lastErrorDescription ?? "").contains("is not loaded"), "and the user is told")
+        XCTAssertNil(app.profiles.lastErrorDescription)
         try assertPlaysWithItsCrossoverAfterRelaunch(kept, "Save")
         let copy = app.profiles.saveCurrentSystemProfile(named: "Copy")
         XCTAssertEqual(app.profiles.selectedSystemProfile?.state, stored)
@@ -993,9 +993,13 @@ final class StoredCrossoverTests: XCTestCase {
         let playing = Self.routing(crossover: 3_000)
         try setCrossover(playing, in: app)
         try app.engine.start()
-        app.profiles.deleteSelectedSystemProfile()
         var restarts = 0
         app.engine.transport.setupChangeRestart = { restarts += 1 }
+        let second = app.profiles.selectedSystemProfileID
+        app.profiles.deleteSelectedSystemProfile()
+        XCTAssertEqual(app.profiles.selectedSystemProfileID, second, "the next system cannot be loaded, so this one stays")
+        XCTAssertEqual(app.engine.speakerRoutingConfiguration, playing)
+        app.profiles.useSelectedSystem(for: OutputKey(deviceUID: "other"))
         XCTAssertThrowsError(try app.profiles.applySelectedLayersNow()) {
             guard case ProductProfileError.outputChangeRequiresIdle = $0 else { return XCTFail("\($0)") }
         }
@@ -1014,6 +1018,8 @@ final class StoredCrossoverTests: XCTestCase {
         XCTAssertEqual(archive["storesCrossovers"] as? Bool, true)
         archive["storesCrossovers"] = nil
         try JSONSerialization.data(withJSONObject: archive).write(to: url)
+        // A version that old never wrote the list of stored crossovers either (S6f, G71).
+        try FileManager.default.removeItem(at: root.appendingPathComponent("profiles.crossovers.json"))
         let next = try launch()
         XCTAssertNil(next.engine.speakerRoutingConfiguration)
         XCTAssertNil(next.profiles.storedCrossoverBlock)

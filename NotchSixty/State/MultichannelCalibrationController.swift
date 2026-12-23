@@ -609,7 +609,7 @@ final class MultichannelCalibrationController: ObservableObject {
             throw MultichannelCalibrationCampaignError.outputRequired
         }
         guard let profile else { throw MultichannelCalibrationCampaignError.outputDeviceProfileRequired }
-        playbackNotice = MeasurementPlaybackPolicy.stopPlaybackIfRunning(engine)
+        playbackNotice = try MeasurementPlaybackPolicy.stopPlaybackIfRunning(engine)
         let bassEnabled = planBassEnabled
         let routePlan = try profile.makeLivePlan(
             availableDevices: engine.outputDevices,
@@ -698,7 +698,7 @@ final class MultichannelCalibrationController: ObservableObject {
             throw MultichannelCalibrationCampaignError.campaignComplete
         }
         // E24 S2: measuring needs the output to itself; stop playback and say so.
-        playbackNotice = MeasurementPlaybackPolicy.stopPlaybackIfRunning(engine)
+        playbackNotice = try MeasurementPlaybackPolicy.stopPlaybackIfRunning(engine)
 
         let bassEnabled = planBassEnabled
         let routePlan = try profile.makeLivePlan(
@@ -768,7 +768,7 @@ final class MultichannelCalibrationController: ObservableObject {
             throw MultichannelCalibrationCampaignError.outputRequired
         }
         guard let profile else { throw MultichannelCalibrationCampaignError.outputDeviceProfileRequired }
-        let notice = MeasurementPlaybackPolicy.stopPlaybackIfRunning(engine)
+        let notice = try MeasurementPlaybackPolicy.stopPlaybackIfRunning(engine)
         let routePlan = try profile.makeLivePlan(
             availableDevices: engine.outputDevices, sampleRate: output.nominalSampleRate,
             selectedOutputUID: selectedOutputUID, bassManagementEnabled: planBassEnabled)

@@ -215,6 +215,7 @@ final class FollowNotificationTests: XCTestCase {
     @MainActor private final class StubEngine: OutputFollowSwitching {
         var selectedOutputUID: String? = "a"
         var isFailed = false
+        var setupChangeRunning = false
         func switchFollowedOutput(to uid: String, resume: Bool, prepare: () throws -> Void) throws {}
         func start() throws {}
     }

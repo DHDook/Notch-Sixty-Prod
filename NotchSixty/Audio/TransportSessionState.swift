@@ -50,6 +50,8 @@ final class TransportSessionState {
     @ObservationIgnored var setupChangeStart: (@MainActor (_ userStops: Int) async throws -> Void)?
     /// E39 S6f: a setup change is being written or is starting playback again; a second one is refused.
     @ObservationIgnored var setupChangeRunning = false
+    /// E39 S6f (G91): called when a setup change is over; following a new default output waited for it.
+    @ObservationIgnored var setupChangeEnded: (@MainActor () -> Void)?
     /// E39 S6f (G70): how often Stop was asked for. A restart that began before a Stop gives way to it.
     @ObservationIgnored private(set) var userStops = 0
     func noteUserStop() { userStops &+= 1 }

@@ -61,7 +61,7 @@ final class BRIRLiveCaptureEnvironment: BRIRCaptureEnvironment {
             throw BRIRLiveCaptureError.headphoneOutputRequired
         }
         guard abs(output.nominalSampleRate - plan.sampleRate) < 0.5 else { throw BRIRLiveCaptureError.sampleRateChanged }
-        _ = MeasurementPlaybackPolicy.stopPlaybackIfRunning(calibration.engine)
+        _ = try MeasurementPlaybackPolicy.stopPlaybackIfRunning(calibration.engine)
         let settings = calibration.microphone.sweepSettings(
             sampleRate: output.nominalSampleRate, levelDBFS: Self.headphoneSweepLevelDBFS)
         let program = try RoomCorrectionSweepGenerator().makeProgram(settings: settings)

@@ -378,7 +378,7 @@ final class RoomCorrectionCalibrationController: ObservableObject {
             keptTakeDropouts = 0
             dropoutWatcher.clearNotice()
 
-            playbackNotice = MeasurementPlaybackPolicy.stopPlaybackIfRunning(playbackControl)
+            playbackNotice = try MeasurementPlaybackPolicy.stopPlaybackIfRunning(playbackControl)
             try stateMachine.transition(to: .arming)
             publishState()
 

@@ -142,7 +142,7 @@ struct ProductionSettingsView: View {
                 message +=
                     " · \(restored.report.hardwareMappingRequiredCount) systems need hardware mapping"
             }
-            backupMessage = message + "."
+            backupMessage = message + "." + (restored.report.crossoverNotice.map { " \($0)" } ?? "")
         } catch {
             backupMessage =
                 "Restore failed: \(error.localizedDescription)"
