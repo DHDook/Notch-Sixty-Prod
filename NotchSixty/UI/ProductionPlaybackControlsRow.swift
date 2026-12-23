@@ -47,7 +47,13 @@ struct ProductionPlaybackControlsRow: View {
         .padding(DesignSpacing.m.pt)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("dashboard.playbackControls")
-        .task(id: engine.selectedOutputDevice?.deviceID) { rateModel.bind(deviceID: engine.selectedOutputDevice?.deviceID) }
+        .task(id: engine.selectedOutputDevice?.deviceID) {
+            if FeatureFlags().isEnabled(.everyday) { rateModel.route = engine.userRateRoute }  // E30 S6: the same route as the Output device card
+            rateModel.bind(deviceID: engine.selectedOutputDevice?.deviceID)
+        }
+        .onChange(of: rateModel.current) { _, rate in
+            if FeatureFlags().isEnabled(.everyday) { engine.followStoppedDeviceRate(rate) }
+        }
     }
 
     /// The device's nominal sample rate. Disabled with no output, while the engine is reconfiguring or recovering, and while a
