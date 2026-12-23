@@ -89,7 +89,7 @@ struct ProductionRoomCorrectionWorkspace: View {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
                         .font(DesignType.label.font)
                         .foregroundStyle(StatusLevel.problem.color)
-                        .textSelection(.enabled)
+                        .selectableText(error)
                         .padding(DesignSpacing.l.pt)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: DesignRadius.medium.pt))

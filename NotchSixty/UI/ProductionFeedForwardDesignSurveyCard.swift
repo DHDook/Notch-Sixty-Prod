@@ -63,7 +63,7 @@ struct ProductionFeedForwardDesignSurveyCard: View {
             Text(survey.message)
                 .font(DesignType.label.font)
                 .foregroundStyle(.secondary)
-                .textSelection(.enabled)
+                .selectableText(survey.message)
 
             if let measured = survey.survey {
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 4) {

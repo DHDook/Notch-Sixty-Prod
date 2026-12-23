@@ -34,7 +34,7 @@ struct FilterExportSheet: View {
             exclusionList
 
             if let message = model.message {
-                ScrollView { Text(message).font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                ScrollView { Text(message).font(.callout).selectableText(message).frame(maxWidth: .infinity, alignment: .leading) }
                     .frame(maxHeight: 140)
             }
             HStack {

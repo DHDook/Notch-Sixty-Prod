@@ -34,7 +34,7 @@ struct ProductionFeedForwardShadowCard: View {
                 Text(reason)
                     .font(DesignType.label.font)
                     .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
+                    .selectableText(reason)
             case .adapting:
                 adapting(status)
             }

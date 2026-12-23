@@ -22,7 +22,7 @@ struct SettingsAutomaticBackupCard: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let message {
-                Text(message).font(DesignType.caption.font).foregroundStyle(.secondary).textSelection(.enabled)
+                Text(message).font(DesignType.caption.font).foregroundStyle(.secondary).selectableText(message)
             }
         }
     }
@@ -69,7 +69,7 @@ struct SettingsResetEraseCard: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let message {
-                Text(message).font(DesignType.caption.font).foregroundStyle(.secondary).textSelection(.enabled)
+                Text(message).font(DesignType.caption.font).foregroundStyle(.secondary).selectableText(message)
             }
         }
         .sheet(isPresented: $showsEraseSheet) { eraseSheet }

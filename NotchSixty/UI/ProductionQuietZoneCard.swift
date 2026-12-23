@@ -186,7 +186,7 @@ private struct FeedForwardPhaseLine: View {
                 Text("Waiting: \(why).").font(DesignType.caption.font).foregroundStyle(.secondary)
             }
             if let message = arming.statusMessage {
-                Text(message).font(DesignType.caption.font).foregroundStyle(.secondary).textSelection(.enabled)
+                Text(message).font(DesignType.caption.font).foregroundStyle(.secondary).selectableText(message)
             }
         }
     }

@@ -1,15 +1,15 @@
 import AppKit
 import AudioToolbox
 import CoreAudio
+import SwiftUI
 import XCTest
 @testable import NotchSixty
 
-/// E30 S6 (`e30.everyday`): the Speakers page's Output device card, the Dashboard's rate picker (the only place to choose a
-/// rate), the one rate writer, and a rate change
-/// while playing. Driven through the production engine (start, the live rate-change path, the session hold) on fake devices;
+/// E30 S6 and S7 (`e30.everyday`): the Dashboard's rate picker (the only place to choose a rate) and its warning above
+/// 384 kHz, the one rate writer, and a rate change while playing. Driven through the production engine (start, the live rate-change path, the session hold) on fake devices;
 /// what a real DAC does at each rate is the bench list in `docs/epics/E30.md`.
 @MainActor
-final class OutputDeviceCardTests: XCTestCase {
+final class DashboardOutputRateTests: XCTestCase {
     private static let rates = OutputSampleRateList.standardRates
     private let flags = FeatureFlags()
 
@@ -31,6 +31,10 @@ final class OutputDeviceCardTests: XCTestCase {
         /// Test-only: read and written while the other side waits.
         nonisolated(unsafe) var writes: [Double] = []
         nonisolated(unsafe) var refuse = false
+        /// Where the device goes, unreported, before a write that still ends in an error.
+        nonisolated(unsafe) var movesThenErrors: Double?
+        /// Where the device ends instead of the rate asked for, without an error.
+        nonisolated(unsafe) var landsOn: Double?
         nonisolated(unsafe) var listenerFires = true
         /// Runs on the main actor at the moment of the write.
         nonisolated(unsafe) var atWrite: (@MainActor () -> Void)?
@@ -49,8 +53,12 @@ final class OutputDeviceCardTests: XCTestCase {
             try onMain {
                 writes.append(rate)
                 atWrite?()
+                if let moved = movesThenErrors {
+                    catalog.devices[0] = catalog.devices[0].runningAt(moved)
+                    throw OutputSampleRateError.coreAudio(operation: "set the output sample rate", status: -1)
+                }
                 if refuse { throw OutputSampleRateError.notApplied(requested: rate, actual: device(deviceID)?.nominalSampleRate ?? 0) }
-                change(to: rate, deviceID: deviceID)
+                change(to: landsOn ?? rate, deviceID: deviceID)
             }
         }
         func observeNominalRate(deviceID: AudioDeviceID, handler: @escaping @Sendable () -> Void) -> OutputSampleRateObservation? {
@@ -76,17 +84,6 @@ final class OutputDeviceCardTests: XCTestCase {
         func monitorSampleRate(of deviceID: AudioDeviceID?) throws { monitored = deviceID }
         func removeSelectedOutputSampleRateMonitor() { monitored = nil }
         func stop() {}
-    }
-
-    private struct Formats: OutputFormatControlling {
-        var maximumRate = 768_000.0
-        func options(deviceID: AudioDeviceID) -> [OutputFormatOption] {
-            [16, 24].map {
-                OutputFormatOption(streamID: 9, bitsPerChannel: $0, isFloat: false, isSignedInteger: true, channelsPerFrame: 2,
-                                   bytesPerFrame: $0 / 4, formatFlags: 12, minimumRate: 44_100, maximumRate: maximumRate)
-            }
-        }
-        func apply(_ option: OutputFormatOption, rate: Double) -> Bool { true }
     }
 
     nonisolated private static func discrete(_ rates: [Double]) -> [AudioSampleRateRange] {
@@ -167,16 +164,11 @@ final class OutputDeviceCardTests: XCTestCase {
         }
     }
 
-    private func untilRate(_ page: HostedPage, _ text: String) async {
-        await until(page, "the page shows \(text)") { readout(page) == text }
-        XCTAssertEqual(readout(page), text)
-    }
-
-    // MARK: What the card says
+    // MARK: The rates offered and the warning
 
     func testTheEightRatesAreOfferedAndTheTwoAboveAreListedUnsupportedWithTheReason() {
         for current in Self.rates {
-            let model = OutputDeviceCardModel.make(device: Self.dac(current), rates: OutputSampleRateList.rates(from: Self.allTen), current: current)
+            let model = OutputRateChoiceModel.make(device: Self.dac(current), rates: OutputSampleRateList.rates(from: Self.allTen), current: current)
             XCTAssertEqual(model.pickerRates, Self.rates, "\(current)")
             XCTAssertEqual(model.unsupportedNote, "Not supported: 705.6 kHz and 768 kHz. Notch Sixty's processing runs up to 384 kHz.")
             XCTAssertNil(model.warning)
@@ -184,13 +176,13 @@ final class OutputDeviceCardTests: XCTestCase {
             XCTAssertNil(model.companionNote)
         }
         let wide = [AudioSampleRateRange(minimum: 8_000, maximum: 768_000)]
-        XCTAssertEqual(OutputDeviceCardModel.unsupportedRates(ranges: wide, current: nil), [705_600, 768_000])
-        XCTAssertEqual(OutputDeviceCardModel.unsupportedRates(ranges: [AudioSampleRateRange(minimum: 8_000, maximum: 384_000)], current: 48_000), [])
+        XCTAssertEqual(OutputRateChoiceModel.unsupportedRates(ranges: wide, current: nil), [705_600, 768_000])
+        XCTAssertEqual(OutputRateChoiceModel.unsupportedRates(ranges: [AudioSampleRateRange(minimum: 8_000, maximum: 384_000)], current: 48_000), [])
     }
 
     func testADeviceAboveTheMaximumIsOfferedTheRateOfItsFamilyFirst() {
-        func model(_ current: Double, _ ranges: [Double]) -> OutputDeviceCardModel {
-            OutputDeviceCardModel.make(device: Self.dac(current, ranges: Self.discrete(ranges)),
+        func model(_ current: Double, _ ranges: [Double]) -> OutputRateChoiceModel {
+            OutputRateChoiceModel.make(device: Self.dac(current, ranges: Self.discrete(ranges)),
                                        rates: OutputSampleRateList.rates(from: Self.discrete(ranges)), current: current)
         }
         let all = Self.rates + [705_600, 768_000]
@@ -201,16 +193,16 @@ final class OutputDeviceCardTests: XCTestCase {
         XCTAssertTrue(none.switchRates.isEmpty)
         XCTAssertTrue(none.warning?.contains("No rate this setup can use") == true)
         XCTAssertEqual(model(768_000, all).pickerRates, Self.rates + [768_000], "the picker shows where the device really is")
-        XCTAssertEqual(OutputDeviceCardModel.pickerLabel(768_000), "768 kHz (not supported)")
+        XCTAssertEqual(OutputRateChoiceModel.pickerLabel(768_000), "768 kHz (not supported)")
     }
 
     func testRatesAnotherDeviceOfTheSetupCannotRunAreLeftOutAndNamed() {
         let sub = Self.dac(48_000, ranges: Self.discrete([44_100, 48_000, 96_000]), id: 42, uid: "sub")
-        let model = OutputDeviceCardModel.make(
+        let model = OutputRateChoiceModel.make(
             device: Self.dac(48_000), rates: [44_100, 48_000, 96_000, 192_000], current: 48_000, companions: [sub], followsPlayerRate: true)
         XCTAssertEqual(model.pickerRates, [44_100, 48_000, 96_000])
         XCTAssertEqual(model.companionNote, "Not available in this setup: 192 kHz. DAC sub does not offer it.")
-        XCTAssertNotNil(model.followingNote)
+        XCTAssertTrue(model.pickerHelp.hasSuffix("Automatic rate following is on, so a player can change this rate again."), model.pickerHelp)
     }
 
     func testTheEngineNamesEveryDeviceThatMustShareTheRateAndRefusesOneItLacks() async throws {
@@ -225,6 +217,12 @@ final class OutputDeviceCardTests: XCTestCase {
         _ = try rig.engine.refreshOutputDevices()
         let refusal = await rig.change(192_000)  // the engine refuses it too, whoever asks
         XCTAssertEqual(refusal, "DAC sub plays in this setup and does not offer 192 kHz. The sample rate was not changed.")
+        XCTAssertTrue(rig.device.writes.isEmpty)
+
+        // The rate the device is already at needs no write, so another device's limits do not block it.
+        rig.device.change(to: 192_000)
+        let same = await rig.change(192_000)
+        XCTAssertNil(same)
         XCTAssertTrue(rig.device.writes.isEmpty)
     }
 
@@ -532,7 +530,7 @@ final class OutputDeviceCardTests: XCTestCase {
 
     /// E30 S5: the maximum level still holds after the rebuild.
     func testTheMaximumLevelHoldsAcrossAPlayingChange() async throws {
-        let suite = "OutputDeviceCardTests.\(UUID().uuidString)"
+        let suite = "DashboardOutputRateTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let rig = try makeRig(48_000, store: UserDefaultsMasterVolumeStore(defaults: defaults))
@@ -553,112 +551,227 @@ final class OutputDeviceCardTests: XCTestCase {
         XCTAssertEqual(rig.engine.volumeSafety.limitDB, -20)
     }
 
-    // MARK: The card, hosted
+    // MARK: A change nobody reported (G34, G36)
 
-    // SwiftUI draws the Dashboard's pickers and the glass buttons itself, so the harness sees no AppKit control to click (E38
-    // S27). The views are hosted for real with their rate model, and the choice is made on the model their controls call.
+    /// The device moves, the write still ends in an error, and no notification comes.
+    func testAnErrorAfterTheDeviceMovedRebuildsAtItsRealRateAtEveryRate() async throws {
+        for rate in Self.rates {
+            let (rig, builds) = try playing(rate == 48_000 ? 96_000 : 48_000)
+            let old = try XCTUnwrap(rig.engine.nChannelTransportSession)
+            rig.device.movesThenErrors = rate
+            let failure = await rig.change(rate)
+            XCTAssertNotNil(failure)
+            XCTAssertTrue(old.outputSilenced, "the old filters are never heard at \(rate)")
+            await until("rebuilt at \(rate)") { builds() == 2 && rig.engine.lifecycleState == .running }
+            XCTAssertEqual(rig.engine.recovery.builtRates[41], rate)
+            XCTAssertEqual(rig.engine.nChannelTransportSession?.outputSilenced, false)
+            XCTAssertEqual(rig.device.writes, [rate])
+            finish(rig)
+        }
+    }
 
-    private func readout(_ page: HostedPage) -> String? { page.selectableTexts.map(\.text).first { $0.hasPrefix("Sample rate") } }
+    func testAnErrorThatLeavesTheDeviceAtAThirdRateRebuildsThere() async throws {
+        let (rig, builds) = try playing()
+        defer { finish(rig) }
+        rig.device.movesThenErrors = 44_100
+        let failure = await rig.change(96_000)
+        XCTAssertNotNil(failure)
+        await until("rebuilt") { builds() == 2 && rig.engine.lifecycleState == .running }
+        XCTAssertEqual(rig.engine.recovery.builtRates[41], 44_100)
+    }
 
+    func testChoosingTheDevicesOwnRateRebuildsASessionBuiltForAnotherRate() async throws {
+        for rate in Self.rates {
+            let (rig, builds) = try playing(rate == 48_000 ? 96_000 : 48_000)
+            rig.device.listenerFires = false
+            rig.device.change(to: rate)
+            XCTAssertEqual(builds(), 1)
+            let model = OutputSampleRatePickerModel(controller: rig.device)
+            model.route = rig.engine.userRateRoute
+            model.bind(deviceID: 41)
+            XCTAssertEqual(model.current, rate)
+            model.choose(rate)
+            await until("rebuilt at \(rate)") { builds() == 2 && rig.engine.lifecycleState == .running && !model.isSetting }
+            XCTAssertEqual(rig.engine.recovery.builtRates[41], rate)
+            XCTAssertTrue(rig.device.writes.isEmpty, "nothing to write")
+            XCTAssertNil(model.error)
+            finish(rig)
+        }
+    }
+
+    func testChoosingTheRateTheSessionPlaysAtChangesNothing() async throws {
+        let (rig, builds) = try playing()
+        defer { finish(rig) }
+        let failure = await rig.change(48_000)
+        XCTAssertNil(failure)
+        XCTAssertEqual(rig.engine.lifecycleState, .running)
+        XCTAssertEqual(builds(), 1)
+        XCTAssertTrue(rig.device.writes.isEmpty)
+    }
+
+    func testAnUnreportedThirdRateAfterAnAcceptedWriteRebuildsThere() async throws {
+        let (rig, builds) = try playing()
+        defer { finish(rig) }
+        rig.device.listenerFires = false
+        rig.device.landsOn = 88_200
+        let failure = await rig.change(96_000)
+        XCTAssertNil(failure)
+        await until("rebuilt") { builds() == 2 && rig.engine.lifecycleState == .running }
+        XCTAssertEqual(rig.engine.recovery.builtRates[41], 88_200)
+    }
+
+    func testAReportedThirdRateIsRebuiltOnce() async throws {
+        let (rig, builds) = try playing()
+        defer { finish(rig) }
+        rig.device.landsOn = 88_200
+        let failure = await rig.change(96_000)
+        XCTAssertNil(failure)
+        await until("rebuilt") { builds() == 2 && rig.engine.lifecycleState == .running }
+        try? await Task.sleep(for: .seconds(AudioIOEngine.userRateChangeRebuildWaitSeconds + 0.3))
+        XCTAssertEqual(builds(), 2, "no second rebuild")
+        XCTAssertEqual(rig.engine.lifecycleState, .running)
+    }
+
+    func testACancelledChangeWritesNothingAndPlaysOn() async throws {
+        let (rig, builds) = try playing()
+        defer { finish(rig) }
+        let change = Task { await rig.change(96_000) }
+        await until("fading") { rig.engine.nChannelTransportSession?.outputSilenced == true }
+        change.cancel()
+        let failure = await change.value
+        XCTAssertNotNil(failure)
+        XCTAssertTrue(rig.device.writes.isEmpty)
+        XCTAssertEqual(builds(), 1)
+        XCTAssertEqual(rig.engine.nChannelTransportSession?.outputSilenced, false)
+    }
+
+    func testASessionStartedDuringAnUnreportedChangeIsSilentUntilItIsRebuilt() async throws {
+        for playsFirst in [true, false] {
+            let (rig, _) = try playing()
+            let old = rig.engine.nChannelTransportSession
+            if !playsFirst { rig.engine.stop(cause: .stop) }
+            rig.device.listenerFires = false
+            rig.device.atWrite = {
+                rig.engine.stop(cause: .stop)
+                do { try rig.engine.start() } catch { XCTFail("\(error)") }  // the list still says 48 kHz
+            }
+            let change = Task { await rig.change(96_000) }
+            await until("silent while it waits, played first: \(playsFirst)") {
+                guard let now = rig.engine.nChannelTransportSession, now !== old else { return false }
+                return now.outputSilenced
+            }
+            XCTAssertEqual(rig.engine.recovery.builtRates[41], 48_000)
+            let failure = await change.value
+            XCTAssertNil(failure)
+            await until("rebuilt") { rig.engine.recovery.builtRates[41] == 96_000 && rig.engine.lifecycleState == .running }
+            XCTAssertEqual(rig.engine.nChannelTransportSession?.outputSilenced, false)
+            finish(rig)
+        }
+    }
+
+    func testClearingARefusedStartIsNotCountedAsAUserStop() async throws {
+        let rig = try makeRig(768_000)
+        XCTAssertThrowsError(try rig.engine.start())
+        let before = rig.engine.transport.userStops
+        let failure = await rig.change(384_000)
+        XCTAssertNil(failure)
+        XCTAssertEqual(rig.engine.lifecycleState, .idle)
+        XCTAssertEqual(rig.engine.transport.userStops, before)
+    }
+
+    // MARK: The Dashboard, hosted
+
+    // SwiftUI draws the pickers and the glass buttons itself, so the harness sees no AppKit control to click (E38 S27). The
+    // row is hosted for real with its rate model, and the choice is made on the model its controls call.
     // One behaviour per test: the CI log shows only test names.
 
-    /// The card with its own rate model, as on the Speakers page, and the Dashboard's row beside it.
-    private func hostCard(_ current: Double, formats: Formats = Formats()) async throws
-        -> (rig: Rig, dashboard: OutputSampleRatePickerModel, page: HostedPage, row: HostedPage) {
+    private func hostRow(_ current: Double, width: Double = 1_232) async throws
+        -> (rig: Rig, model: OutputSampleRatePickerModel, page: HostedPage) {
         let rig = try makeRig(current), model = OutputSampleRatePickerModel(controller: rig.device)
-        let row = HostedPage(ProductionPlaybackControlsRow(engine: rig.engine, rateModel: model), size: CGSize(width: 1_200, height: 300))
-        let page = HostedPage(
-            OutputDeviceCard(engine: rig.engine, rateModel: OutputSampleRatePickerModel(controller: rig.device), formatControl: formats,
-                             followsPlayerRate: { false }),
-            size: CGSize(width: 1_000, height: 500))
-        await until("the Dashboard follows the device") { model.current == current }
-        return (rig, model, page, row)
-    }
-
-    private func choose(_ rate: Double, _ host: (rig: Rig, dashboard: OutputSampleRatePickerModel, page: HostedPage, row: HostedPage)) async {
-        host.dashboard.choose(rate)
-        await until("applied") { host.rig.engine.selectedOutputDevice?.nominalSampleRate == rate && !host.dashboard.isSetting }
-    }
-
-    func testTheHostedCardFirstShowsTheDevicesRateAsTextWithoutARatePicker() async throws {
-        let host = try await hostCard(48_000)
-        await untilRate(host.page, "Sample rate: 48 kHz")
-        XCTAssertTrue(focusRings(host.page).isEmpty, "no rate picker on this page")
-    }
-
-    func testTheHostedCardsRateTextFollowsARateChosenOnTheDashboard() async throws {
-        let host = try await hostCard(48_000)
-        await untilRate(host.page, "Sample rate: 48 kHz")
-        await choose(192_000, host)
-        await untilRate(host.page, "Sample rate: 192 kHz")
-        XCTAssertEqual(host.rig.device.writes, [192_000])
-    }
-
-    func testTheHostedCardsRateTextFollowsAChangeFromOutside() async throws {
-        let host = try await hostCard(48_000)
-        await untilRate(host.page, "Sample rate: 48 kHz")
-        await choose(192_000, host)
-        host.rig.device.change(to: 88_200)
-        await until("followed") { host.rig.engine.selectedOutputDevice?.nominalSampleRate == 88_200 }
-        await untilRate(host.page, "Sample rate: 88.2 kHz")
-        XCTAssertEqual(host.rig.device.writes, [192_000], "following never writes")
-    }
-
-    /// The view behind a selectable text caches what it tells VoiceOver, and macOS 27.0 kept the first text. The width, which
-    /// comes from the drawn text, shows the same change.
-    func testAChangedRateTextIsANewViewSoVoiceOverCannotReadTheOldRate() async throws {
-        let host = try await hostCard(48_000)
-        func view() -> NSView? { host.page.selectableTexts.first { $0.text.hasPrefix("Sample rate") }?.view }
-        await until(host.page, "a rate text") { view() != nil }
-        let first = try XCTUnwrap(view()), width = first.frame.width
-        await choose(192_000, host)
-        await until(host.page, "another view, wider") { view().map { $0 !== first && $0.frame.width > width } ?? false }
-        XCTAssertEqual(host.page.selectableTexts.filter { $0.text.hasPrefix("Sample rate") }.count, 1, "the old one is gone")
-    }
-
-    /// A change from outside while stopped: the engine's list follows, so a format is written at the device's own rate.
-    func testTheHostedCardsFormatMenuGoesAtARateWithoutFormatsAndComesBack() async throws {
-        try requireGraduated(.autoDither)
-        let host = try await hostCard(48_000, formats: Formats(maximumRate: 96_000))
-        await until(host.page, "the format menu") { host.page.has("Device format", kind: .popup) }
-        await choose(192_000, host)
-        await until(host.page, "no format of this device runs at the new rate") { !host.page.has("Device format", kind: .popup) }
-        host.rig.device.change(to: 88_200)
-        await until("followed") { host.rig.engine.selectedOutputDevice?.nominalSampleRate == 88_200 }
-        await until(host.page, "the format menu is back") { host.page.has("Device format", kind: .popup) }
-        XCTAssertEqual(host.rig.device.writes, [192_000], "following never writes")
-    }
-
-    func testTheHostedCardFirstShowsAnUnsupportedRateAndWritesNothing() async throws {
-        let host = try await hostCard(768_000)
-        await untilRate(host.page, "Sample rate: 768 kHz (not supported)")
-        XCTAssertTrue(host.rig.device.writes.isEmpty)
-    }
-
-    /// The offer's buttons call `choose` on the card's own model.
-    private func hostUnsupportedCard() async throws -> (rig: Rig, model: OutputSampleRatePickerModel, page: HostedPage) {
-        let rig = try makeRig(768_000), model = OutputSampleRatePickerModel(controller: rig.device)
-        let page = HostedPage(OutputDeviceCard(engine: rig.engine, rateModel: model, formatControl: Formats(), followsPlayerRate: { false }),
-                              size: CGSize(width: 1_000, height: 500))
-        await untilRate(page, "Sample rate: 768 kHz (not supported)")
+        let page = HostedPage(ProductionPlaybackControlsRow(engine: rig.engine, rateModel: model, followsPlayerRate: { false }),
+                              size: CGSize(width: width, height: 400))
+        await until("bound") { model.current == current && model.route != nil }
         return (rig, model, page)
     }
 
-    func testTheHostedCardsRateTextFollowsTheOfferToLeaveAnUnsupportedRate() async throws {
-        let (rig, model, page) = try await hostUnsupportedCard()
+    private func height(_ page: HostedPage) -> CGFloat {
+        page.hosting.layoutSubtreeIfNeeded()
+        return page.hosting.fittingSize.height
+    }
+
+    func testTheRowIsTallerByTheWarningOnlyAboveTheMaximum() async throws {
+        let normal = height(try await hostRow(384_000).page)
+        for rate in [705_600.0, 768_000] {
+            let host = try await hostRow(rate)
+            await until(host.page, "warned at \(rate)") { height(host.page) > normal + 30 }
+            XCTAssertTrue(host.rig.device.writes.isEmpty, "showing it writes nothing")
+        }
+    }
+
+    func testTheWarningGoesOnceTheOfferedRateIsChosen() async throws {
+        let (rig, model, page) = try await hostRow(768_000)
+        let warned = height(page)
         model.choose(384_000)
         await until("applied") { rig.engine.selectedOutputDevice?.nominalSampleRate == 384_000 && !model.isSetting }
-        await untilRate(page, "Sample rate: 384 kHz")
+        await until(page, "the warning is gone") { height(page) < warned - 30 }
         XCTAssertEqual(rig.device.writes, [384_000])
     }
 
-    func testTheHostedCardsWarningGoesOnceTheDeviceIsAtASupportedRate() async throws {
-        let (rig, model, page) = try await hostUnsupportedCard()
-        let warned = page.hosting.fittingSize.height
-        model.choose(384_000)
-        await until("applied") { rig.engine.selectedOutputDevice?.nominalSampleRate == 384_000 && !model.isSetting }
-        await until(page, "the warning and its offer are gone") { page.hosting.fittingSize.height < warned }
-        XCTAssertEqual(rig.device.writes, [384_000])
+    func testTheWarningGoesWhenTheDeviceIsChangedElsewhere() async throws {
+        let (rig, _, page) = try await hostRow(768_000)
+        let warned = height(page)
+        rig.device.change(to: 96_000)
+        await until("followed") { rig.engine.selectedOutputDevice?.nominalSampleRate == 96_000 }
+        await until(page, "the warning is gone") { height(page) < warned - 30 }
+        XCTAssertTrue(rig.device.writes.isEmpty)
+    }
+
+    func testTheWarningIsNotShownWithTheFlagOff() async throws {
+        flags.setEnabled(false, for: .everyday)
+        let rig = try makeRig(768_000)
+        func hosted(_ rate: Double) -> HostedPage {
+            rig.catalog.devices = [Self.dac(rate)]
+            _ = try? rig.engine.refreshOutputDevices()
+            return HostedPage(ProductionPlaybackControlsRow(engine: rig.engine, rateModel: OutputSampleRatePickerModel(controller: rig.device)),
+                              size: CGSize(width: 1_232, height: 400))
+        }
+        XCTAssertEqual(height(hosted(768_000)), height(hosted(48_000)), accuracy: 1)
+    }
+
+    /// A device whose rate cannot be read: the engine's own list says why it does not start.
+    func testTheWarningStandsOnTheEnginesListWhenTheDeviceCannotBeRead() throws {
+        let rig = try makeRig(768_000)
+        let choice = try XCTUnwrap(OutputRateChoiceModel.make(engine: rig.engine, rateModel: OutputSampleRatePickerModel(controller: rig.device)))
+        XCTAssertTrue(choice.warning?.hasPrefix("This device is set to 768 kHz.") == true)
+        XCTAssertEqual(choice.switchRates, [384_000, 352_800])
+    }
+
+    func testTheRefusedStartIsExplainedOnceOnTheDashboard() throws {
+        let rig = try makeRig(768_000), product = ProductController(audioEngine: rig.engine)
+        XCTAssertThrowsError(try rig.engine.start())
+        func lastError() -> String? {
+            DashboardInputs.make(engine: rig.engine, profiles: product.profiles, history: SessionEventHistory(store: nil),
+                                 telemetry: DashboardTelemetry(), failsafeMessage: nil, usesDecibels: true).lastError
+        }
+        XCTAssertNil(lastError(), "the Playback row says it")
+        flags.setEnabled(false, for: .everyday)
+        XCTAssertNotNil(lastError(), "flag off: as before")
+        flags.setEnabled(true, for: .everyday)
+        rig.engine.forceFailedState(OutputSampleRateError.busy)
+        XCTAssertEqual(lastError(), OutputSampleRateError.busy.localizedDescription, "any other failure stays")
+    }
+
+    func testASlowRateChangeIsSaidAfterAMoment() async throws {
+        let (_, model, page) = try await hostRow(48_000)
+        let quiet = height(page)
+        final class Gate { var open = false }
+        let gate = Gate()
+        model.route = { _, _, _ in while !gate.open { try await Task.sleep(for: .milliseconds(20)) } }
+        model.choose(96_000)
+        XCTAssertEqual(height(page), quiet, accuracy: 1, "a quick change shows nothing")
+        await until(page, "said") { height(page) > quiet + 5 }
+        gate.open = true
+        await until(page, "gone") { abs(height(page) - quiet) <= 1 }
     }
 
     /// Frames of everything a user can operate: AppKit controls, and the focus rings SwiftUI puts on the pickers it draws.
@@ -677,32 +790,16 @@ final class OutputDeviceCardTests: XCTestCase {
         return frames
     }
 
-    func testTheSpeakersPageShowsTheCardBehindTheFlagAndFits() throws {
-        let rig = try makeRig(768_000)
-        let product = ProductController(audioEngine: rig.engine)
-        for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {
-            flags.setEnabled(false, for: .everyday)
-            XCTAssertNil(readout(HostedPage(ProductionSpeakersView(engine: rig.engine, profiles: product.profiles), size: size)), "flag off: no card")
-            flags.setEnabled(true, for: .everyday)
-            let page = HostedPage(ProductionSpeakersView(engine: rig.engine, profiles: product.profiles), size: size)
-            let frames = controlFrames(page)
-            // The page's own controller reads real Core Audio, where this device does not exist.
-            XCTAssertEqual(readout(page), "Sample rate: unknown")
-            XCTAssertLessThanOrEqual(page.hosting.fittingSize.width, size.width + 0.5)
-            for frame in frames {
-                XCTAssertGreaterThanOrEqual(frame.minX, -0.5, "\(frame) at \(size.width)")
-                XCTAssertLessThanOrEqual(frame.maxX, size.width + 0.5, "\(frame) at \(size.width)")
-            }
+    /// The warning wraps and both switch buttons fit at the page's content widths and much narrower.
+    func testTheWarningAndItsButtonsStayInsideTheRow() async throws {
+        let (rig, model, _) = try await hostRow(768_000)
+        let row = NSHostingController(rootView: ProductionPlaybackControlsRow(engine: rig.engine, rateModel: model, followsPlayerRate: { false }))
+        for width in [1_232.0, 1_500, 640, 480] {
+            XCTAssertLessThanOrEqual(row.sizeThatFits(in: CGSize(width: width, height: 1_000)).width, width + 0.5)
         }
-        // The card itself with everything showing, at the page's content widths and much narrower.
-        for width in [1_232.0, 1_500, 480] {
-            let card = HostedPage(
-                OutputDeviceCard(engine: rig.engine, rateModel: OutputSampleRatePickerModel(controller: rig.device), formatControl: Formats(), followsPlayerRate: { true }),
-                size: CGSize(width: width, height: 700))
-            let frames = controlFrames(card)
-            XCTAssertGreaterThanOrEqual(frames.count, 2, "the rate and the format")
-            for frame in frames { XCTAssertLessThanOrEqual(frame.maxX, width + 0.5, "\(frame) in \(width)") }
-        }
+        let choice = try XCTUnwrap(OutputRateChoiceModel.make(engine: rig.engine, rateModel: model))
+        XCTAssertNotNil(choice.warning)
+        XCTAssertEqual(choice.switchRates.count, 2)
     }
 
     // MARK: The Dashboard's picker
@@ -738,14 +835,16 @@ final class OutputDeviceCardTests: XCTestCase {
         }
     }
 
-    func testTheWholeDashboardFitsWithTheFlagOn() throws {
-        let rig = try makeRig(192_000), product = ProductController(audioEngine: rig.engine)
-        for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {
-            let page = HostedPage(ProductionStatusDashboardView(
-                engine: rig.engine, profiles: product.profiles, navigation: ProductionNavigation(), failsafeMessage: nil,
-                resume: product.resume), size: size)
-            XCTAssertLessThanOrEqual(page.hosting.fittingSize.width, size.width + 0.5)
-            for frame in controlFrames(page) { XCTAssertLessThanOrEqual(frame.maxX, size.width + 0.5, "\(frame) at \(size.width)") }
+    func testTheWholeDashboardFitsWithTheFlagOnAlsoWithTheWarning() throws {
+        for rate in [192_000.0, 768_000] {
+            let rig = try makeRig(rate), product = ProductController(audioEngine: rig.engine)
+            for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {
+                let page = HostedPage(ProductionStatusDashboardView(
+                    engine: rig.engine, profiles: product.profiles, navigation: ProductionNavigation(), failsafeMessage: nil,
+                    resume: product.resume), size: size)
+                XCTAssertLessThanOrEqual(page.hosting.fittingSize.width, size.width + 0.5)
+                for frame in controlFrames(page) { XCTAssertLessThanOrEqual(frame.maxX, size.width + 0.5, "\(frame) at \(size.width)") }
+            }
         }
     }
 

@@ -115,7 +115,7 @@ struct DesignInlineMessage: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
                 Text(title).font(.headline)
-                Text(message).foregroundStyle(.secondary).textSelection(.enabled)
+                Text(message).foregroundStyle(.secondary).selectableText(message)
             }
             Spacer(minLength: 0)
             Button("Dismiss", action: onDismiss)

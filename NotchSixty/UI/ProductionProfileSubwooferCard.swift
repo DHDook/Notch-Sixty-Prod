@@ -43,7 +43,7 @@ struct ProductionProfileSubwooferCard: View {
                 }
                 if let errorText {
                     Label(errorText, systemImage: "exclamationmark.triangle.fill")
-                        .font(DesignType.label.font).foregroundStyle(StatusLevel.problem.color).textSelection(.enabled)
+                        .font(DesignType.label.font).foregroundStyle(StatusLevel.problem.color).selectableText(errorText)
                 }
             }
             .padding(DesignSpacing.l.pt)

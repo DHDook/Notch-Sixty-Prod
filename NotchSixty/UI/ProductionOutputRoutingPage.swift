@@ -41,7 +41,7 @@ struct ProductionOutputRoutingPage: View {
                     Text(error)
                         .font(DesignType.label.font)
                         .foregroundStyle(.red)
-                        .textSelection(.enabled)
+                        .selectableText(error)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }

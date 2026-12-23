@@ -40,7 +40,7 @@ struct ProductionFeedForwardLiveCard: View {
                 Text(message)
                     .font(DesignType.label.font)
                     .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
+                    .selectableText(message)
             }
 
             HStack {

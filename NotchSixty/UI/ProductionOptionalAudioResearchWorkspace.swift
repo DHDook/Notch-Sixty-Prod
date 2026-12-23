@@ -34,7 +34,7 @@ struct ProductionOptionalAudioResearchWorkspace: View {
                     Label(errorMessage, systemImage: "exclamationmark.shield")
                         .font(DesignType.caption.font)
                         .foregroundStyle(StatusLevel.attention.color)
-                        .textSelection(.enabled)
+                        .selectableText(errorMessage)
                 }
             }
         }

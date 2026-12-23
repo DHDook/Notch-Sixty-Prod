@@ -485,7 +485,7 @@ struct ProductionMetersView: View {
             if let error = diagnostics?.lastErrorDescription {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(StatusLevel.attention.color)
-                    .textSelection(.enabled)
+                    .selectableText(error)
             }
 
             if enhanced { ProductionEventHistoryCard(history: history) }
@@ -777,7 +777,7 @@ struct ProductionMetersView: View {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .font(DesignType.caption.font)
                     .foregroundStyle(StatusLevel.attention.color)
-                    .textSelection(.enabled)
+                    .selectableText(error)
             }
 
             if assistant.phase == .applied {

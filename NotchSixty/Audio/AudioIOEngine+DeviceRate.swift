@@ -29,7 +29,8 @@ extension AudioIOEngine {
     /// Writes `rate` to the output device once. Allowed while idle, running (also while processing is off and held) and
     /// failed, so a device above 384 kHz can be brought down after its refused start. Throws, leaving the device alone, for a
     /// rate above the supported maximum, one another device of the setup lacks, or a busy engine; throws after the write when
-    /// the device refused it, and the session then fades back in. Never starts processing.
+    /// the device refused it. The session then fades back in, or is rebuilt if the device moved all the same. Never starts
+    /// processing.
     ///
     /// A playing change disarms live treatment (ANC, MIMO) before the fade, as the rebuild would: it must not adapt against
     /// an output that has gone silent. A refused change leaves it disarmed.
@@ -37,12 +38,17 @@ extension AudioIOEngine {
         _ rate: Double, deviceID: AudioDeviceID, controller: any OutputSampleRateControlling
     ) async throws {
         guard rate <= RateCapacity.supportedMaximumSampleRate else { throw OutputSampleRateError.aboveSupportedMaximum(rate) }
+        guard !recovery.userRateChangeInFlight, [.idle, .running, .failed].contains(lifecycle.state),
+              selectedOutputDevice?.deviceID == deviceID else { throw OutputSampleRateError.busy }
+        let before = (try? controller.nominalRate(deviceID: deviceID)) ?? 0
+        if before == rate {
+            // Nothing to write, but the session may play filters for another rate if a change was never reported.
+            rebuildIfBuilt(forAnotherRateThan: rate, deviceID: deviceID, fadeOut: true)
+            return followStoppedDeviceRate(rate)
+        }
         if let device = outputRateCompanions.first(where: { !$0.supports(sampleRate: rate) }) {
             throw OutputSampleRateError.companionLacksRate(rate, device: device.name)
         }
-        guard !recovery.userRateChangeInFlight, [.idle, .running, .failed].contains(lifecycle.state),
-              selectedOutputDevice?.deviceID == deviceID else { throw OutputSampleRateError.busy }
-        if (try? controller.nominalRate(deviceID: deviceID)) == rate { return followStoppedDeviceRate(rate) }
         recovery.setUserRateChangeInFlight(true)
         defer { endUserRateChange() }
 
@@ -58,6 +64,7 @@ extension AudioIOEngine {
                 throw OutputSampleRateError.busy
             }
         }
+        guard !Task.isCancelled else { throw OutputSampleRateError.busy }
         do {
             try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
                 Self.userRateChangeQueue.async {
@@ -71,22 +78,38 @@ extension AudioIOEngine {
         } catch {
             // Armed again while the output was silent (a refusal takes up to 3 s): what it learned there is wrong.
             if silenced != nil { disarmLiveTreatmentForRateChange() }
-            followStoppedDeviceRate(try? controller.nominalRate(deviceID: deviceID))
+            // An error does not mean the device stayed: it may have moved, to this rate or a third one, without a word.
+            let actual = try? controller.nominalRate(deviceID: deviceID)
+            rebuildIfBuilt(forAnotherRateThan: actual, deviceID: deviceID)
+            followStoppedDeviceRate(actual)
             throw error
         }
         followStoppedDeviceRate(rate)
-        // The listener's rebuild replaces the old session. If the change is never reported, ask for the same rebuild: the
-        // old session's filters are for the old rate, so it must not be heard at the new one.
+        // A session started during the write, from a device list read before the change: silent until it is rebuilt.
+        if liveSession !== silenced, lifecycle.state == .running, !transport.processingOffHold, isBuilt(for: before, deviceID: deviceID) {
+            disarmLiveTreatmentForRateChange()
+            setSessionsOutputSilenced(true)
+        }
+        // The listener's rebuild replaces the session of the old rate. If the change is never reported, ask for the same
+        // rebuild: filters for the old rate must not be heard at the new one.
         let deadline = ContinuousClock.now + .seconds(Self.userRateChangeRebuildWaitSeconds)
-        while lifecycle.state == .running, liveSession === silenced || isBuiltForAnotherRate(than: rate, deviceID: deviceID) {
-            guard ContinuousClock.now < deadline else { return scheduleSampleRateReconfiguration() }
+        while lifecycle.state == .running, isBuilt(for: before, deviceID: deviceID), ContinuousClock.now < deadline, !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(20))
         }
+        guard lifecycle.state == .running else { return }
+        rebuildIfBuilt(forAnotherRateThan: try? controller.nominalRate(deviceID: deviceID), deviceID: deviceID)
     }
 
-    /// A session started during the write, from a device list read before the change.
-    private func isBuiltForAnotherRate(than rate: Double, deviceID: AudioDeviceID) -> Bool {
-        selectedOutputDevice.map { $0.deviceID == deviceID && $0.nominalSampleRate != rate } ?? false
+    /// The session playing now was built with `deviceID` at `rate`.
+    private func isBuilt(for rate: Double, deviceID: AudioDeviceID) -> Bool {
+        recovery.builtRates[deviceID].map { abs($0 - rate) <= 0.5 } ?? false
+    }
+
+    /// Asks for the live rate-change rebuild when the session playing now was built for another rate than the device is at.
+    /// A rate that cannot be read counts as another one: the rebuild reads the device list again and settles it.
+    private func rebuildIfBuilt(forAnotherRateThan rate: Double?, deviceID: AudioDeviceID, fadeOut: Bool = false) {
+        guard lifecycle.state == .running, recovery.builtRates[deviceID] != nil, !isBuilt(for: rate ?? 0, deviceID: deviceID) else { return }
+        scheduleSampleRateReconfiguration(fadeOut: fadeOut)
     }
 
     private func disarmLiveTreatmentForRateChange() {
@@ -95,7 +118,7 @@ extension AudioIOEngine {
     }
 
     /// The device list keeps the rate it was read at. While running the rebuild refreshes it; stopped or failed nothing did,
-    /// so the Dashboard and the format menu kept the old rate. Reads the list again when the device is at another rate, and
+    /// so the Dashboard kept the old rate. Reads the list again when the device is at another rate, and
     /// clears a refusal for a rate above the maximum once the device has left it. Nothing starts.
     func followStoppedDeviceRate(_ rate: Double?) {
         guard lifecycle.state == .idle || lifecycle.state == .failed,
@@ -105,7 +128,7 @@ extension AudioIOEngine {
         let refusal = CoreAudioTransportError.sampleRateAboveSupportedMaximum(
             rate: known.nominalSampleRate, maximum: RateCapacity.supportedMaximumSampleRate).localizedDescription
         guard lastErrorDescription == refusal else { return }
-        if lifecycle.state == .failed { stop() }  // what Start does first after a failure
+        if lifecycle.state == .failed { stop(cause: .stop) }  // what Start does first after a failure
         setLastError(nil)
     }
 
@@ -120,7 +143,7 @@ extension AudioIOEngine {
         if lifecycle.state == .running { setSessionsOutputSilenced(transport.processingOffHold) }
     }
 
-    // MARK: What the Output device card shows
+    // MARK: Devices that share the output's rate
 
     /// Devices besides the output that must run at its rate: the other members of an output group, routed outputs on other
     /// devices, and a fold-down or Virtual Speakers program source.

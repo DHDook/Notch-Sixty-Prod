@@ -1,7 +1,7 @@
 import CoreAudio
 import Foundation
 
-/// E30 S6: the one place the app writes a device's nominal sample rate. The Dashboard's rate picker, the Speakers page's switch buttons, the output groups (both through
+/// E30 S6: the one place the app writes a device's nominal sample rate. The Dashboard's rate picker and switch buttons, and the output groups (both through
 /// `CoreAudioOutputSampleRateController`) and automatic rate following (`DriverRateFollowingSystem`) all call it.
 ///
 /// Control plane only, never from an audio callback. One call is one HAL write: no retry, no other rate tried, no resampling

@@ -715,7 +715,7 @@ struct ProductionActiveAcousticsWorkspace: View {
                 )
                 .font(DesignType.label.font)
                 .foregroundStyle(StatusLevel.problem.color)
-                .textSelection(.enabled)
+                .selectableText(error)
                 .padding(DesignSpacing.l.pt)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(
@@ -1459,7 +1459,7 @@ struct ProductionActiveAcousticsWorkspace: View {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .font(DesignType.label.font)
                     .foregroundStyle(StatusLevel.problem.color)
-                    .textSelection(.enabled)
+                    .selectableText(error)
             }
 
             // Setup that the card's "where to quiet" choice and the sub step depend on.
@@ -1642,7 +1642,7 @@ struct ProductionActiveAcousticsWorkspace: View {
                 )
                 .font(DesignType.label.font)
                 .foregroundStyle(StatusLevel.problem.color)
-                .textSelection(.enabled)
+                .selectableText(error)
             }
     }
 

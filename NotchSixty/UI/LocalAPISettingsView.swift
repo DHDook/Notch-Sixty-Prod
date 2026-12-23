@@ -63,7 +63,7 @@ struct LocalAPISettingsView: View {
             if let made = controller.newToken {
                 VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
                     Text("Token for \(made.name). Copy it now; it is not shown again.")
-                    Text(made.text).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                    Text(made.text).font(.system(.body, design: .monospaced)).selectableText(made.text)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: DesignSpacing.m.pt) {
                         Button("Copy") { controller.copyNewToken() }.buttonStyle(.glass)
@@ -120,7 +120,7 @@ struct LocalAPISettingsView: View {
             .fixedSize(horizontal: false, vertical: true)
         if let fingerprint = controller.fingerprint, controller.lanPort != nil {
             Text("Certificate fingerprint (SHA-256)").font(DesignType.caption.font).foregroundStyle(.secondary)
-            Text(fingerprint).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+            Text(fingerprint).font(.system(.caption, design: .monospaced)).selectableText(fingerprint)
                 .fixedSize(horizontal: false, vertical: true)
             if let offer = controller.pairingOffer {
                 pairingCode(offer)
@@ -145,7 +145,7 @@ struct LocalAPISettingsView: View {
     private func codeDetails(_ offer: LocalAPIPairing.Offer, secondsLeft: Int) -> some View {
         VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
             if secondsLeft > 0 {
-                Text(offer.code).font(.system(size: 34, weight: .semibold, design: .monospaced)).textSelection(.enabled)
+                Text(offer.code).font(.system(size: 34, weight: .semibold, design: .monospaced)).selectableText(offer.code)
                 Text("Good for \(secondsLeft) s, five tries. The device sends it to /v1/pair and gets one token.")
                     .font(DesignType.caption.font).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
