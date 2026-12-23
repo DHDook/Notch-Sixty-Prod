@@ -1495,4 +1495,200 @@ final class SetupChangeGapTests: XCTestCase {
             ProductRecoveryStore.defaultStorageURL().deletingLastPathComponent())
         XCTAssertNotNil(ProductController().audioEngine.recovery.muteRecords, "wired in the app")
     }
+
+    // MARK: A running output group with a stored calibration (S6b with S6f)
+
+    /// One active speaker on each device of the group, with the levels and delays a calibration writes.
+    private static func calibratedGroup(trimDB: Double, delayMilliseconds: Double) -> SpeakerRoutingConfiguration {
+        var routing = SpeakerRoutingTemplate.twoWay.build(
+            mains: [.init(lane: 0, name: "Left", endpoints: [ep("dac", 0), ep("dac", 1)]),
+                    .init(lane: 1, name: "Right", endpoints: [ep("other", 0), ep("other", 1)])],
+            crossoverHz: [2_000])!
+        routing.outputGroup = group(["dac", "other"])
+        for w in routing.speakers[1].ways.indices {
+            routing.speakers[1].ways[w].trimDB = trimDB
+            routing.speakers[1].ways[w].delayMilliseconds = delayMilliseconds
+        }
+        return routing
+    }
+
+    private static func room(_ db: Double) throws -> RoomCorrectionConfiguration {
+        let frequencies = try RoomCorrectionCore.gridFrequencies()
+        let zeros = [Double](repeating: 0, count: frequencies.count)
+        let grid = RoomCorrectionGridDesign(
+            correctionDB: frequencies.map { $0 < 1_000 ? db : 0 }, correctionPhaseRadians: zeros, coherence: zeros, seatContribution: [])
+        let design = RoomCorrectionMultiLaneDesign(
+            latencyMode: .video, laneCount: 2, lanes: (0..<2).map { RoomCorrectionLaneDesign(lane: $0, grid: grid) })
+        return RoomCorrectionConfiguration(
+            enabled: true, lanes: RoomCorrectionLaneInstall(name: "Seat", design: design, programLaneCount: 2, subwooferCount: 0))
+    }
+
+    /// The configuration of every routed session the engine builds from here on.
+    private final class Built { var configurations: [UnifiedGraphConfiguration] = [] }
+
+    private func recordSessions(_ app: App) throws -> Built {
+        let built = Built()
+        let make = try XCTUnwrap(app.engine.transport.routedSessionFactoryForTesting)
+        app.engine.transport.routedSessionFactoryForTesting = { request in
+            built.configurations.append(request.configuration)
+            return try make(request)
+        }
+        return built
+    }
+
+    private func assertHolds(
+        _ app: App, _ routing: SpeakerRoutingConfiguration, _ room: RoomCorrectionConfiguration, _ what: String, line: UInt = #line
+    ) {
+        XCTAssertNil(app.profiles.lastErrorDescription, what, line: line)
+        XCTAssertEqual(app.engine.speakerRoutingConfiguration, routing, what, line: line)
+        XCTAssertEqual(app.engine.roomCorrectionConfiguration, room, what, line: line)
+        XCTAssertEqual(app.engine.activeOutputGroup?.deviceUIDs, ["dac", "other"], what, line: line)
+        XCTAssertEqual(app.profiles.selectedSystemProfile?.state.speakerRouting, routing, what, line: line)
+        XCTAssertEqual(app.profiles.selectedSystemProfile?.state.roomCorrection, room, what, line: line)
+    }
+
+    func testASystemSwitchOnARunningGroupStoresAndPlaysItsCalibration() throws {
+        for hasMute in [true, false] {
+            try? FileManager.default.removeItem(at: store)
+            let hardware = Volume()
+            hardware.hasMute = hasMute
+            hardware.levels = [70: 0.4, 71: 0.6]
+            let app = try launch(on: hardware, recordsMutes: true)
+            let built = try recordSessions(app)
+            try app.profiles.replaceSelectedSystemSpeakerRouting(Self.active)
+            let plain = try XCTUnwrap(app.profiles.selectedSystemProfileID)
+            let group = app.profiles.saveCurrentSystemProfile(named: "Group")
+            try app.profiles.replaceSelectedSystemSpeakerRouting(Self.calibratedGroup(trimDB: 0, delayMilliseconds: 0))
+            app.engine.setOutputGroup(Self.group(["dac", "other"]))
+            try app.engine.start()
+            XCTAssertEqual(built.configurations.count, 1)
+
+            // The calibration is written while the group plays, as the measurement steps do.
+            let routing = Self.calibratedGroup(trimDB: -3, delayMilliseconds: 0.8), room = try Self.room(-4)
+            var calibrated = try XCTUnwrap(app.engine.speakerRoutingConfiguration)
+            for w in calibrated.speakers[1].ways.indices {
+                calibrated.speakers[1].ways[w].trimDB = routing.speakers[1].ways[w].trimDB
+                calibrated.speakers[1].ways[w].delayMilliseconds = routing.speakers[1].ways[w].delayMilliseconds
+            }
+            try app.profiles.replaceSelectedSystemGroupCalibration(routing: calibrated, roomCorrection: room)
+            assertHolds(app, calibrated, room, "written while playing")
+            app.engine.stop()
+            try app.engine.start()
+            let playing = try XCTUnwrap(built.configurations.last)
+            XCTAssertNotEqual(playing, built.configurations.first, "the calibration is in the graph")
+
+            // To the one-device system: every device the group's crossovers feed is muted until it plays.
+            app.engine.transport.setupChangeRestart = {}
+            XCTAssertEqual(app.profiles.selectSystemProfile(plain), .applied)
+            XCTAssertEqual(app.engine.lifecycleState, .idle)
+            XCTAssertTrue(app.volume.isSilent(70) && app.volume.isSilent(71), "both members, mute control: \(hasMute)")
+            XCTAssertEqual(Set(SetupMuteRecordStore(url: muteRecords).entries.keys), ["dac", "other"])
+            XCTAssertNil(app.engine.activeOutputGroup)
+            XCTAssertNotEqual(app.engine.roomCorrectionConfiguration, room, "the group's lanes do not play on the other system")
+            try app.engine.start()
+            assertSettled(app, "to the one-device system")
+            XCTAssertEqual([app.volume.levels[70], app.volume.levels[71]], [0.4, 0.6])
+            XCTAssertTrue(app.volume.muted.isEmpty)
+            XCTAssertEqual(app.profiles.systemProfiles.first { $0.id == group }?.state.speakerRouting, calibrated)
+            XCTAssertEqual(app.profiles.systemProfiles.first { $0.id == group }?.state.roomCorrection, room)
+
+            // And back: the same graph as before the switch.
+            XCTAssertEqual(app.profiles.selectSystemProfile(group), .applied)
+            XCTAssertTrue(app.volume.isSilent(70))
+            try app.engine.start()
+            assertSettled(app, "back to the group")
+            assertHolds(app, calibrated, room, "back to the group")
+            XCTAssertEqual(built.configurations.last, playing)
+            XCTAssertEqual([app.volume.levels[70], app.volume.levels[71]], [0.4, 0.6])
+
+            app.engine.transport.setupChangeRestart = nil
+            app.engine.stop()
+            assertHolds(try launch(on: hardware), calibrated, room, "after a relaunch")
+        }
+    }
+
+    /// Two systems on the same group and crossovers differ only in their calibration.
+    func testASwitchBetweenTwoCalibrationsOfARunningGroupKeepsEachOne() throws {
+        try? FileManager.default.removeItem(at: store)
+        let app = try launch(recordsMutes: true)
+        let built = try recordSessions(app)
+        let first = Self.calibratedGroup(trimDB: -3, delayMilliseconds: 0.8), firstRoom = try Self.room(-4)
+        app.engine.setOutputGroup(first.outputGroup)
+        try app.profiles.replaceSelectedSystemSpeakerRouting(first)
+        try app.profiles.replaceSelectedSystemGroupCalibration(routing: first, roomCorrection: firstRoom)
+        let one = try XCTUnwrap(app.profiles.selectedSystemProfileID)
+        let two = app.profiles.saveCurrentSystemProfile(named: "Second seat")
+        var second = first
+        for w in second.speakers[1].ways.indices {
+            second.speakers[1].ways[w].trimDB = -6
+            second.speakers[1].ways[w].delayMilliseconds = 1.5
+        }
+        let secondRoom = try Self.room(-2)
+        try app.profiles.replaceSelectedSystemGroupCalibration(routing: second, roomCorrection: secondRoom)
+        try app.engine.start()
+        app.engine.transport.setupChangeRestart = {}
+        defer { app.engine.transport.setupChangeRestart = nil }
+        for (id, routing, room) in [(one, first, firstRoom), (two, second, secondRoom), (one, first, firstRoom)] {
+            XCTAssertEqual(app.profiles.selectSystemProfile(id), .applied)
+            if app.engine.lifecycleState == .idle {
+                XCTAssertTrue(app.volume.isSilent(70) && app.volume.isSilent(71))
+                try app.engine.start()
+            }
+            XCTAssertEqual(app.engine.lifecycleState, .running)
+            assertHolds(app, routing, room, "switched")
+            assertSettled(app, "switched")
+        }
+        // What the running session holds is what a new one would be built with.
+        app.engine.stop()
+        try app.engine.start()
+        let firstGraph = try XCTUnwrap(built.configurations.last)
+        XCTAssertEqual(app.profiles.selectSystemProfile(two), .applied)
+        app.engine.stop()
+        try app.engine.start()
+        XCTAssertNotEqual(built.configurations.last, firstGraph)
+    }
+
+    /// A calibration is refused while a setup change on the running group starts playback again; a crash in that gap leaves
+    /// a record of both members, and the next launch puts both back.
+    func testACalibrationIsRefusedAndACrashIsRepairedWhileARunningGroupChanges() async throws {
+        try? FileManager.default.removeItem(at: store)
+        let hardware = Volume()
+        hardware.levels = [70: 0.4, 71: 0.6]
+        let app = try launch(on: hardware, recordsMutes: true)
+        let routing = Self.calibratedGroup(trimDB: -3, delayMilliseconds: 0.8), room = try Self.room(-4)
+        app.engine.setOutputGroup(routing.outputGroup)
+        try app.profiles.replaceSelectedSystemSpeakerRouting(routing)
+        try app.profiles.replaceSelectedSystemGroupCalibration(routing: routing, roomCorrection: room)
+        try app.engine.start()
+        var left: Volume?, file: Data?
+        installStart(app) {
+            XCTAssertTrue(app.volume.isSilent(70) && app.volume.isSilent(71))
+            left = app.volume.afterTheApp()
+            file = try? Data(contentsOf: self.muteRecords)
+            do {
+                try app.profiles.replaceSelectedSystemGroupCalibration(routing: routing, roomCorrection: RoomCorrectionConfiguration())
+                XCTFail("a calibration was stored during the change")
+            } catch { XCTAssertEqual(error as? SpeakerSetupRefusal, .changeRunning) }
+        }
+        let fewer = Self.group(["dac", "other"], channelsInUse: 6)
+        let result = await app.profiles.commit(Self.change { $0.group = .captured(fewer) })
+        var changed = routing
+        changed.outputGroup = fewer
+        XCTAssertEqual(result.outcome, .committed)
+        assertHolds(app, changed, room, "the change keeps the calibration")
+        assertSettled(app, "after the change")
+        XCTAssertEqual([app.volume.levels[70], app.volume.levels[71]], [0.4, 0.6])
+        app.engine.stop()
+
+        let after = try XCTUnwrap(left)
+        try XCTUnwrap(file).write(to: muteRecords)
+        let next = try launch(on: after, recordsMutes: true)
+        XCTAssertTrue(after.isSilent(70) && after.isSilent(71))
+        await finishLaunch(next, start: true)
+        XCTAssertEqual(next.engine.lifecycleState, .running)
+        assertHolds(next, changed, room, "after the crash")
+        assertSettled(next, "after the crash")
+        XCTAssertEqual([after.levels[70], after.levels[71]], [0.4, 0.6])
+        XCTAssertTrue(after.muted.isEmpty)
+    }
 }
