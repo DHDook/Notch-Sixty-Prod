@@ -56,6 +56,10 @@ final class OutputRecoveryState {
     @ObservationIgnored private(set) var publishedOutputGroup: OutputGroup?
     @ObservationIgnored var groupRateController: any OutputSampleRateControlling = CoreAudioOutputSampleRateController()
 
+    /// E30 S6: a rate the user chose is on its way to the device (`AudioIOEngine.changeOutputDeviceRate`), so a second one waits.
+    @ObservationIgnored private(set) var userRateChangeInFlight = false
+    func setUserRateChangeInFlight(_ inFlight: Bool) { userRateChangeInFlight = inFlight }
+
     /// Discards every pending reconfiguration and recovery (Stop, quit). Later attempts see a stale generation.
     func cancelAllPending() {
         recoveryGeneration &+= 1

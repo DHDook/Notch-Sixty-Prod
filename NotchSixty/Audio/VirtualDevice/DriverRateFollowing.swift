@@ -128,24 +128,6 @@ extension AudioIOEngine: RateFollowingEngine {
 }
 
 enum DriverRateFollowingSystem {
-    static func readRate(_ device: AudioDeviceID) -> Double? {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyNominalSampleRate, mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain)
-        var rate = Float64(0)
-        var size = UInt32(MemoryLayout<Float64>.size)
-        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &rate) == noErr else { return nil }
-        return rate
-    }
-
-    static func writeRate(_ device: AudioDeviceID, _ rate: Double) -> Bool {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyNominalSampleRate, mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain)
-        var value = Float64(rate)
-        return AudioObjectSetPropertyData(device, &address, 0, nil, UInt32(MemoryLayout<Float64>.size), &value) == noErr
-    }
-
     /// The virtual device, by the UID the driver publishes.
     static func virtualDevice() -> AudioDeviceID? {
         var address = AudioObjectPropertyAddress(
@@ -163,12 +145,13 @@ enum DriverRateFollowingSystem {
     @MainActor
     static func ports(engine: @escaping () -> (any RateFollowingEngine)?) -> DriverRatePorts {
         DriverRatePorts(
-            playerRate: { virtualDevice().flatMap(readRate) },
-            dacRate: { engine()?.rateFollowingOutputDeviceID.flatMap(readRate) },
+            playerRate: { virtualDevice().flatMap(NominalSampleRateWriter.read) },
+            dacRate: { engine()?.rateFollowingOutputDeviceID.flatMap(NominalSampleRateWriter.read) },
             dacRates: {
                 guard let dac = engine()?.rateFollowingOutputDeviceID else { return [] }
-                return DriverCaptureAttachment.availableRates(device: dac, current: readRate(dac) ?? 0).filter { $0 > 0 }
+                return DriverCaptureAttachment.availableRates(device: dac, current: NominalSampleRateWriter.read(dac) ?? 0)
+                    .filter { $0 > 0 && $0 <= RateCapacity.supportedMaximumSampleRate }
             },
-            setDACRate: { rate in engine()?.rateFollowingOutputDeviceID.map { writeRate($0, rate) } ?? false })
+            setDACRate: { rate in engine()?.rateFollowingOutputDeviceID.map { NominalSampleRateWriter.write(rate, to: $0) == noErr } ?? false })
     }
 }

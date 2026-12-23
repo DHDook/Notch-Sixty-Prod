@@ -19,6 +19,10 @@ final class OutputSampleRatePickerModel {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private let queue = DispatchQueue(label: "notchsixty.output-rate", qos: .userInitiated)
     @ObservationIgnored private var requested: Double?
+    /// E30 S6: how a chosen rate reaches the device. nil writes it straight away; with `e30.everyday` on the pages set the
+    /// engine's route (`AudioIOEngine.changeOutputDeviceRate`), which fades a playing session out first.
+    @ObservationIgnored var route: Route?
+    typealias Route = @MainActor (Double, AudioDeviceID, any OutputSampleRateControlling) async throws -> Void
 
     init(controller: any OutputSampleRateControlling = CoreAudioOutputSampleRateController()) {
         self.controller = controller
@@ -53,14 +57,23 @@ final class OutputSampleRatePickerModel {
         if let requested, current == requested { error = nil }  // a slow DAC that settled after the wait
     }
 
-    /// Sets `rate` on the device off the main thread. The engine's own rate listener rebuilds the graph.
+    /// Sets `rate` on the device off the main thread, once. The engine's own rate listener rebuilds the graph. A rate above
+    /// the supported maximum is never written.
     func choose(_ rate: Double) {
-        guard let deviceID, !isSetting, rate != current else { return }
+        guard let deviceID, !isSetting, rate != current, rate <= RateCapacity.supportedMaximumSampleRate else { return }
         isSetting = true
         error = nil
         requested = rate
         let controller = self.controller
         let stamp = generation
+        if let route {
+            Task { [weak self] in
+                let failure: String?
+                do { try await route(rate, deviceID, controller); failure = nil } catch { failure = error.localizedDescription }
+                self?.finishSetting(failure: failure, generation: stamp)
+            }
+            return
+        }
         queue.async { [weak self] in
             let failure: String?
             do { try controller.setNominalRate(rate, deviceID: deviceID); failure = nil } catch { failure = error.localizedDescription }

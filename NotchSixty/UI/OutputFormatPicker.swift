@@ -7,6 +7,11 @@ import SwiftUI
 struct OutputFormatPicker: View {
     var engine: AudioIOEngine
     var control: any OutputFormatControlling = CoreAudioOutputFormatControl()
+    /// E30 S6: the device's rate now, when the host page follows it. A format is written with a rate, so a stale one would
+    /// change the device's rate back. nil uses the engine's device list.
+    var liveRate: Double?
+    /// E30 S6: a rate change is on its way to the device.
+    var rateIsChanging = false
     @State private var options: [OutputFormatOption] = []
     @State private var failed = false
 
@@ -20,7 +25,7 @@ struct OutputFormatPicker: View {
                         ForEach(options) { option in
                             Button {
                                 engine.takeDeviceFromProcessingOffHold()  // E38 I6: the device must not be in use
-                                failed = !control.apply(option, rate: device.nominalSampleRate)
+                                failed = !control.apply(option, rate: liveRate ?? device.nominalSampleRate)
                                 _ = try? engine.refreshOutputDevices()
                             } label: {
                                 Text(option.label + (option == current ? " ✓" : ""))
@@ -31,7 +36,7 @@ struct OutputFormatPicker: View {
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
-                    .disabled(engine.lifecycleState != .idle)
+                    .disabled(engine.lifecycleState != .idle || rateIsChanging)
                     .help("The device's own sample format. Stop processing to change it.")
                     if failed {
                         Text("The device did not accept that format.")
@@ -43,10 +48,11 @@ struct OutputFormatPicker: View {
         }
         .task(id: engine.selectedOutputDevice?.uid) { reload() }
         .onChange(of: engine.selectedOutputDevice) { reload() }
+        .onChange(of: liveRate) { reload() }
     }
 
     private func reload() {
         guard FeatureFlags().isEnabled(.autoDither), let device = engine.selectedOutputDevice else { options = []; return }
-        options = OutputFormatChoicePolicy.choices(available: control.options(deviceID: device.deviceID), nominalRate: device.nominalSampleRate)
+        options = OutputFormatChoicePolicy.choices(available: control.options(deviceID: device.deviceID), nominalRate: liveRate ?? device.nominalSampleRate)
     }
 }
