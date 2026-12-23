@@ -161,7 +161,7 @@ stopping slice work (a benchmark link error, a Linux `test_fpenv` crash, an LLVM
 - [ ] S13 `e1/xctest-defaults-isolation` (G9, G10): only if a parallel flake traces to shared non-flag settings or the rack-readings watchdog timing; also G13 (narrow the flags-off skip in CrossoverPhaseBassTests) and G14 (re-check flags-off tests after the next nightly)
 - [x] Nightly health `e1/fix-nightly-bench-baseline-retry`: `n60_bench` retries cells over 1.5x baseline as it does budget breaches (runs 47072947533, 47161988724); `n60core_shed_test` links a separate profile `graph.cpp` library (core-windows duplicate symbols from #846)
 - [ ] (G11) First nightly `macos-full` after that fix passes the render benchmark step
-- [x] `e1/split-macos-full` (needs-owner: workflows; owner approved 23 Dec 2026): the one `macos-full` job passed GitHub's 6 h limit; it is now four parallel `xcode-27` jobs (Debug tests, flags-off tests, C harnesses, Release build and benchmarks)
+- [ ] `e1/split-macos-full` (needs-owner: workflows; owner approved 23 Dec 2026): the one `macos-full` job passed GitHub's 6 h limit; it is now four parallel `xcode-27` jobs (Debug tests, flags-off tests, C harnesses, Release build and benchmarks)
 - [ ] (G15) First green nightly after the split: check the four job times against their limits, that the benchmark gate still passes on a fresh runner, and that PR checks are not left queuing for macOS runners
 
 ### E2 macOS 26 support
