@@ -200,6 +200,57 @@ final class ProcessingOffBinauralHoldTests: XCTestCase {
         }
     }
 
+    /// E30 S5: a volume change glides over 50 ms through the real IOProcs. A constant program makes the output the gain, so
+    /// the largest step per sample is read directly; start-up is at the gain set before IO, with no glide from full level.
+    func testAVolumeChangeGlidesWithoutAStepAtEveryRate() throws {
+        for rate in Self.rates {
+            let bridge = try makeBridge(rate: rate)
+            N60BinauralHeadphoneBridgeSetOutputGainImmediate(bridge, 0.25)
+            let frames = Int(n60_host_gain_ramp_frames(rate))
+            XCTAssertEqual(frames, Int((rate * 0.05).rounded()))
+            var time = 0
+            func play(_ count: Int) -> [Float] {
+                defer { time += count }
+                return render(bridge, [[Float]](repeating: [Float](repeating: 0.25, count: count), count: 2), sampleTime: time)[0]
+            }
+            let start = play(Int(rate * 0.1))
+            let quiet = try XCTUnwrap(start.last)
+            XCTAssertGreaterThan(quiet, 0.01)
+            XCTAssertLessThanOrEqual(start.max() ?? 1, quiet + 1e-6, "never above its gain while starting at \(rate)")
+            let full = quiet * 4
+
+            func glide(to gain: Float, from: Float, frames count: Int) throws -> Float {
+                let before = try XCTUnwrap(last)
+                N60BinauralHeadphoneBridgeSetOutputGain(bridge, gain)
+                let out = play(count)
+                let steps = zip([before] + out, out).map { $1 - $0 }
+                XCTAssertLessThanOrEqual(steps.map(abs).max() ?? 1, full * abs(gain - from) / Float(frames) + 1e-6, "step at \(rate)")
+                XCTAssertTrue(steps.allSatisfy { gain > from ? $0 >= -1e-6 : $0 <= 1e-6 }, "one way at \(rate)")
+                last = out.last
+                return try XCTUnwrap(last)
+            }
+            var last: Float? = quiet
+            XCTAssertEqual(try glide(to: 1, from: 0.25, frames: frames + Self.block), full, accuracy: 1e-6)
+            let partWay = try glide(to: 0, from: 1, frames: frames / 2)
+            XCTAssertGreaterThan(partWay, full * 0.2)
+            XCTAssertLessThan(partWay, full * 0.8)
+            XCTAssertEqual(try glide(to: 1, from: 0, frames: frames + Self.block), full, accuracy: 1e-6)
+
+            // Quit part-way up, with a louder volume asked for after it: only down, to silence.
+            _ = try glide(to: 0.25, from: 1, frames: frames + Self.block)
+            _ = try glide(to: 1, from: 0.25, frames: frames / 2)
+            let fade = Int(rate * 0.02)
+            N60BinauralHeadphoneBridgeRequestShutdownFade(bridge, UInt32(fade))
+            let before = try XCTUnwrap(last)
+            N60BinauralHeadphoneBridgeSetOutputGain(bridge, 0.9)
+            let out = play(fade + Self.block)
+            let steps = zip([before] + out, out).map { $1 - $0 }
+            XCTAssertLessThanOrEqual(steps.max() ?? 1, 1e-6, "never up at \(rate)")
+            XCTAssertLessThanOrEqual(-(steps.min() ?? -1), before / Float(fade) + 1e-6, "no step at \(rate)")
+            XCTAssertEqual(out.last, 0)
+        }
+    }
+
     /// Reset (a session reconfigure while off) keeps the hold at its wanted gain with no ramp in progress: reset part-way
     /// down a ramp, the bridge comes back silent rather than finishing the fade from where it was; reset part-way up, it
     /// comes back at unity, identical to its reset twin. Release after a held reset fades in from silence.

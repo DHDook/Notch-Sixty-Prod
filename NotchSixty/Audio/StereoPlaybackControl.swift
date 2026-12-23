@@ -302,7 +302,7 @@ struct StereoEQConfiguration: Equatable, Codable, Sendable {
         }
         // E33 S20 (G85): a speaker group's boost rides on top of the session curve on that group's lanes.
         return min(dynamics.automaticHeadroom.maxAttenuationDB, staticBoost + dynamicBoost
-            + groupStaticBoostDB(roleCodes: groupRoleCodes) + dynamics.loudnessContour.calibratedHeadroomDB(masterGainLinear: masterGainLinear))
+            + groupStaticBoostDB(roleCodes: groupRoleCodes) + dynamics.loudnessContour.contourHeadroomDB(masterGainLinear: masterGainLinear))
     }
 
     /// Built in place in the heap graph snapshot (E23 G114: no 24 KB copy on the caller's stack).

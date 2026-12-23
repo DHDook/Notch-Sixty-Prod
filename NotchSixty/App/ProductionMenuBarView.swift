@@ -177,6 +177,7 @@ struct ProductionMenuBarView: View {
                 .buttonStyle(.glassProminent)
 
                 Button(role: .destructive) {
+                    guard QuitVolumeWarning.mayQuit() else { return }
                     product.shutdownForTermination()
                     NSApplication.shared.terminate(nil)
                 } label: {

@@ -30,6 +30,7 @@ final class OutputFollowCoordinatorTests: XCTestCase {
         var rates: [String: Double] = [:]
         var runningRate: Double?
         var failApply = false
+        var failStart: Error?
         let log: Log
         init(log: Log) { self.log = log }
         func start() throws { log.lines.append("start-only") }
@@ -52,6 +53,7 @@ final class OutputFollowCoordinatorTests: XCTestCase {
             log.lines.append("select \(uid)")
             try prepare()
             if resume {
+                if let failStart { isFailed = true; throw failStart }
                 runningRate = rates[uid]
                 log.lines.append("start \(uid) @\(Int(rates[uid] ?? 0))")
             }
@@ -73,6 +75,7 @@ final class OutputFollowCoordinatorTests: XCTestCase {
             if failing.contains(id) { throw NSError(domain: "t", code: 1, userInfo: [NSLocalizedDescriptionKey: "5.1 on stereo"]) }
             applied.append(id)
         }
+        func undoSystemVolumeAfterRefusedStart() { log.lines.append("undo volume") }
         func seedOutputBindingsFromAssociations() -> [String] { log.lines.append("seed"); return ["dup"] }
         func useSelectedSystem(for key: OutputKey) { outputBindings.bind(key, to: systemProfileIDs.first!) }
         func unbindOutput(_ key: OutputKey) { outputBindings.unbind(key) }
@@ -270,6 +273,27 @@ final class OutputFollowCoordinatorTests: XCTestCase {
         XCTAssertNil(r.engine.runningRate)
         XCTAssertEqual(r.coordinator.announcement?.kind, .paused(.applyFailed(r.idB, message: "5.1 on stereo")))
         XCTAssertEqual(r.coordinator.announcement?.isPause, true)
+    }
+
+    /// E30 S5: the switch applied a system (and its volume), then the start was refused: the volume goes back.
+    func testARefusedStartAfterTheSwitchTakesTheVolumeBack() {
+        let r = rig()
+        r.engine.rates = ["b": 48_000]
+        r.engine.failStart = NSError(domain: "t", code: 2, userInfo: [NSLocalizedDescriptionKey: "refused"])
+        r.coordinator.setFollowing(true)
+        r.log.lines.removeAll()
+        change(r, to: "b")
+        XCTAssertEqual(r.log.lines, ["disarm ", "stop", "select b", "apply Desk", "undo volume"])
+        XCTAssertNil(r.engine.runningRate)
+        if case .failed = r.coordinator.announcement?.kind {} else {
+            XCTFail("the refusal is reported: \(String(describing: r.coordinator.announcement?.kind))")
+        }
+
+        r.engine.failStart = nil
+        r.engine.isFailed = false
+        r.log.lines.removeAll()
+        change(r, to: "c")
+        XCTAssertFalse(r.log.lines.contains("undo volume"), "a start that works keeps it")
     }
 
     func testUseCurrentForThisDeviceBindsAndClearsThePause() {

@@ -628,6 +628,14 @@ bool N60DynamicsSnapshotSetCalibratedLoudnessLevel(N60DynamicsSnapshot *snapshot
     return true;
 }
 
+bool N60DynamicsSnapshotSetLaterVolume(N60DynamicsSnapshot *snapshot, float gainLinear) {
+    if (snapshot == NULL || !snapshot->loudnessContour.perBandMode
+        || !isfinite(gainLinear) || gainLinear < 0.0f || gainLinear > 1.0f) return false;
+    snapshot->loudnessContour.hasLaterVolume = true;
+    snapshot->loudnessContour.laterVolumeGainLinear = gainLinear;
+    return true;
+}
+
 bool N60DynamicsSnapshotSetDialogueLeveler(
     N60DynamicsSnapshot *snapshot,
     double sampleRate,
@@ -1152,6 +1160,7 @@ bool N60DynamicsSnapshotIsValid(N60DynamicsSnapshot snapshot) {
         || (snapshot.loudnessContour.levelSource != N60LoudnessLevelSourceSystemVolume && snapshot.loudnessContour.levelSource != N60LoudnessLevelSourceIntegrated
             && snapshot.loudnessContour.levelSource != N60LoudnessLevelSourceCalibrated)
         || !isfinite(snapshot.loudnessContour.calibratedSeatLevelDB) || snapshot.loudnessContour.calibratedSeatLevelDB < 0.0f || snapshot.loudnessContour.calibratedSeatLevelDB > 140.0f
+        || !isfinite(snapshot.loudnessContour.laterVolumeGainLinear) || snapshot.loudnessContour.laterVolumeGainLinear < 0.0f || snapshot.loudnessContour.laterVolumeGainLinear > 1.0f
         || !isfinite(snapshot.loudnessContour.referencePhons) || snapshot.loudnessContour.referencePhons < 60.0f || snapshot.loudnessContour.referencePhons > 95.0f
         || !isfinite(snapshot.loudnessContour.maxBoostDB) || snapshot.loudnessContour.maxBoostDB < 6.0f || snapshot.loudnessContour.maxBoostDB > 20.0f
         || !isfinite(snapshot.loudnessContour.maxCutDB) || snapshot.loudnessContour.maxCutDB < 0.0f || snapshot.loudnessContour.maxCutDB > 6.0f

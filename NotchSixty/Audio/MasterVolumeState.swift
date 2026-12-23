@@ -16,6 +16,8 @@ final class MasterVolumeState {
     @ObservationIgnored private(set) var synchronizedOutputUID: String?
     /// E30 S4: the seat level calibration per output and the device volume it is combined with.
     let seatLevel = SeatLevelState()
+    /// E30 S5: the maximum level, the crash gate and the volume each Playback System remembers.
+    let volumeSafety = VolumeSafetyState()
 
     func setConfiguration(_ value: MasterVolumeConfiguration) { configuration = value }
     func setCapabilities(_ value: MasterVolumeDeviceCapabilities) { capabilities = value }
