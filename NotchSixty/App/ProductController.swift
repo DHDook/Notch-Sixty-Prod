@@ -560,7 +560,7 @@ final class ProductController: @MainActor ObservableObject {
         audioEngine.recovery.mutesWaitForSafeLaunch = true
     }
 
-    /// Once per launch, after `prepareForUse()`: Resume Processing, else the silent session. A mute the last run left
+    /// The main window's task, after `prepareForUse()`: Resume Processing, else the silent session. A mute the last run left
     /// behind stays on until one of them runs, or neither will (E39 G98).
     func startAtLaunch() async {
         await audioEngine.holdingMutesFromLastRun {

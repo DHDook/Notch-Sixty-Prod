@@ -832,6 +832,32 @@ final class SetupChangeGapTests: XCTestCase {
         XCTAssertNil(HighPassLoweringCheck.lowered(from: tweeter, to: Self.corners(400), references: references))
     }
 
+    /// Confirming one tweeter keeps the reference of an output the question did not name: here one that is a midrange for now.
+    func testAConfirmationKeepsTheReferenceOfAnOutputItDidNotName() throws {
+        func setup(_ left: Double, _ right: Double, rightIsTweeter: Bool = true) -> SpeakerRoutingConfiguration {
+            var routing = Self.corners(left)
+            routing.speakers[1] = Self.corners(right).speakers[1]
+            for w in routing.speakers[1].ways.indices where routing.speakers[1].ways[w].effectiveHighPassHz != nil {
+                routing.speakers[1].ways[w].role = rightIsTweeter ? .tweeter : .midrange
+            }
+            return routing
+        }
+        let steps = [setup(3_000, 2_000), setup(3_000, 2_000, rightIsTweeter: false), setup(3_000, 600, rightIsTweeter: false)]
+        var references = HighPassLoweringCheck.updated([:], from: nil, to: steps[0], consent: .ask)
+        for (old, new) in zip(steps, steps.dropFirst()) {
+            XCTAssertNil(HighPassLoweringCheck.lowered(from: old, to: new, references: references))
+            references = HighPassLoweringCheck.updated(references, from: old, to: new, consent: .ask)
+        }
+        let confirmed = setup(1_000, 600, rightIsTweeter: false)
+        let asked = HighPassLoweringCheck.lowered(from: steps[2], to: confirmed, references: references)
+        XCTAssertEqual(asked?.driver, "Left High")
+        XCTAssertEqual(asked?.others, [])
+        references = HighPassLoweringCheck.updated(references, from: steps[2], to: confirmed, consent: .confirmed)
+        let back = HighPassLoweringCheck.lowered(from: confirmed, to: setup(1_000, 600), references: references)
+        XCTAssertEqual(back?.driver, "Right High")
+        XCTAssertEqual(back?.fromHz, 2_000)
+    }
+
     /// One answer names every tweeter it covers and starts afresh only for those.
     func testAConfirmationCoversOnlyTheTweetersItMoved() throws {
         func corners(_ left: Double, _ right: Double) -> SpeakerRoutingConfiguration {
@@ -1199,6 +1225,70 @@ final class SetupChangeGapTests: XCTestCase {
             assertSettled(app, "answered")
             withExtendedLifetime(product) {}
         }
+    }
+
+    /// The main window's tasks run again whenever it is opened: they must not touch a later change's gap.
+    func testOpeningTheWindowAgainLeavesALaterChangesGapAlone() async throws {
+        let hardware = try await crash()
+        // A second record, for a device that is away, stays pending through all of this.
+        SetupMuteRecordStore(url: muteRecords).set(.init(restore: .init(
+            uid: "third", unmute: true, volume: nil, forSetupChange: true, levelWhenMuted: 0.3)), for: "third")
+        try? FileManager.default.removeItem(at: store)
+        let app = try launch(devices: ["dac", "other"], on: hardware, recordsMutes: false)
+        app.engine.recovery.muteRecords = SetupMuteRecordStore(url: muteRecords)
+        let suite = "SetupChangeGapTests-\(UUID().uuidString)"
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let product = ProductController(audioEngine: app.engine, processingOffSilenceDefaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        product.startsSilentAtLaunch = false
+        product.loadMutesFromLastRun()
+        app.engine.prepareForUse()
+        await product.startAtLaunch()
+        XCTAssertFalse(hardware.isSilent(70))
+        XCTAssertEqual(Set(app.engine.recovery.uncheckedMutes.keys), ["third"])
+
+        app.engine.beginCrossoverGap(["dac"])
+        app.engine.recovery.crossoverGap.owned = true  // its start is still loading plug-ins
+        let gap = app.engine.recovery.crossoverGap.generation
+        product.loadMutesFromLastRun()
+        await product.startAtLaunch()
+        XCTAssertTrue(hardware.isSilent(70), "the change's start has not finished")
+        XCTAssertEqual(app.engine.recovery.crossoverGap.generation, gap, "the start can still end its own gap")
+        XCTAssertFalse(app.engine.recovery.mutesWaitForSafeLaunch)
+        app.engine.endCrossoverGap(ifStill: gap)
+        XCTAssertFalse(hardware.isSilent(70))
+        withExtendedLifetime(product) {}
+    }
+
+    func testAMuteTheUserSetsWhileSafeLaunchWaitsIsLeftAlone() async throws {
+        for hasMute in [true, false] {
+            let hardware = try await crash(hasMute: hasMute)
+            let app = try launch(on: hardware, recordsMutes: true)
+            app.engine.recovery.mutesWaitForSafeLaunch = true
+            await finishLaunch(app)
+            XCTAssertTrue(hardware.isSilent(70))
+            hardware.levels[70] = 0.9  // unmuted, turned up and, where it can be, muted again
+            app.engine.recovery.mutesWaitForSafeLaunch = false
+            await app.engine.holdingMutesFromLastRun {}
+            XCTAssertEqual(hardware.writes, 0)
+            XCTAssertEqual(hardware.muted.contains(70), hasMute)
+            XCTAssertEqual(app.engine.lastErrorDescription?.contains("cannot tell") == true, hasMute)
+            assertSettled(app, "mute control \(hasMute)")
+        }
+    }
+
+    func testTheMessageAboutAMutedDeviceEndsWithTheMute() async throws {
+        let hardware = try await crash()
+        hardware.levels[70] = 0.9
+        try? FileManager.default.removeItem(at: store)
+        let app = try launch(devices: ["other"], on: hardware, recordsMutes: true)
+        await finishLaunch(app)
+        app.catalog.devices = try launch(on: Volume()).catalog.devices
+        app.monitor.onDeviceListChanged?()
+        XCTAssertTrue(app.engine.lastErrorDescription?.contains("cannot tell") == true)
+        hardware.muted = []
+        try app.engine.selectOutput(uid: "dac")
+        try app.engine.start()
+        XCTAssertNil(app.engine.lastErrorDescription)
     }
 
     func testQuittingInSafeLaunchPutsTheDeviceBack() async throws {

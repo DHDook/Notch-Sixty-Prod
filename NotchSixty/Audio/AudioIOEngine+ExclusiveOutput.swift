@@ -173,6 +173,7 @@ extension AudioIOEngine {
         // the original state, so the engine's own earlier mute is never mistaken for the user's.
         if let pending = recovery.exclusiveHoldRestores[output.uid] {
             recovery.setExclusiveHoldRestore(pending.merged(with: restore), for: output.uid)
+            if restore != nil { recovery.endMuteChecks(of: output.uid) }  // G98: muted by this run now
             if outcome == .alreadyMuted, pending.unmute { protection = .muted }
             if outcome == .refused, pending.volume != nil,
                let level = (try? masterVolumeController.inspect(deviceID: output.deviceID))?.level,
@@ -231,12 +232,13 @@ extension AudioIOEngine {
     /// while held leave it muted), or Core Audio refuses; a later rebuild, device-list change or hold retries it.
     @discardableResult
     func restoreExclusiveHoldProtection() -> Bool {
-        checkMutesFromLastRun()  // E39 G98: a device may be readable only now
+        let checked = checkMutesFromLastRun()  // E39 G98: the user may have changed the device since
         var allRestored = true
         for (uid, record) in recovery.exclusiveHoldRestores.sorted(by: { $0.key < $1.key })
         where !isMutedForCrossoverGap(uid) {
             guard let device = outputDevices.first(where: { $0.uid == uid }),
-                  exclusiveHolder(of: device) == nil, recovery.uncheckedMutes[uid] == nil else {
+                  exclusiveHolder(of: device) == nil,
+                  recovery.uncheckedMutes[uid] == nil || checked.contains(uid) else {
                 allRestored = false
                 continue
             }
@@ -275,10 +277,10 @@ extension AudioIOEngine {
     /// The message after a successful build: nil normally, or why a pending restore still has not happened.
     func exclusiveRestoreMessageAfterRebuild() -> String? {
         endCrossoverGap()  // E39 S6f (G61): the new session keeps other apps off the device now
-        defer { recovery.leftMutedMessage = nil }  // G98
+        defer { recovery.leftMutedUID = nil }  // G98
         return pendingRestoreMessage(restored: restoreExclusiveHoldProtection())
             ?? (volumeSafety.refusedDeviceLevel == nil ? nil : volumeSafety.shownMessage)  // E30 S5
-            ?? recovery.leftMutedMessage
+            ?? leftMutedMessage
     }
 
     /// Quit: a last try at pending restores (a holder that let go while the engine was idle and whose release was not

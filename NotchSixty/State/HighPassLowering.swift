@@ -69,21 +69,33 @@ enum HighPassLoweringCheck {
         return max(reference.peakHz, own ?? 0)
     }
 
-    /// The tweeter that goes down furthest, with the others, or nil: one that was a tweeter before, or becomes one again. An output nothing
-    /// feeds afterwards is not judged. With the routing off the outputs play the full range, so every tweeter counts.
+    /// The outputs `new` lowers by more than an octave, each with the corner it is compared with: one that was a tweeter
+    /// before, or becomes one again. An output nothing feeds afterwards is not judged. With the routing off the outputs
+    /// play the full range, so every tweeter counts.
+    private static func asked(
+        _ before: [PhysicalOutputEndpoint: Driver], _ after: [PhysicalOutputEndpoint: Driver],
+        _ new: SpeakerRoutingConfiguration?, _ references: HighPassReferences
+    ) -> [PhysicalOutputEndpoint: Double] {
+        let on = new?.enabled == true, fed = Set(on ? new?.matrix.map(\.output) ?? [] : [])
+        var asked: [PhysicalOutputEndpoint: Double] = [:]
+        for output in Set(before.keys).union(references.keys) {
+            let was = before[output], owner = after[output]
+            guard let from = peak(was, references[output]), was?.isTweeter == true || owner?.isTweeter == true,
+                  owner != nil || !on || fed.contains(output), (owner?.hz ?? 0) < from / 2 else { continue }
+            asked[output] = from
+        }
+        return asked
+    }
+
+    /// The tweeter that goes down furthest, with the others, or nil.
     static func lowered(
         from old: SpeakerRoutingConfiguration?, to new: SpeakerRoutingConfiguration?, references: HighPassReferences
     ) -> HighPassLowering? {
-        let before = drivers(old), after = drivers(new), on = new?.enabled == true
-        let fed = Set(on ? new?.matrix.map(\.output) ?? [] : [])
+        let before = drivers(old), after = drivers(new)
         var found: [(ratio: Double, lowering: HighPassLowering)] = []
-        let outputs = Set(before.keys).union(references.keys)
-        for output in outputs.sorted(by: { ($0.deviceUID, $0.channelIndex) < ($1.deviceUID, $1.channelIndex) }) {
-            let was = before[output], owner = after[output]
-            guard let from = peak(was, references[output]), was?.isTweeter == true || owner?.isTweeter == true,
-                  owner != nil || !on || fed.contains(output) else { continue }
-            let to = owner?.hz
-            guard (to ?? 0) < from / 2 else { continue }
+        for (output, from) in asked(before, after, new, references)
+            .sorted(by: { ($0.key.deviceUID, $0.key.channelIndex) < ($1.key.deviceUID, $1.key.channelIndex) }) {
+            let was = before[output], owner = after[output], to = owner?.hz
             let ratio = to.map { from / $0 } ?? .infinity
             let name = was?.isTweeter == true ? was?.name : owner?.name
             found.append((ratio, HighPassLowering(driver: name ?? "The tweeter", fromHz: from, toHz: to)))
@@ -94,14 +106,14 @@ enum HighPassLoweringCheck {
         return result
     }
 
-    /// The references after `new` was applied. A confirmed change starts afresh from the corners it moved
-    /// or was asked about; an undo or redo takes
-    /// the peak its corner had, so it is no confirmation.
+    /// The references after `new` was applied. A confirmed change starts afresh for exactly the tweeters the question
+    /// named; an undo or redo takes the peak its corner had, so it is no confirmation.
     static func updated(
         _ references: HighPassReferences, from old: SpeakerRoutingConfiguration?, to new: SpeakerRoutingConfiguration?,
         consent: HighPassConsent
     ) -> HighPassReferences {
         let before = drivers(old), after = drivers(new)
+        let confirmed = consent == .confirmed ? asked(before, after, new, references) : [:]
         var result: HighPassReferences = [:]
         for output in Set(before.keys).union(after.keys).union(references.keys) {
             let owner = after[output], own = owner?.isTweeter == true ? owner?.hz : nil
@@ -111,9 +123,7 @@ enum HighPassLoweringCheck {
             var next = [earlier, own].compactMap { $0 }.max()
             switch consent {
             case .ask: break
-            case .confirmed:
-                let asked = (owner?.hz ?? 0) < (earlier ?? 0) / 2
-                if asked || before[output]?.hz != owner?.hz { next = own }
+            case .confirmed: if confirmed[output] != nil { next = own }
             case .goingBack: if let hz = owner?.hz, let had = peaks[hz] { next = had }
             }
             guard let next else { continue }
