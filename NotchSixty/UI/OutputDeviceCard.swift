@@ -80,10 +80,14 @@ struct OutputDeviceCard: View {
 
     @ViewBuilder
     private func controls(_ model: OutputDeviceCardModel) -> some View {
-        Text("Sample rate: \(rateModel.current.map(OutputDeviceCardModel.pickerLabel) ?? "unknown")")
+        let rate = "Sample rate: \(rateModel.current.map(OutputDeviceCardModel.pickerLabel) ?? "unknown")"
+        // SwiftUI keeps one view for a selectable text and caches what it tells VoiceOver; on macOS 27.0 that stayed at the
+        // first rate after a change. A new identity per text makes a new view.
+        Text(rate)
             .textSelection(.enabled)
             .fixedSize()
             .accessibilityIdentifier("speakers.outputRateReadout")
+            .id(rate)
         OutputFormatPicker(
             engine: engine, control: formatControl, liveRate: rateModel.current, rateIsChanging: rateModel.isSetting)
     }

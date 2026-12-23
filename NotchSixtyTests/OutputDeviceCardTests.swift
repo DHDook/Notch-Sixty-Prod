@@ -560,42 +560,105 @@ final class OutputDeviceCardTests: XCTestCase {
 
     private func readout(_ page: HostedPage) -> String? { page.selectableTexts.map(\.text).first { $0.hasPrefix("Sample rate") } }
 
-    func testTheHostedCardShowsTheRateAsTextAndItsFormatMenuFollowsARateChosenOnTheDashboard() async throws {
-        try requireGraduated(.autoDither)
-        let rig = try makeRig(48_000), model = OutputSampleRatePickerModel(controller: rig.device)
-        let dashboard = HostedPage(ProductionPlaybackControlsRow(engine: rig.engine, rateModel: model), size: CGSize(width: 1_200, height: 300))
-        let page = HostedPage(OutputDeviceCard(engine: rig.engine, rateModel: OutputSampleRatePickerModel(controller: rig.device), formatControl: Formats(maximumRate: 96_000), followsPlayerRate: { false }),
-                              size: CGSize(width: 1_000, height: 500))
-        await until("the Dashboard follows the device") { model.current == 48_000 }
-        await untilRate(page, "Sample rate: 48 kHz")
-        XCTAssertTrue(focusRings(page).isEmpty, "no rate picker on this page")
-        await until(page, "the format menu") { page.has("Device format", kind: .popup) }
-        model.choose(192_000)
-        await until("applied") { rig.engine.selectedOutputDevice?.nominalSampleRate == 192_000 && !model.isSetting }
-        await untilRate(page, "Sample rate: 192 kHz")
-        XCTAssertEqual(rig.device.writes, [192_000])
-        await until(page, "no format of this device runs at the new rate") { !page.has("Device format", kind: .popup) }
-        // A change from outside while stopped: the engine's list follows, so a format is written at the device's own rate.
-        rig.device.change(to: 88_200)
-        await until("followed") { rig.engine.selectedOutputDevice?.nominalSampleRate == 88_200 }
-        await untilRate(page, "Sample rate: 88.2 kHz")
-        await until(page, "the format menu is back") { page.has("Device format", kind: .popup) }
-        XCTAssertEqual(rig.device.writes, [192_000], "following never writes")
-        withExtendedLifetime(dashboard) {}
+    // One behaviour per test: the CI log shows only test names.
+
+    /// The card with its own rate model, as on the Speakers page, and the Dashboard's row beside it.
+    private func hostCard(_ current: Double, formats: Formats = Formats()) async throws
+        -> (rig: Rig, dashboard: OutputSampleRatePickerModel, page: HostedPage, row: HostedPage) {
+        let rig = try makeRig(current), model = OutputSampleRatePickerModel(controller: rig.device)
+        let row = HostedPage(ProductionPlaybackControlsRow(engine: rig.engine, rateModel: model), size: CGSize(width: 1_200, height: 300))
+        let page = HostedPage(
+            OutputDeviceCard(engine: rig.engine, rateModel: OutputSampleRatePickerModel(controller: rig.device), formatControl: formats,
+                             followsPlayerRate: { false }),
+            size: CGSize(width: 1_000, height: 500))
+        await until("the Dashboard follows the device") { model.current == current }
+        return (rig, model, page, row)
     }
 
-    func testTheHostedCardBringsAnUnsupportedDeviceDownOnlyWhenAsked() async throws {
+    private func choose(_ rate: Double, _ host: (rig: Rig, dashboard: OutputSampleRatePickerModel, page: HostedPage, row: HostedPage)) async {
+        host.dashboard.choose(rate)
+        await until("applied") { host.rig.engine.selectedOutputDevice?.nominalSampleRate == rate && !host.dashboard.isSetting }
+    }
+
+    func testTheHostedCardFirstShowsTheDevicesRateAsTextWithoutARatePicker() async throws {
+        let host = try await hostCard(48_000)
+        await untilRate(host.page, "Sample rate: 48 kHz")
+        XCTAssertTrue(focusRings(host.page).isEmpty, "no rate picker on this page")
+    }
+
+    func testTheHostedCardsRateTextFollowsARateChosenOnTheDashboard() async throws {
+        let host = try await hostCard(48_000)
+        await untilRate(host.page, "Sample rate: 48 kHz")
+        await choose(192_000, host)
+        await untilRate(host.page, "Sample rate: 192 kHz")
+        XCTAssertEqual(host.rig.device.writes, [192_000])
+    }
+
+    func testTheHostedCardsRateTextFollowsAChangeFromOutside() async throws {
+        let host = try await hostCard(48_000)
+        await untilRate(host.page, "Sample rate: 48 kHz")
+        await choose(192_000, host)
+        host.rig.device.change(to: 88_200)
+        await until("followed") { host.rig.engine.selectedOutputDevice?.nominalSampleRate == 88_200 }
+        await untilRate(host.page, "Sample rate: 88.2 kHz")
+        XCTAssertEqual(host.rig.device.writes, [192_000], "following never writes")
+    }
+
+    /// The view behind a selectable text caches what it tells VoiceOver, and macOS 27.0 kept the first text. The width, which
+    /// comes from the drawn text, shows the same change.
+    func testAChangedRateTextIsANewViewSoVoiceOverCannotReadTheOldRate() async throws {
+        let host = try await hostCard(48_000)
+        func view() -> NSView? { host.page.selectableTexts.first { $0.text.hasPrefix("Sample rate") }?.view }
+        await until(host.page, "a rate text") { view() != nil }
+        let first = try XCTUnwrap(view()), width = first.frame.width
+        await choose(192_000, host)
+        await until(host.page, "another view, wider") { view().map { $0 !== first && $0.frame.width > width } ?? false }
+        XCTAssertEqual(host.page.selectableTexts.filter { $0.text.hasPrefix("Sample rate") }.count, 1, "the old one is gone")
+    }
+
+    /// A change from outside while stopped: the engine's list follows, so a format is written at the device's own rate.
+    func testTheHostedCardsFormatMenuGoesAtARateWithoutFormatsAndComesBack() async throws {
+        try requireGraduated(.autoDither)
+        let host = try await hostCard(48_000, formats: Formats(maximumRate: 96_000))
+        await until(host.page, "the format menu") { host.page.has("Device format", kind: .popup) }
+        await choose(192_000, host)
+        await until(host.page, "no format of this device runs at the new rate") { !host.page.has("Device format", kind: .popup) }
+        host.rig.device.change(to: 88_200)
+        await until("followed") { host.rig.engine.selectedOutputDevice?.nominalSampleRate == 88_200 }
+        await until(host.page, "the format menu is back") { host.page.has("Device format", kind: .popup) }
+        XCTAssertEqual(host.rig.device.writes, [192_000], "following never writes")
+    }
+
+    func testTheHostedCardFirstShowsAnUnsupportedRateAndWritesNothing() async throws {
+        let host = try await hostCard(768_000)
+        await untilRate(host.page, "Sample rate: 768 kHz (not supported)")
+        XCTAssertTrue(host.rig.device.writes.isEmpty)
+    }
+
+    /// The offer's buttons call `choose` on the card's own model.
+    private func hostUnsupportedCard() async throws -> (rig: Rig, model: OutputSampleRatePickerModel, page: HostedPage) {
         let rig = try makeRig(768_000), model = OutputSampleRatePickerModel(controller: rig.device)
         let page = HostedPage(OutputDeviceCard(engine: rig.engine, rateModel: model, formatControl: Formats(), followsPlayerRate: { false }),
                               size: CGSize(width: 1_000, height: 500))
         await untilRate(page, "Sample rate: 768 kHz (not supported)")
-        let warned = page.hosting.fittingSize.height
-        XCTAssertTrue(rig.device.writes.isEmpty)
+        return (rig, model, page)
+    }
+
+    func testTheHostedCardsRateTextFollowsTheOfferToLeaveAnUnsupportedRate() async throws {
+        let (rig, model, page) = try await hostUnsupportedCard()
         model.choose(384_000)
         await until("applied") { rig.engine.selectedOutputDevice?.nominalSampleRate == 384_000 && !model.isSetting }
         await untilRate(page, "Sample rate: 384 kHz")
         XCTAssertEqual(rig.device.writes, [384_000])
+    }
+
+    func testTheHostedCardsWarningGoesOnceTheDeviceIsAtASupportedRate() async throws {
+        let (rig, model, page) = try await hostUnsupportedCard()
+        let warned = page.hosting.fittingSize.height
+        model.choose(384_000)
+        await until("applied") { rig.engine.selectedOutputDevice?.nominalSampleRate == 384_000 && !model.isSetting }
         await until(page, "the warning and its offer are gone") { page.hosting.fittingSize.height < warned }
+        XCTAssertEqual(rig.device.writes, [384_000])
     }
 
     /// Frames of everything a user can operate: AppKit controls, and the focus rings SwiftUI puts on the pickers it draws.
