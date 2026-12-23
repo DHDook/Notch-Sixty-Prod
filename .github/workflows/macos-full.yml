@@ -25,16 +25,33 @@ on:
 permissions:
   contents: read
 
-# Only the workflow_run event is grouped (one group per triggering run); every other event gets a unique group,
-# so schedule, full-ci and manual runs never cancel or queue behind each other, as before.
+# A pull_request event "starts a full run" when the PR has the full-ci label and, for a labeled event, the label added is
+# full-ci itself. Those runs share one group per PR, so a newer one cancels the older (E1 G16; owner, 23 Dec 2026).
+# Every other event gets its own group and so cancels nothing: a pull_request event that will skip every job
+# (concurrency is read before the job `if:`), schedule and manual runs, and workflow_run (one group per triggering run).
+# The group below and every job `if:` use the same pull_request test; change them together.
 concurrency:
-  group: ${{ github.event_name == 'workflow_run' && format('pr-retry-{0}', github.event.workflow_run.id) || format('macos-full-{0}', github.run_id) }}
-  cancel-in-progress: false
+  group: >-
+    ${{
+    github.event_name == 'workflow_run' && format('pr-retry-{0}', github.event.workflow_run.id) ||
+    github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci') &&
+    (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && format('macos-full-pr-{0}', github.event.pull_request.number) ||
+    format('macos-full-{0}', github.run_id)
+    }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  full:
-    if: github.event_name != 'workflow_run' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+  # E1: the macOS work is four jobs side by side, each on its own runner. As one job it passed GitHub's 6 h limit
+  # (23 Dec 2026). A bench_only dispatch runs only the benchmarks job.
+  debug-tests:
+    name: Debug build and test
+    if: >-
+      github.event_name != 'workflow_run' && (github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'full-ci') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'full-ci')) &&
+      !inputs.bench_only
     runs-on: xcode-27
+    timeout-minutes: 270
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -45,8 +62,7 @@ jobs:
           xcodebuild -version
 
       - name: Build and test (Debug)
-        timeout-minutes: 200
-        if: ${{ !inputs.bench_only }}
+        timeout-minutes: 240
         run: |
           set -o pipefail
           xcodebuild \
@@ -59,14 +75,41 @@ jobs:
             ENABLE_TESTABILITY=YES \
             test 2>&1 | tee "$RUNNER_TEMP/xctest.log"
 
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-full-debug-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/xctest.log
+          if-no-files-found: warn
+          retention-days: 14
+
+  flags-off-tests:
+    name: Tests with graduated flags off
+    if: >-
+      github.event_name != 'workflow_run' && (github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'full-ci') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'full-ci')) &&
+      !inputs.bench_only
+    runs-on: xcode-27
+    timeout-minutes: 270
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+
       # FC1: flags-off matrix. While graduated flags exist, the flags-off path must keep passing (AGENTS.md section 11).
       # The XCTest host cannot take launch arguments, so a debug-build environment variable switches every graduated
       # flag off (FeatureFlags.graduatedOffEnvironmentKey); xcodebuild forwards TEST_RUNNER_-prefixed variables.
       - name: Test with graduated flags off (Debug)
-        if: ${{ !inputs.bench_only }}
-        # A hang here once ran 2h15m (9 Dec 2026 nightly). A healthy full run takes about 2.5 h, so cap at 200 min
-        # (the job had no limit before) to fail instead of waiting for the 6 h runner kill.
-        timeout-minutes: 200
+        # A hang here once ran 2h15m (9 Dec 2026 nightly). A healthy run takes about 2 h 15 min plus this job's own
+        # Debug build, so cap at 240 min to fail instead of waiting for the 6 h runner kill.
+        timeout-minutes: 240
         env:
           TEST_RUNNER_NOTCHSIXTY_GRADUATED_FLAGS_OFF: "1"
         run: |
@@ -81,6 +124,58 @@ jobs:
             ENABLE_TESTABILITY=YES \
             test 2>&1 | tee "$RUNNER_TEMP/xctest-flags-off.log"
 
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-full-flags-off-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/xctest-flags-off.log
+          if-no-files-found: warn
+          retention-days: 14
+
+  harnesses:
+    name: Behavioural C harnesses
+    if: >-
+      github.event_name != 'workflow_run' && (github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'full-ci') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'full-ci')) &&
+      !inputs.bench_only
+    runs-on: xcode-27
+    timeout-minutes: 150
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+
+      - name: Behavioural C harnesses
+        env:
+          N60_PARITY_FULL: "1" # E6 S10: full parity corpus at all eight rates, with graph timings
+          SOAK: "1" # E4 S13: long acoustic-twin drift and fault soak; S29: plus 8 simulated hours (about 80 s)
+        run: ci/run_harnesses.sh
+
+  # The benchmarks have this runner to themselves, so no test or harness load disturbs the timings.
+  benchmarks:
+    name: Release build and benchmarks
+    if: >-
+      github.event_name != 'workflow_run' && (github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'full-ci') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'full-ci'))
+    runs-on: xcode-27
+    timeout-minutes: 120
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+
       - name: Build Release performance scheme
         if: ${{ !inputs.bench_only }}
         run: >-
@@ -92,13 +187,6 @@ jobs:
           -derivedDataPath "$RUNNER_TEMP/DerivedDataRelease"
           CODE_SIGNING_ALLOWED=NO
           build
-
-      - name: Behavioural C harnesses
-        if: ${{ !inputs.bench_only }}
-        env:
-          N60_PARITY_FULL: "1" # E6 S10: full parity corpus at all eight rates, with graph timings
-          SOAK: "1" # E4 S13: long acoustic-twin drift and fault soak; S29: plus 8 simulated hours (about 80 s)
-        run: ci/run_harnesses.sh
 
       - name: Render and bridge benchmarks
         run: |
@@ -145,8 +233,6 @@ jobs:
         with:
           name: macos-full-${{ github.run_id }}
           path: |
-            ${{ runner.temp }}/xctest.log
-            ${{ runner.temp }}/xctest-flags-off.log
             ${{ runner.temp }}/benchmarks/benchmarks.txt
             ${{ runner.temp }}/benchmarks/bench.json
             ${{ runner.temp }}/benchmarks/bench-profile.json
@@ -156,7 +242,10 @@ jobs:
   # E6 S2: the portable engine core builds and passes its tests with clang on
   # Linux, proving it has no Apple framework dependency.
   core-linux:
-    if: github.event_name != 'workflow_run' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    if: >-
+      github.event_name != 'workflow_run' && (github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'full-ci') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'full-ci'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -171,7 +260,10 @@ jobs:
   # /W4 /WX /EHs-c- /GR-. No Apple framework is reachable from core/, so this is the proof for the Windows backend work later.
   # test_stages and test_parallel use Win32 threads and affinity there (E21 G3); the lane is read from its first run.
   core-windows:
-    if: github.event_name != 'workflow_run' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    if: >-
+      github.event_name != 'workflow_run' && (github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'full-ci') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'full-ci'))
     runs-on: windows-2022
     timeout-minutes: 60
     steps:
@@ -194,7 +286,10 @@ jobs:
   # E20 G23: the parallel render under ThreadSanitizer (workers, join, rebuild fade, worker retune). Lite corpus: the
   # sanitizer slows the render about tenfold.
   core-tsan:
-    if: github.event_name != 'workflow_run' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    if: >-
+      github.event_name != 'workflow_run' && (github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'full-ci') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'full-ci'))
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -261,7 +356,10 @@ jobs:
   # upstream LLVM 20 (apt.llvm.org; CI only, nothing shipped; owner decision Q6, 9 Nov 2026). Every function the audio
   # thread calls is [[clang::nonblocking]]; the sanitizer aborts a test that allocates, locks or blocks inside one.
   core-rtsan:
-    if: github.event_name != 'workflow_run' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    if: >-
+      github.event_name != 'workflow_run' && (github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'full-ci') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'full-ci'))
     runs-on: ubuntu-24.04
     # Pinned: ubuntu-latest moved to 'resolute', which apt.llvm.org does not serve. Move this when LLVM 20 is published for it.
     steps:
