@@ -574,6 +574,7 @@ extension AudioIOEngine {
         }
         program.inputGain *= audition?.programGain ?? 1
         program.holdTopologyForSeatLevel(inputs.dynamics)
+        program.holdTopologyForSystemVolume(inputs.dynamics, followsLaterVolume: seatLevel.isEnabled)
         if let installedLanes {
             program.roomLanes = installedLanes.plan
             program.subLaneCount = subwooferCount ?? 0

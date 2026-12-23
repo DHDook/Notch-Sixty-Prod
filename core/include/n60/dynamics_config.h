@@ -130,6 +130,10 @@ typedef struct {
     N60BiquadCoefficients highBandHighPass;
     // E30 S4: dB SPL at the seat of a -20 LUFS programme at unity master gain, 0..140. Read only with the calibrated source.
     float calibratedSeatLevelDB;
+    // E30 S5: volume applied after the graph (linear, 0..1), read by the System Volume source on top of the graph's own
+    // master gain. False leaves the stage's [13] at the master gain.
+    bool hasLaterVolume;
+    float laterVolumeGainLinear;
 } N60LoudnessContourSnapshot;
 
 typedef struct {
@@ -362,6 +366,10 @@ bool N60DynamicsSnapshotSetPerBandLoudness(
 // E30 S4: moves an already configured per-band contour to the calibrated level source. False (snapshot unchanged) unless
 // the contour is per-band and seatLevelDB is finite and within 0..140.
 bool N60DynamicsSnapshotSetCalibratedLoudnessLevel(N60DynamicsSnapshot * _Nonnull snapshot, float seatLevelDB);
+
+// E30 S5: the volume that follows the graph (the device's own, or an N-channel session's output gain), which the System
+// Volume source then follows too. False (snapshot unchanged) unless the contour is per-band and the gain is within 0..1.
+bool N60DynamicsSnapshotSetLaterVolume(N60DynamicsSnapshot * _Nonnull snapshot, float gainLinear);
 
 bool N60DynamicsSnapshotSetDialogueLeveler(
     N60DynamicsSnapshot * _Nonnull snapshot,

@@ -181,6 +181,8 @@ final class FilterExportModel: ObservableObject {
             message = "Nothing to write: no channel carries a signal."
         } catch APOExportWriter.ExportError.licenceRefused(let reason) {
             message = "Not exported: \(reason)"
+        } catch let error as ExportImpulseError {
+            message = "Export failed: \(error.localizedDescription)"
         } catch WAVSetWriter.WriteError.licenceRefused(let reason) {
             message = "Not exported: \(reason)"
         } catch {

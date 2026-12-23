@@ -53,13 +53,14 @@ final class SetupCommitTests: XCTestCase {
 
     private final class Volume: MasterVolumeDeviceControlling {
         var onExternalChange: (() -> Void)?
+        var levels: [AudioDeviceID: Double] = [:]
         func inspect(deviceID: AudioDeviceID) throws -> MasterVolumeDeviceSnapshot {
             MasterVolumeDeviceSnapshot(
                 capabilities: MasterVolumeDeviceCapabilities(
                     volumeReadable: true, volumeWritable: true, muteReadable: true, muteWritable: true),
-                level: 0.7, muted: false)
+                level: levels[deviceID] ?? 0.7, muted: false)
         }
-        func setVolume(_ level: Double, deviceID: AudioDeviceID) throws {}
+        func setVolume(_ level: Double, deviceID: AudioDeviceID) throws { levels[deviceID] = level }
         func setMuted(_ muted: Bool, deviceID: AudioDeviceID) throws {}
         func monitor(deviceID: AudioDeviceID?) throws {}
         func stopMonitoring() {}
@@ -561,12 +562,102 @@ final class SetupCommitTests: XCTestCase {
         app.engine.transport.setupChangeRestart = { [weak engine = app.engine] in
             restarts += 1
             XCTAssertEqual(engine?.lifecycleState, .idle)
-            try? engine?.start()
+            do { try engine?.start() } catch { XCTFail("\(error)") }
         }
         XCTAssertEqual(app.profiles.selectSystemProfile(two), .applied)
         XCTAssertEqual(restarts, 1, "another group of devices needs a new session")
         XCTAssertEqual(app.engine.activeOutputGroup, Self.group(["dac", "other"]))
         XCTAssertEqual(app.engine.lifecycleState, .running)
+    }
+
+    // MARK: Volume (E30 S5)
+
+    /// Two systems that remember 0.6 and 0.2, with the first selected at 0.6.
+    private func rememberingVolumes(_ app: App) throws -> (first: UUID, second: UUID) {
+        app.engine.volumeSafety.isEnabled = true
+        app.engine.volumeSafety.setRemembersVolumePerSystem(true)
+        try app.engine.syncMasterVolumeMonitorToSelectedOutput()
+        let first = try XCTUnwrap(app.profiles.selectedSystemProfileID)
+        let second = app.profiles.saveCurrentSystemProfile(named: "Second")
+        try app.engine.setMasterVolumeLevel(0.2)
+        XCTAssertEqual(app.profiles.selectSystemProfile(first), .applied)
+        try app.engine.setMasterVolumeLevel(0.6)
+        XCTAssertEqual(app.profiles.selectSystemProfile(second), .applied)
+        XCTAssertEqual(app.profiles.selectSystemProfile(first), .applied)
+        XCTAssertEqual(app.engine.masterVolumeConfiguration.level, 0.6, accuracy: 1e-9)
+        return (first, second)
+    }
+
+    func testEachSystemsVolumeSurvivesACommitARollbackAndARestore() async throws {
+        let (app, _) = try await playing(Self.rows[0])
+        let (first, second) = try rememberingVolumes(app)
+        let service = snapshots(app)
+        let saved = service.save(named: "One device")
+        let remembered = app.engine.volumeSafety.systemVolumes
+        XCTAssertEqual(remembered.count, 2)
+        func check(_ what: String) {
+            XCTAssertEqual(app.engine.lifecycleState, .running, what)
+            XCTAssertEqual(app.engine.selectedOutputDevice?.uid, "dac", what)
+            XCTAssertEqual(app.engine.masterVolumeConfiguration.level, 0.6, accuracy: 1e-9, what)
+            XCTAssertEqual(app.engine.volumeSafety.systemVolumes, remembered, what)
+        }
+        // A change to another leader and back, one whose start fails, one refused at the file, and a snapshot restore.
+        let otherLeader = Self.change {
+            $0.group = .captured(Self.group(["dac", "other"], leader: "other")); $0.routing = .captured(Self.spread())
+        }
+        _ = installStart(app, failing: 1)
+        let undone = await app.profiles.commit(otherLeader)
+        XCTAssertEqual(undone.outcome, .rolledBack("injected"))
+        check("a start that failed")
+        app.engine.transport.setupWriteObserverForTesting = { if $0 == "profile file" { throw Injected() } }
+        let unsaved = await app.profiles.commit(otherLeader)
+        XCTAssertEqual(unsaved.outcome, .rolledBack("injected"))
+        app.engine.transport.setupWriteObserverForTesting = nil
+        check("a file that could not be written")
+        let grouped = await app.profiles.commit(Self.toSpread)
+        XCTAssertEqual(grouped.outcome, .committed)
+        check("a change")
+        _ = try await service.restoreOffMain(saved.id)
+        check("a snapshot restore")
+        app.engine.stop()
+        XCTAssertEqual(app.profiles.selectSystemProfile(second), .applied)
+        XCTAssertEqual(app.engine.masterVolumeConfiguration.level, 0.2, accuracy: 1e-9, "a switch still restores")
+        XCTAssertEqual(app.profiles.selectSystemProfile(first), .applied)
+        XCTAssertEqual(app.engine.masterVolumeConfiguration.level, 0.6, accuracy: 1e-9)
+    }
+
+    /// The louder volume a switch restored goes back when the start is refused, not when a change is refused with no start.
+    func testARefusedStartOfAChangeTakesALouderRestoredVolumeBack() async throws {
+        for viaCommit in [false, true] {
+            let (app, _) = try await playing(Self.rows[0])
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: "SetupCommitTests-\(UUID().uuidString)"))
+            let product = ProductController(audioEngine: app.engine, processingOffSilenceDefaults: defaults)
+            app.engine.stop()
+            let profiles = product.profiles
+            app.engine.volumeSafety.isEnabled = true
+            app.engine.volumeSafety.setRemembersVolumePerSystem(true)
+            try app.engine.syncMasterVolumeMonitorToSelectedOutput()
+            try app.engine.setMasterVolumeLevel(0.6)
+            let now = try XCTUnwrap(app.engine.currentSystemVolume)
+            var quiet = now
+            quiet.level = 0.2
+            try app.engine.setMasterVolumeLevel(0.2)
+            _ = try app.engine.restoreSystemVolume(now)
+            app.engine.volumeSafety.switchToUndo = (quiet, now)
+            _ = await profiles.commit(Self.change { $0.group = .captured(Self.group(["dac", "gone"])) })
+            XCTAssertEqual(app.engine.masterVolumeConfiguration.level, 0.6, accuracy: 1e-9, "a refused change starts nothing")
+            app.engine.transport.buildTransportInterceptorForTesting = { _ in throw UnroutedBuild() }
+            if viaCommit {
+                let start = try XCTUnwrap(app.engine.transport.setupChangeStart)
+                do { try await start(app.engine.transport.userStops); XCTFail("started") } catch {}
+            } else {
+                app.engine.transport.setupChangeRestart?()
+                try await Task.sleep(for: .milliseconds(400))
+            }
+            XCTAssertEqual(app.engine.masterVolumeConfiguration.level, 0.2, accuracy: 1e-9, "via commit: \(viaCommit)")
+            XCTAssertNotEqual(app.engine.lifecycleState, .running)
+            withExtendedLifetime(product) {}
+        }
     }
 
     // MARK: Snapshot restore (G36, G79)

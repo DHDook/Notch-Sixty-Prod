@@ -438,6 +438,11 @@ struct LoudnessContourConfiguration: Equatable, Codable, Sendable {
     /// E30 S4: what an ordinary programme measures at the seat right now, without the software volume the stage adds
     /// itself. Filled by the engine for one render (`AudioIOEngine.resolvingSeatLevel`); never stored.
     var calibratedSeatLevelDB: Double?
+    /// E30 S5 (G8): the volume applied after the graph, which System Volume then follows too; nil when there is none or the
+    /// device does not report it. Filled like `calibratedSeatLevelDB`; never stored.
+    var laterVolumeDB: Double?
+    /// E30 S5 (G7): Automatic Headroom reserves the Integrated Loudness boost. Filled like `calibratedSeatLevelDB`.
+    var reservesIntegratedBoost = false
 
     private enum CodingKeys: String, CodingKey {
         case enabled, strength, referencePhons, maxBoostDB, maxCutDB, levelSource
@@ -448,12 +453,23 @@ struct LoudnessContourConfiguration: Equatable, Codable, Sendable {
         levelSource == .calibrated && calibratedSeatLevelDB == nil ? .systemVolume : levelSource
     }
 
-    /// E30 S4: what Automatic Headroom reserves for the Calibrated Level boost, which can be positive at full software volume.
-    /// System Volume never boosts more than the volume after it takes away.
-    func calibratedHeadroomDB(masterGainLinear: Float) -> Double {
-        guard enabled, renderedLevelSource == .calibrated, let calibratedSeatLevelDB else { return 0 }
-        let headroom = n60_measure_seat_contour_headroom_db(
-            calibratedSeatLevelDB, Double(masterGainLinear), referencePhons, strength, maxBoostDB)
+    /// What Automatic Headroom reserves for the contour's boost, which can be positive at full digital level: Calibrated Level
+    /// (E30 S4), System Volume once it follows a volume after the graph, and Integrated Loudness (E30 S5).
+    func contourHeadroomDB(masterGainLinear: Float) -> Double {
+        guard enabled else { return 0 }
+        let master = Double(masterGainLinear), headroom: Double
+        switch renderedLevelSource {
+        case .calibrated:
+            guard let calibratedSeatLevelDB else { return 0 }
+            headroom = n60_measure_seat_contour_headroom_db(
+                calibratedSeatLevelDB, master, referencePhons, strength, maxBoostDB)
+        case .systemVolume:
+            guard let laterVolumeDB else { return 0 }
+            headroom = n60_measure_system_contour_headroom_db(laterVolumeDB, master, strength, maxBoostDB)
+        case .integrated:
+            guard reservesIntegratedBoost else { return 0 }
+            headroom = n60_measure_integrated_contour_headroom_db(master, strength, maxBoostDB)
+        }
         return headroom.isFinite ? headroom : 0
     }
 
@@ -1670,6 +1686,11 @@ struct DynamicsConfiguration: Equatable, Codable, Sendable {
         ) else { throw DynamicsConfigurationError.invalidLoudnessContour }
         if loudnessContour.renderedLevelSource == .calibrated, let seatLevel = loudnessContour.calibratedSeatLevelDB {
             guard N60DynamicsSnapshotSetCalibratedLoudnessLevel(&snapshot, Float(seatLevel)) else {
+                throw DynamicsConfigurationError.invalidLoudnessContour
+            }
+        }
+        if loudnessContour.renderedLevelSource == .systemVolume, let later = loudnessContour.laterVolumeDB {
+            guard N60DynamicsSnapshotSetLaterVolume(&snapshot, Float(n60_measure_volume_contour_gain(1, later))) else {
                 throw DynamicsConfigurationError.invalidLoudnessContour
             }
         }

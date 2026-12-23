@@ -156,8 +156,9 @@ static inline bool N60UnifiedGraphPauseGateParams(
         || !N60UnifiedGraphClose(r->fadeInCoefficient, g->fadeInCoefficient)
         || !N60UnifiedGraphClose(r->detectorAttackCoefficient, g->detectorAttackCoefficient)
         || !N60UnifiedGraphClose(r->detectorReleaseCoefficient, g->detectorReleaseCoefficient)) return false;
-    const float threshold = g->thresholdDBFS + 20.0f * log10f(s->masterGainLinear);
-    if (!(threshold >= -120.0f && threshold <= -20.0f)) return false;
+    // E38 G165: rests on the stage's -120 dBFS floor at volume 0 (log10f gives -inf) and at very low volumes.
+    const float threshold = fmaxf(g->thresholdDBFS + 20.0f * log10f(s->masterGainLinear), -120.0f);
+    if (!(threshold <= -20.0f)) return false;
     out[0] = threshold; out[1] = g->hysteresisDB; out[2] = holdMs; out[3] = fadeOut; out[4] = fadeIn;
     return true;
 }
@@ -485,7 +486,9 @@ static inline bool N60UnifiedGraphLoudnessParams(
             out[12] = c->maxCutDB;
         }
     }
-    out[13] = s->masterGainLinear;
+    // E30 S5: the System Volume contour follows the volume after the graph too; OUTPUT_GAIN keeps the graph's own.
+    out[13] = s->masterGainLinear
+        * (d->loudnessContour.enabled && d->loudnessContour.hasLaterVolume ? d->loudnessContour.laterVolumeGainLinear : 1.0f);
     if (d->dialogueLeveler.enabled) {
         const N60DialogueLevelerSnapshot *l = &d->dialogueLeveler;
         const double cd = l->detectorCoefficient, ca = l->attackCoefficient, cr = l->releaseCoefficient;
@@ -860,8 +863,10 @@ static inline N60UnifiedGraphUnsupportedReason N60UnifiedGraphSnapshotUnsupporte
         s->inputGainLinear, s->headroomGainLinear, s->outputGainLinear, s->masterGainLinear,
         s->balanceGainLeftLinear, s->balanceGainRightLinear, 1.0f
     };
+    // E38 G165: 0 is a real master (volume 0, mute) and balance (full to one side) gain; the first three stay above 0.
     for (int i = 0; i < 6; ++i) {
-        if (!(gains[i] > 0.0f && gains[i] <= 10000.0f)) return N60UnifiedGraphUnsupportedGain;
+        const bool aboveFloor = i < 3 ? gains[i] > 0.0f : gains[i] >= 0.0f;
+        if (!(aboveFloor && gains[i] <= 10000.0f)) return N60UnifiedGraphUnsupportedGain;
     }
     return N60UnifiedGraphSupported;
 }

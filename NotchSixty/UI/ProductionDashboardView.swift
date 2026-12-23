@@ -289,6 +289,8 @@ struct ProductionDashboardView: View {
                         in: MasterVolumeConfiguration.levelRange
                     )
                     .designSlider("Master volume", spoken: masterVolumeReadout)
+                    .disabled(engine.volumeLockReason != nil)
+                    .help(engine.volumeLockReason ?? "")
                     MasterVolumeFaderScale(decibelLinear: masterVolumeUsesDecibelScale)
                 }
 

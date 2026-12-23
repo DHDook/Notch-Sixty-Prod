@@ -61,7 +61,9 @@ extension AudioIOEngine {
     /// recovery call it so a build never races the other app for the device.
     func holdIfOutputHeldByAnotherApp(_ output: AudioOutputDevice) -> Bool {
         guard let holder = exclusiveHolder(of: output) else { return false }
-        return enterExclusiveHold(output: output, holder: holder)
+        let held = enterExclusiveHold(output: output, holder: holder)
+        if held { volumeSafety.switchToUndo = nil }  // E30 S5: the start waits, it was not refused
+        return held
     }
 
     /// After a failed build: true (and the engine now waits) when Core Audio refused the device and another process
@@ -231,7 +233,8 @@ extension AudioIOEngine {
         for (uid, record) in recovery.exclusiveHoldRestores.sorted(by: { $0.key < $1.key }) {
             guard let device = outputDevices.first(where: { $0.uid == uid }),
                   exclusiveHolder(of: device) == nil,
-                  ExclusiveOutputAccess.restore(record, deviceID: device.deviceID, controller: masterVolumeController)
+                  ExclusiveOutputAccess.restore(
+                    limitingVolume(of: record, output: device), deviceID: device.deviceID, controller: masterVolumeController)
             else {
                 allRestored = false
                 continue
@@ -263,6 +266,7 @@ extension AudioIOEngine {
     /// The message after a successful build: nil normally, or why a pending restore still has not happened.
     func exclusiveRestoreMessageAfterRebuild() -> String? {
         pendingRestoreMessage(restored: restoreExclusiveHoldProtection())
+            ?? (volumeSafety.refusedDeviceLevel == nil ? nil : volumeSafety.shownMessage)  // E30 S5
     }
 
     /// Quit: a last try at pending restores (a holder that let go while the engine was idle and whose release was not

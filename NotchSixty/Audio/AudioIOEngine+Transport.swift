@@ -31,6 +31,7 @@ extension AudioIOEngine {
             try setLifecycle(.running)
             try monitorSelectedOutput(output)
             try syncMasterVolumeMonitorToSelectedOutput()
+            volumeSafety.switchToUndo = nil  // E30 S5: this start was not refused
             setLastError(exclusiveRestoreMessageAfterRebuild())
         } catch {
             tearDownTransport(fadeOut: false)
@@ -59,6 +60,7 @@ extension AudioIOEngine {
         try requireCrossoverForBuild(output: requested)  // E39 S6d
         let output = try prepareOutputGroup(for: requested)  // E39 S5: common rate and buffer on every member
         noteBuiltRates(leader: output)
+        applyVolumeSafetyBeforeBuild()  // E30 S5
         #if DEBUG
         try transport.buildTransportInterceptorForTesting?(output)
         #endif
@@ -732,6 +734,7 @@ extension AudioIOEngine {
         if !selectedIsPresent {
             masterVolumeController.stopMonitoring()
             masterVolume.setCapabilities(.softwareOnly)
+            volumeSafetyOutputLeft()  // E30 S5
         } else if lifecycle.state != .outputHeldByAnotherApp, !exclusiveRestorePendingForSelectedOutput {
             // E23 S8 (G73, G91): while held or still carrying the engine's own mute the monitor stays off, so that mute
             // is not mirrored into the user's master volume; the restore restarts it.

@@ -24,20 +24,26 @@ extension AudioIOEngine {
         try session.publishDSPGraph(graph)
     }
 
+    /// `fullLevelConfirmed`: E30 S5, the user's own choice to leave a locked volume at 0 dB (`playAtFullLevel` only).
     func applyMasterVolumeConfiguration(
-        _ configuration: MasterVolumeConfiguration,
-        writeDevice: Bool
+        _ requested: MasterVolumeConfiguration,
+        writeDevice: Bool,
+        fullLevelConfirmed: Bool = false
     ) throws {
-        guard configuration.level.isFinite,
-              MasterVolumeConfiguration.levelRange.contains(configuration.level) else {
-            throw MasterVolumeConfigurationError.invalidLevel(configuration.level)
+        guard requested.level.isFinite,
+              MasterVolumeConfiguration.levelRange.contains(requested.level) else {
+            throw MasterVolumeConfigurationError.invalidLevel(requested.level)
         }
+        let configuration = try applyingVolumeSafety(to: requested, fullLevelConfirmed: fullLevelConfirmed)
 
         // E23 S8 (G73, G86): while another app holds a protected device, the protective mute is not overwritten from
         // the app; the change waits in the pending restore and is written on release.
         let deferred = writeDevice && foldMasterVolumeIntoPendingRestore(configuration)
         if writeDevice, !deferred, let output = selectedOutputDevice {
-            if masterVolumeCapabilities.controlMode == .device {
+            // E30 S5: a mute change writes no level: one level on every channel would raise a quieter one.
+            let muteOnly = volumeSafety.isEnabled && configuration.level == masterVolumeConfiguration.level
+                && configuration.muted != masterVolumeConfiguration.muted
+            if masterVolumeCapabilities.controlMode == .device, !muteOnly {
                 try masterVolumeController.setVolume(configuration.level, deviceID: output.deviceID)
             }
             if masterVolumeCapabilities.usesDeviceMute {
@@ -50,17 +56,24 @@ extension AudioIOEngine {
         if let session = transportSession, abs(oldSoftwareGain - newSoftwareGain) > 0.000_001 {
             try publishStereoGraph(to: session, masterGainLinear: newSoftwareGain)
         }
-        if let session = nChannelTransportSession, abs(oldSoftwareGain - newSoftwareGain) > 0.000_001 {
-            session.setOutputGain(newSoftwareGain)
-        }
-        if let session = binauralHeadphoneTransportSession, abs(oldSoftwareGain - newSoftwareGain) > 0.000_001 {
-            session.setOutputGain(newSoftwareGain)
-        }
+        if configuration.level != masterVolumeConfiguration.level { volumeSafety.undoneSystem = nil }
+        let rises = newSoftwareGain > oldSoftwareGain
+        if !rises { setWideOutputGain(newSoftwareGain, from: oldSoftwareGain) }
 
         masterVolume.setConfiguration(configuration)
         persistSoftwareMasterVolumeIfNeeded()
         refreshSeatLevelContour()
+        if rises { setWideOutputGain(newSoftwareGain, from: oldSoftwareGain) }
         if !deferred, !seatLevelFailureShown { clearLastErrorUnlessHeld() }
+        volumeSafety.switchToUndo = nil
+    }
+
+    /// The gain after an N-channel or binaural graph; the bridge glides to it. A rising gain is set after the contour's boost
+    /// was reduced for it and a falling one before the boost grows, so the bass does not overshoot between the two (E30 S5).
+    private func setWideOutputGain(_ gain: Float, from old: Float) {
+        guard abs(old - gain) > 0.000_001 else { return }
+        nChannelTransportSession?.setOutputGain(gain)
+        binauralHeadphoneTransportSession?.setOutputGain(gain)
     }
 
     func persistSoftwareMasterVolumeIfNeeded() {
@@ -74,10 +87,17 @@ extension AudioIOEngine {
         guard let output = selectedOutputDevice else {
             masterVolumeController.stopMonitoring()
             masterVolume.setCapabilities(.softwareOnly)
+            volumeSafetyOutputLeft()
             onVolumeKeyRouteChange?(false)
             return
         }
-        try masterVolumeController.monitor(deviceID: output.deviceID)
+        prepareVolumeSafety()
+        do {
+            try masterVolumeController.monitor(deviceID: output.deviceID)
+        } catch {
+            holdStoredVolumeWhileUnreadable(output)
+            throw error
+        }
         try synchronizeMasterVolumeFromSelectedDevice()
         onVolumeKeyRouteChange?(masterVolumeCapabilities.controlMode == .softwareDSP)
     }
@@ -87,23 +107,28 @@ extension AudioIOEngine {
         let previousCapabilities = masterVolumeCapabilities
         // E30 S4: the contour follows even when a step below throws; an unread volume falls back to System Volume.
         defer { refreshSeatLevelContour() }
-        let snapshot: MasterVolumeDeviceSnapshot
+        var snapshot: MasterVolumeDeviceSnapshot
         do {
             snapshot = try masterVolumeController.inspect(deviceID: output.deviceID)
         } catch {
             recordDeviceVolume(nil, outputUID: output.uid)
+            holdStoredVolumeWhileUnreadable(output)
             throw error
         }
+        snapshot = enforcingVolumeLimit(snapshot, output: output)
         recordDeviceVolume(snapshot, outputUID: output.uid)
         masterVolume.setCapabilities(snapshot.capabilities)
 
         var updated = masterVolumeConfiguration
+        // E30 S5: a device level says nothing about the software taper, so a lost device volume starts at the stored level.
         let firstSyncForOutput = masterVolumeSynchronizedOutputUID != output.uid
+            || (volumeSafety.isEnabled && previousCapabilities.controlMode == .device)
         if snapshot.capabilities.controlMode == .device, let level = snapshot.level {
             updated.level = min(max(level, 0), 1)
         } else if snapshot.capabilities.controlMode == .softwareDSP,
                   firstSyncForOutput,
-                  let restored = masterVolumeStore?.restoredSoftwareVolume(forOutputUID: output.uid) {
+                  let stored = masterVolumeStore?.restoredSoftwareVolume(forOutputUID: output.uid) {
+            let restored = returningVolume(stored, outputUID: output.uid)
             updated.level = min(max(restored.level, 0), 1)
             if !snapshot.capabilities.usesDeviceMute {
                 updated.muted = restored.muted
@@ -112,27 +137,35 @@ extension AudioIOEngine {
         if snapshot.capabilities.usesDeviceMute, let muted = snapshot.muted {
             updated.muted = muted
         }
+        let returned = volumeSafety.awaitedOutputUID == output.uid
+        volumeSafety.awaitedOutputUID = nil
         masterVolume.setSynchronizedOutputUID(output.uid)
+        // E30 S5: the limit holds for a restored or carried-over software level too, and what it left playing is stored.
+        let softwareCap = snapshot.capabilities.controlMode == .softwareDSP
+            ? volumeLimitLevel(output: output, controlMode: .softwareDSP) : nil
+        let limited = softwareCap.map { updated.level > $0 } ?? false
+        if limited, let softwareCap { updated.level = softwareCap }
 
         let oldGain = masterVolumeConfiguration.softwareGain(for: previousCapabilities)
         let newGain = updated.softwareGain(for: snapshot.capabilities)
         if let session = transportSession, abs(oldGain - newGain) > 0.000_001 {
             try publishStereoGraph(to: session, masterGainLinear: newGain)
         }
-        if let session = nChannelTransportSession, abs(oldGain - newGain) > 0.000_001 {
-            session.setOutputGain(newGain)
-        }
-        if let session = binauralHeadphoneTransportSession, abs(oldGain - newGain) > 0.000_001 {
-            session.setOutputGain(newGain)
-        }
+        let rises = newGain > oldGain
+        if !rises { setWideOutputGain(newGain, from: oldGain) }
         masterVolume.setConfiguration(updated)
+        if rises, transportSession == nil {
+            refreshSeatLevelContour()
+            setWideOutputGain(newGain, from: oldGain)
+        }
+        if limited || returned { persistSoftwareMasterVolumeIfNeeded() }
     }
 
     func handleMasterVolumeDeviceChange() {
         do {
             try synchronizeMasterVolumeFromSelectedDevice()
             // E23 S8 (G73): a volume event while held keeps the hold message; so does a contour that is still behind (E30 S4).
-            if !seatLevelFailureShown { clearLastErrorUnlessHeld() }
+            if !seatLevelFailureShown, !volumeSafetyMessageShown { clearLastErrorUnlessHeld() }
         } catch {
             setLastError(error.localizedDescription)
         }

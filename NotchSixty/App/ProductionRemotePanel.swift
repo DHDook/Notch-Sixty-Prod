@@ -188,6 +188,7 @@ struct ProductionRemotePanel: View {
 
                 // Normal quit path: fade and stop audio first, then terminate (willTerminate runs the same shutdown again).
                 Button(role: .destructive) {
+                    guard QuitVolumeWarning.mayQuit() else { return }
                     product.shutdownForTermination()
                     NSApplication.shared.terminate(nil)
                 } label: {
@@ -215,6 +216,8 @@ struct ProductionRemotePanel: View {
             .buttonStyle(.glass)
             .accessibilityLabel(engine.masterVolumeConfiguration.muted ? "Unmute" : "Mute")
             Slider(value: volumePosition, in: MasterVolumeConfiguration.levelRange)
+                .disabled(engine.volumeLockReason != nil)
+                .help(engine.volumeLockReason ?? "")
                 .accessibilityLabel("Master volume")
                 .accessibilityValue(volumeReadout)
             Text(volumeReadout).monospacedDigit().foregroundStyle(.secondary)

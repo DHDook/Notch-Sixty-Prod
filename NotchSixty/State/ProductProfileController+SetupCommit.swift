@@ -61,6 +61,8 @@ struct SpeakerSetupWrite {
     fileprivate var unavailableDevices: [String] = []
     /// Why the write was undone, or nil when the change is in the engine and in the file.
     fileprivate(set) var failure: Error?
+    /// A failure of the write is thrown by the caller (a snapshot restore), so it is not also shown as this controller's.
+    fileprivate var callerThrowsFailure = false
     fileprivate(set) var notRestored: [String] = []
 
     /// A part of the engine is not as it must be, so nothing plays. (A file that could not be written does not stop playback.)
@@ -111,7 +113,7 @@ extension ProductProfileController {
         _ to: SpeakerSetupState, intent: SpeakerSetupPlanner.Intent = .change
     ) async -> SpeakerSetupCommitResult {
         do { return await finishSetup(try writeSetup(to, intent: intent)) } catch {
-            reportRestartFailure(error)
+            reportSetupFailure(error)
             return SpeakerSetupCommitResult(outcome: .refused(error.localizedDescription))
         }
     }
@@ -183,7 +185,7 @@ extension ProductProfileController {
         to.selectedOutputUID = .captured(group?.leaderUID ?? engine.routeConfiguration.selectedOutputUID)
         let plan = try SpeakerSetupPlanner.plan(from: from, to: to, facts: setupFacts, intent: .restore).get()
         let keepsGroup = group != nil || stored.storedOutputGroup != nil
-        return try write(plan, engineState: system, content: content, stored: stored, bestEffort: false) { live in
+        var written = try write(plan, engineState: system, content: content, stored: stored, bestEffort: false) { live in
             var state = stored
             if live.outputRouting?.enabled != true { state.speakerRouting = system.speakerRouting }
             if [stored, live].contains(where: Self.usesRouting) { Self.copyWiring(from: live, to: &state) }
@@ -193,6 +195,8 @@ extension ProductProfileController {
             }
             return state
         }
+        written.callerThrowsFailure = written.failure != nil
+        return written
     }
 
     private static func usesRouting(_ state: PlaybackSystemState) -> Bool {
@@ -400,7 +404,8 @@ extension ProductProfileController {
             if write.mustStayStopped { result.outcome = .stopped(named.localizedDescription) }
             error = named
         }
-        if let error { reportRestartFailure(error) }
+        let thrown = write.callerThrowsFailure && startFailure == nil && write.notRestored.isEmpty
+        if let error, !thrown { reportSetupFailure(error) }  // a refused start has already taken a louder volume back (E30 S5)
         return result
     }
 

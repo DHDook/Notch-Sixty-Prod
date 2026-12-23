@@ -376,7 +376,7 @@ struct ProductionRootView: View {
     @ViewBuilder private var failsafeBanner: some View {
         // With `e12.dashboard-remote` on, the Dashboard's attention area carries this warning instead.
         let onStatusDashboard = FeatureFlags().isEnabled(.dashboardRemote) && selection == .dashboard
-        if !onStatusDashboard, let text = ActiveSpeakerFailsafe.message(failsafeVerdict, launch: true) {
+        if !onStatusDashboard, let text = failsafeText {
             Label(text, systemImage: "exclamationmark.shield.fill")
                 .font(.callout)
                 .foregroundStyle(.primary)
@@ -384,6 +384,12 @@ struct ProductionRootView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color.orange.opacity(0.25))
         }
+    }
+
+    /// E9 S9's crossover warning and E30 S5's software-volume one; each names its own reason and fix.
+    private var failsafeText: String? {
+        let messages = [ActiveSpeakerFailsafe.message(failsafeVerdict, launch: true), engine.volumeLockReason].compactMap { $0 }
+        return messages.isEmpty ? nil : messages.joined(separator: "\n")
     }
 
     private func refreshFailsafe() {
@@ -636,7 +642,7 @@ struct ProductionRootView: View {
                 if FeatureFlags().isEnabled(.dashboardRemote) {
                     ProductionStatusDashboardView(
                         engine: engine, profiles: product.profiles, navigation: navigation,
-                        failsafeMessage: ActiveSpeakerFailsafe.message(failsafeVerdict, launch: true),
+                        failsafeMessage: failsafeText,
                         resume: product.resume,
                         acoustics: AcousticsStatusSource(
                             ambient: product.ambientCompensation, quietZone: product.activeQuietZone,

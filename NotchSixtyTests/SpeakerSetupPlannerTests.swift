@@ -382,7 +382,12 @@ final class SpeakerSetupPlannerTests: XCTestCase {
             SpeakerSetupPlanner.plan(from: Self.oneDACActive, to: Self.overTwoDACs, facts: facts), .failure(.deviceNotConnected("other")))
         let plan = try SpeakerSetupPlanner.plan(from: Self.oneDACActive, to: Self.overTwoDACs, facts: facts, intent: .restore).get()
         XCTAssertEqual(plan.unavailableDevices, ["other"])
-        XCTAssertEqual(plan.target, Self.overTwoDACs)
+        // The group is also in the routing, where the profile file keeps it.
+        var whole = Self.overTwoDACs
+        var routing = try XCTUnwrap(whole.routing.value ?? nil)
+        routing.outputGroup = whole.group.value ?? nil
+        whole.routing = .captured(routing)
+        XCTAssertEqual(plan.target, whole)
         // Going back to a setup with no crossover is a restore, not a user change that drops a crossover.
         let back = try SpeakerSetupPlanner.plan(
             from: Self.oneDACActive, to: Self.oneDAC, facts: SpeakerSetupFacts(devices: Self.devices()), intent: .restore).get()

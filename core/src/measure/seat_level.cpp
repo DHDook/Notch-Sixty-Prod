@@ -89,4 +89,32 @@ double n60_measure_seat_contour_headroom_db(double seatDb, double masterGain, do
     return std::max(0.0, boost + masterDb);
 }
 
+// ---- Volume safety (E30 S5) ----
+
+double n60_measure_volume_limit_level(double level, double limitDb) {
+    if (!std::isfinite(level) || std::isnan(limitDb)) return 0.0;
+    return std::min(std::clamp(level, 0.0, 1.0), n60_measure_volume_taper_level(std::min(limitDb, 0.0)));
+}
+
+double n60_measure_volume_contour_gain(double masterGain, double laterDb) {
+    if (!(masterGain >= 0.0 && masterGain <= 1.0) || std::isnan(laterDb)
+        || laterDb == std::numeric_limits<double>::infinity()) return kNaN;
+    return std::clamp(masterGain * std::pow(10.0, std::min(laterDb, 0.0) / 20.0), 0.0, 1.0);
+}
+
+double n60_measure_system_contour_headroom_db(double laterDb, double masterGain, double strength, double maxBoostDb) {
+    if (std::isnan(laterDb) || laterDb == std::numeric_limits<double>::infinity()) return kNaN;
+    // Source 0 estimates [10] + ([13] - flat); the reference cancels, so any value serves. Below -200 dB nothing changes.
+    const double later = std::clamp(laterDb, -200.0, 0.0);
+    return n60_measure_seat_contour_headroom_db(later - double(n60::contour::kFlatContourDb), masterGain, 0.0, strength,
+                                                maxBoostDb);
+}
+
+double n60_measure_integrated_contour_headroom_db(double masterGain, double strength, double maxBoostDb) {
+    if (!(masterGain >= 0.0 && masterGain <= 1.0) || !(strength >= 0.0 && strength <= 1.0) || !(maxBoostDb >= 0.0)
+        || !std::isfinite(maxBoostDb)) return kNaN;
+    if (masterGain == 0.0) return 0.0;
+    return std::max(0.0, maxBoostDb * strength + 20.0 * std::log10(masterGain));
+}
+
 }  // extern "C"

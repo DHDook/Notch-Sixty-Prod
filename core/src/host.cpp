@@ -45,7 +45,8 @@ void applyGainAndMeter(const n60_host_block *block, float *const *out, uint32_t 
             const uint32_t tn = frames - tile < kGainTile ? frames - tile : kGainTile;
             for (uint32_t i = 0; i < tn; ++i) {
                 const float transitionGain = gain->transition != nullptr ? n60_host_ramp_next(gain->transition) : 1.0f;
-                const float startup = gain->startup != nullptr ? n60_host_fade_gain(gain->startup, gain->master) : gain->master;
+                const float master = gain->masterRamp != nullptr ? n60_host_ramp_next(gain->masterRamp) : gain->master;
+                const float startup = gain->startup != nullptr ? n60_host_fade_gain(gain->startup, master) : master;
                 gains[i] = startup * transitionGain * gain->underrunFade;
                 if (gain->underrunFadeOut != 0u) {
                     gain->underrunFade -= gain->underrunFadeStep;
@@ -91,6 +92,27 @@ float n60_host_ramp_next(n60_host_ramp *ramp) N60_HOST_EFFECTS {
     ramp->remainingFrames -= 1;
     if (ramp->remainingFrames == 0) ramp->currentGain = ramp->targetGain;
     return ramp->currentGain;
+}
+
+uint32_t n60_host_gain_ramp_frames(double sampleRate) N60_HOST_EFFECTS {
+    const double frames = sampleRate * N60_HOST_GAIN_RAMP_SECONDS + 0.5;
+    if (!(frames >= 1.0)) return 1u;  // also NaN
+    return frames >= 4294967295.0 ? 4294967295u : static_cast<uint32_t>(frames);
+}
+
+void n60_host_ramp_set(n60_host_ramp *ramp, float gain) N60_HOST_EFFECTS {
+    ramp->currentGain = ramp->startGain = ramp->targetGain = gain;
+    ramp->totalFrames = 0u;
+    ramp->remainingFrames = 0u;
+}
+
+void n60_host_ramp_follow(n60_host_ramp *ramp, float target, uint32_t frames) N60_HOST_EFFECTS {
+    if (target == ramp->targetGain) return;
+    ramp->startGain = ramp->currentGain;
+    ramp->targetGain = target;
+    ramp->totalFrames = frames;
+    ramp->remainingFrames = frames;
+    if (frames == 0u) ramp->currentGain = target;
 }
 
 float n60_host_fade_gain(n60_host_fade *fade, float masterGain) N60_HOST_EFFECTS {

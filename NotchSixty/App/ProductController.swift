@@ -503,13 +503,11 @@ final class ProductController: @MainActor ObservableObject {
             let stops = FeatureFlags().isEnabled(.multiDAC) ? self?.audioEngine.transport.userStops : nil
             Task { @MainActor [weak self] in
                 guard let self, audioEngine.lifecycleState == .idle else { return }
-                do { try await startProcessing(silentWhileOff: false, unlessStoppedSince: stops) } catch {
-                    profiles.reportRestartFailure(error)
-                }
+                do { try await startProcessing(unlessStoppedSince: stops) } catch { profiles.reportRestartFailure(error) }
             }
         }
         audioEngine.transport.setupChangeStart = { [weak self] stops in
-            try await self?.startProcessing(silentWhileOff: false, unlessStoppedSince: stops)
+            try await self?.startProcessing(unlessStoppedSince: stops)
         }
     }
 
@@ -595,11 +593,22 @@ final class ProductController: @MainActor ObservableObject {
         }
     }
 
-    func startProcessing() async throws { try await startProcessing(silentWhileOff: false) }
+    func startProcessing() async throws { try await startProcessing(unlessStoppedSince: nil) }
+
+    /// Every start goes through here, so a refused one takes back a louder volume a system switch restored (E30 S5).
+    /// `unlessStoppedSince` (E39 S6f): a count of `userStops`; the start gives way to a Stop asked for after it was read.
+    private func startProcessing(unlessStoppedSince stops: Int?) async throws {
+        do {
+            try await startProcessing(silentWhileOff: false, unlessStoppedSince: stops)
+        } catch {
+            profiles.undoSystemVolumeAfterRefusedStart()
+            throw error
+        }
+        if stops == nil || stops == audioEngine.transport.userStops { profiles.systemVolumeSwitchStarted() }
+    }
 
     /// `silentWhileOff` (E38 I6 fix): start the session silent while processing stays off (the coordinator only). A
     /// plain Start while the silent session runs resumes it with a fade and no rebuild.
-    /// `unlessStoppedSince` (E39 S6f): a count of `userStops`; the start gives way to a Stop asked for after it was read.
     func startProcessing(silentWhileOff: Bool, unlessStoppedSince stops: Int? = nil) async throws {
         func userStopped() -> Bool { stops.map { $0 != audioEngine.transport.userStops } ?? false }
         if userStopped() { return }
