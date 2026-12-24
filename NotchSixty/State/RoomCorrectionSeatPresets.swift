@@ -473,6 +473,13 @@ extension RoomCorrectionProjectController {
             }
         }
         if let refused { return refused }
+        if plays {
+            // What plays can be a preset of the project this Playback System was copied from. A design that is no
+            // longer its preset's has no recorded arrangement, and the restore does not change its sound.
+            guard let summary = profiles.playingCorrectionCalibration, let preset = seatPreset(named: summary),
+                  let recorded = preset.stamp, recorded.arrangement != arrangement else { return nil }
+            return .outOfDate(name: preset.name, reasons: ["The speaker arrangement changed."])
+        }
         // A preset's design that only a Playback System still stores: redesigned since, or another system's preset.
         for profile in profiles.systemProfiles {
             guard let summary = profile.state.roomCorrectionCalibration, summary.seatPresetID != nil,
@@ -481,6 +488,12 @@ extension RoomCorrectionProjectController {
                 profile.id == selected.id ? "Its stored design is no longer the preset's." : "It belongs to another Playback System."])
         }
         return nil
+    }
+
+    /// The preset `summary` names, in whichever project holds it, while the summary's design is still the preset's.
+    private func seatPreset(named summary: RoomCorrectionCalibrationSummary) -> RoomCorrectionSeatPreset? {
+        let source = project?.id == summary.projectID ? project : storedProject(summary.projectID)
+        return source?.seatPresets?.first { $0.id == summary.seatPresetID && $0.designID == summary.activeDesignID }
     }
 
     /// True when `summary` names a preset its project no longer has. A deleted preset's design is an ordinary design

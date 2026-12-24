@@ -172,9 +172,10 @@ extension ProductProfileController {
             }
             // E10 G12: the correction and its summary stay a pair; one that only plays is not stored by another change.
             let writesRoom = target.roomCorrection != from.roomCorrection || asked?.roomCorrection.isCaptured == true
+                || target.roomCorrectionCalibration != from.roomCorrectionCalibration
+                || asked?.roomCorrectionCalibration.isCaptured == true
             if writesRoom, let room = target.roomCorrection.value { state.roomCorrection = room }
-            if writesRoom || target.roomCorrectionCalibration != from.roomCorrectionCalibration
-                || asked?.roomCorrectionCalibration.isCaptured == true {
+            if writesRoom {
                 state.roomCorrectionCalibration = target.roomCorrectionCalibration.value ?? nil
             }
             state.associatedOutputUID = target.associatedOutputUID.value ?? nil

@@ -733,7 +733,7 @@ final class RoomCorrectionSeatPresetTests: XCTestCase {
             XCTAssertTrue(rig.engine.roomCorrectionConfiguration.enabled, label)
             XCTAssertEqual(rig.projects.seatPresetStatus(moved), .playing, label)
             XCTAssertEqual(rig.design(moved)?.parameters.strength, 0.6, label)
-            XCTAssertNil(rig.projects.strengthResumeVisit, label)
+            XCTAssertNil(rig.projects.strengthResume, label)
         }
     }
 
@@ -748,7 +748,56 @@ final class RoomCorrectionSeatPresetTests: XCTestCase {
         try await task.value
         XCTAssertFalse(rig.engine.roomCorrectionConfiguration.enabled)
         XCTAssertEqual(try current(me, rig).designID, me.designID)
-        XCTAssertNil(rig.projects.strengthResumeVisit)
+        XCTAssertNil(rig.projects.strengthResume)
+        XCTAssertEqual(rig.projects.selectedDesign?.id, me.designID, "the installed design is selected again")
+    }
+
+    /// Off also wins over a raise from strength 0, where the correction was off when the raise began: On and Off again on
+    /// the page, or Off from the remote, while the raise is designed or verified. A newer raise does not undo the Off.
+    func testAnOffSwitchDuringARaiseFromZeroStaysOff() async throws {
+        for (verifying, newer) in [(false, false), (true, false), (true, true)] {
+            let label = "verifying \(verifying), newer raise \(newer)"
+            let (rig, me, gate) = try await makeGatedRig()
+            try await rig.projects.setCorrectionStrength(0)
+            let count = rig.projects.designs.count
+            if verifying { gate.holdNext() }
+            let raise = Task { @MainActor in try await rig.projects.setCorrectionStrength(0.5) }
+            if verifying { try await until("held") { gate.held == 1 } } else { await untilDesigning(rig) }
+            try rig.profiles.setSelectedSystemRoomCorrectionEnabled(true)
+            try rig.profiles.setSelectedSystemRoomCorrectionEnabled(false)
+            let second = newer ? Task { @MainActor in try await rig.projects.setCorrectionStrength(0.8) } : nil
+            if newer { try await until("waiting") { rig.projects.strengthWaiters.count == 1 } }
+            if verifying { gate.open() }
+            try await raise.value
+            try await second?.value
+            XCTAssertFalse(rig.engine.roomCorrectionConfiguration.enabled, label)
+            XCTAssertEqual(rig.playing?.enabled, false, label)
+            XCTAssertEqual(try current(me, rig).designID, me.designID, label)
+            XCTAssertEqual(rig.projects.designs.count, count, "no design is left behind, \(label)")
+            XCTAssertNil(rig.projects.strengthResume, label)
+        }
+    }
+
+    /// A raise from strength 0 whose profile cannot be written changes nothing that plays or is stored, and the next works.
+    func testAFailedRaiseFromZeroLeavesTheCorrectionOffAndThePresetInPlace() async throws {
+        let (rig, me, gate) = try await makeGatedRig()
+        try await rig.projects.setCorrectionStrength(0)
+        let count = rig.projects.designs.count
+        gate.holdNext()
+        let raise = Task { @MainActor in try await rig.projects.setCorrectionStrength(0.5) }
+        try await until("held") { gate.held == 1 }
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: rig.root.path)
+        gate.open()
+        await assertThrows({ try await raise.value })
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: rig.root.path)
+        XCTAssertFalse(rig.engine.roomCorrectionConfiguration.enabled)
+        XCTAssertEqual(try current(me, rig).designID, me.designID)
+        XCTAssertEqual(rig.projects.designs.count, count)
+        XCTAssertNil(rig.projects.strengthResume)
+        try await rig.projects.setCorrectionStrength(0)
+        try await rig.projects.setCorrectionStrength(0.7)
+        XCTAssertTrue(rig.engine.roomCorrectionConfiguration.enabled)
+        XCTAssertEqual(rig.projects.seatPresetStatus(try current(me, rig)), .playing)
     }
 
     // MARK: Storage
@@ -1032,6 +1081,10 @@ final class RoomCorrectionSeatPresetTests: XCTestCase {
         _ = try rig.projects.retainMeasurement(
             Self.analysis(48_000, seat: 2, at: 99), sweep: Self.sweep(48_000), microphone: Self.microphone, name: "Seat 3")
         XCTAssertNil(rig.projects.seatPresetSnapshotMatch(for: correction, restoring: nil))
+        // On a copied system the preset belongs to the project of the system it was copied from; the check is the same.
+        _ = rig.profiles.saveCurrentSystemProfile(named: "Copy")
+        XCTAssertNil(rig.projects.seatPresetSnapshotMatch(for: correction, restoring: nil), "copy")
+        XCTAssertEqual(rig.projects.seatPresetSnapshotMatch(for: correction, restoring: saved.system), refused, "copy")
         flags.setEnabled(false, for: .multiDAC)
         XCTAssertNil(rig.projects.seatPresetSnapshotMatch(for: correction, restoring: saved.system), "it brings none")
     }

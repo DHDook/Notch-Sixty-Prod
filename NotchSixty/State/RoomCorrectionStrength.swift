@@ -50,20 +50,20 @@ extension RoomCorrectionProjectController {
             guard profiles.systemSwitchRevision == visit else { throw RoomCorrectionSeatPresetError.systemChanged }
         }
         // A raise from 0 switches the correction back on. A newer change can replace that raise before it is installed;
-        // `strengthResumeVisit` hands the task on to it, on this visit to this system only.
+        // `strengthResume` hands the task on to it, unless the correction is switched off or the system left meanwhile.
         if seatPresetsEnabled {
             if strength == 0 {
                 // E10 G10: nothing to design, so nothing to wait for. A change that is still running sees the new
                 // revision before it installs anything.
-                strengthResumeVisit = nil
+                strengthResume = nil
                 if installedDesign != nil, profiles.playingCorrection.enabled {
                     try profiles.setSelectedSystemRoomCorrectionEnabled(false)
                 }
                 return
             }
-            if previous == 0 { strengthResumeVisit = visit }
+            if previous == 0 { strengthResume = .init(visit: visit, offCount: profiles.roomCorrectionOffCount) }
         }
-        defer { if seatPresetsEnabled, revision == strengthRevision { strengthResumeVisit = nil } }
+        defer { if seatPresetsEnabled, revision == strengthRevision { strengthResume = nil } }
         // An earlier change moves the playing preset to its own design, so this one starts from what that one leaves.
         if seatPresetsEnabled {
             while strengthChangeRunning { await withCheckedContinuation { strengthWaiters.append($0) } }
@@ -87,7 +87,9 @@ extension RoomCorrectionProjectController {
             return
         }
         // The user switched correction off themselves: keep their choice, the new strength applies to the next design.
-        let resumes = previous == 0 || (seatPresetsEnabled && strengthResumeVisit == visit)
+        let offCount = profiles.roomCorrectionOffCount
+        let resumes = seatPresetsEnabled
+            ? strengthResume == .init(visit: visit, offCount: offCount) : previous == 0
         if !isOn && !resumes { return }
         // An earlier change that is still running stores its design while this one computes, which changes the
         // inputs; try again (a newer call ends this one at once).
@@ -106,7 +108,7 @@ extension RoomCorrectionProjectController {
         guard let made else { return }
         let projectID = project?.id
         guard revision == strengthRevision else {
-            discardStrengthDesign(made.id, projectID: projectID)
+            discardStrengthDesign(made.id, projectID: projectID, selecting: installed.id)
             return
         }
         // E10 S11: the playing preset follows its weights to the new strength; the others are marked for a redesign.
@@ -119,8 +121,10 @@ extension RoomCorrectionProjectController {
                 let inputs = designInputsRevision
                 if !made.effectiveKind.isLaneKind { try await verificationOffMain(for: made) }
                 try requireSameSystem()
-                guard revision == strengthRevision, !isOn || profiles.playingCorrection.enabled else {
-                    try? deleteDesign(id: made.id)
+                let staysOn = profiles.playingCorrection.enabled
+                    || (!isOn && profiles.roomCorrectionOffCount == offCount)
+                guard revision == strengthRevision, staysOn else {
+                    discardStrengthDesign(made.id, projectID: projectID, selecting: installed.id)
                     return
                 }
                 guard inputs == designInputsRevision, selectedDesign == made else {
@@ -133,17 +137,17 @@ extension RoomCorrectionProjectController {
             }
         } catch {
             putBackSeatPreset(movedPreset, from: made)
-            discardStrengthDesign(made.id, projectID: projectID)
+            discardStrengthDesign(made.id, projectID: projectID, selecting: installed.id)
             throw error
         }
         if made.id != installed.id, seatPreset(for: installed) == nil { try? deleteDesign(id: installed.id) }
     }
 
     /// Removes a design that is not installed after all. With seat presets also after a change of Playback System: the
-    /// project is then no longer the selected system's, and the page may hold another one.
-    private func discardStrengthDesign(_ id: UUID, projectID: UUID?) {
-        guard seatPresetsEnabled, let projectID, project?.playbackSystemID != profiles.selectedSystemProfileID
-                || project?.id != projectID else {
+    /// project is then no longer the selected system's, and the page may hold another one. The design that is still
+    /// installed (`previous`) is selected again.
+    private func discardStrengthDesign(_ id: UUID, projectID: UUID?, selecting previous: UUID) {
+        guard seatPresetsEnabled, let projectID else {
             try? deleteDesign(id: id)
             return
         }
@@ -151,7 +155,10 @@ extension RoomCorrectionProjectController {
         guard var stored = held ? project : try? store.load(projectID),
               stored.designs.contains(where: { $0.id == id }) else { return }
         stored.designs.removeAll { $0.id == id }
-        if stored.selectedDesignID == id { stored.selectedDesignID = nil }
+        if stored.selectedDesignID == id {
+            stored.selectedDesignID = stored.designs.contains { $0.id == previous } ? previous : nil
+        }
+        stored.modifiedAt = Date()
         if held { try? persistAndPublish(stored) } else { _ = try? store.save(stored) }
     }
 }

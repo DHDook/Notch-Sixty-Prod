@@ -301,8 +301,10 @@ final class RoomCorrectionProjectController: ObservableObject {
     /// E10 S11: with seat presets, strength changes run one after another; these are the ones that wait.
     var strengthChangeRunning = false
     var strengthWaiters: [CheckedContinuation<Void, Never>] = []
-    /// The `systemSwitchRevision` at which a raise from strength 0 still has to switch the correction back on.
-    var strengthResumeVisit: Int?
+    /// A raise from strength 0 that still has to switch the correction back on: only on the same visit to its Playback
+    /// System (`systemSwitchRevision`) and while nobody switched the correction off since (`roomCorrectionOffCount`).
+    struct StrengthResume: Equatable { var visit: Int, offCount: Int }
+    var strengthResume: StrengthResume?
     /// E10 S11: named seat weightings (`RoomCorrectionSeatPresets.swift`). A stored value so a test can set it.
     var seatPresetsEnabled = FeatureFlags().isEnabled(.seatPresets)
     /// True while a seat preset is designed or switched; a second action is refused.
