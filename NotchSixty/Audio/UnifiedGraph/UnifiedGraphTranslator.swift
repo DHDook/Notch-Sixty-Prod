@@ -193,13 +193,15 @@ enum UnifiedGraphTranslator {
                     autoCompensate: p.clipperCompensationLinear != 1,
                     asymmetryDB: min(3, max(-3, Double(p.clipperAsymmetryTrimDB)))
                 )
-                protection.rider = UnifiedGraphGainRider(
-                    enabled: p.gainRiderEnabled,
-                    targetDB: Double(p.gainRiderTargetGRDB),
-                    maxDB: Double(p.gainRiderMaxReductionDB),
-                    speed: Int(p.gainRiderSpeed.rawValue)
-                )
             }
+            // E38 S47 (G180): always sent, so a rider that was just switched off lets go at its own speed. While it is off its
+            // target and maximum are the neutral ones: they are not used then.
+            protection.rider = UnifiedGraphGainRider(
+                enabled: p.gainRiderEnabled,
+                targetDB: p.gainRiderEnabled ? Double(p.gainRiderTargetGRDB) : 2,
+                maxDB: p.gainRiderEnabled ? Double(p.gainRiderMaxReductionDB) : 6,
+                speed: Int(p.gainRiderSpeed.rawValue)
+            )
             configuration.protection = protection
         }
         if !subwoofers.isEmpty {

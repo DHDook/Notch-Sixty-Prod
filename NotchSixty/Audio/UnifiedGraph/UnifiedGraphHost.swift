@@ -103,7 +103,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
     private let lock = NSLock()
     private var graph: OpaquePointer?
     private var limiterObservation: LimiterPeakObservation?  // E38 S44: under `lock`
-    private var programLimiterShares = ProgramLimiterShares()  // E38 S46: under `lock`
+    private var readingShares = DynamicsReadingShares()  // E38 S46, S47: under `lock`
     private(set) var spec: UnifiedGraphSpec
     /// E33 S10: the input-over detector's live state, kept here so a spec applied later never switches it back.
     private var inputOverDetect = false
@@ -1153,7 +1153,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
         spec = newSpec
         graphChanges &+= 1
         limiterObservation?.graphReplaced = true
-        programLimiterShares = ProgramLimiterShares()
+        readingShares.graphPublished()
         // E28 S7b: a new snapshot starts with listen off; the session's listener is posted again.
         postedListen.removeAll()
         do { _ = try postListenLocked(force: true) } catch { listenRepostFailed = true }  // surfaced by `takeListenRepostFailure` (G37)
@@ -1222,7 +1222,8 @@ final class UnifiedGraphHost: @unchecked Sendable {
     func overlayStereoReadbacks(
         _ diagnostics: inout N60StereoBridgeDiagnostics,
         latencyFrames: UInt32,
-        includeOutput: Bool
+        includeOutput: Bool,
+        for reader: DynamicsReadingShares.Reader = .meters
     ) {
         lock.lock(); defer { lock.unlock() }
         guard let graph else { return }
@@ -1245,22 +1246,48 @@ final class UnifiedGraphHost: @unchecked Sendable {
         diagnostics.postEQMeter = reading(N60_LSTAGE_METER_OUT)
         if includeOutput { diagnostics.outputMeter = reading(N60_LSTAGE_FINAL_METER) }
         diagnostics.latencyFrames = latencyFrames
+        fillDynamics(&diagnostics, graph, limiter: programLimiterReading(graph, for: reader), for: reader)
+    }
+
+    /// E38 S47 (G181): the live values of the Dynamics page for a session without a stereo record (multichannel, crossovers,
+    /// headphones), in the same record with every other field left 0. nil when no graph renders. The Limiter of a
+    /// virtual-speaker session is the user's stage; the layout's safety limiter behind it is not reported here. One locked pass.
+    func sessionDynamicsReadbacks(for reader: DynamicsReadingShares.Reader) -> N60StereoBridgeDiagnostics? {
+        lock.lock(); defer { lock.unlock() }
+        guard let graph else { return nil }
+        var diagnostics = N60StereoBridgeDiagnostics()
+        let limiter = spec.stages.contains { $0.kind == N60_STAGE_BINAURAL.rawValue }
+            ? pairLimiterReading(graph, stageId: UnifiedGraphProgramDSP.userProtectionStageId, for: reader)
+            : programLimiterReading(graph, for: reader)
+        fillDynamics(&diagnostics, graph, limiter: limiter, for: reader)
+        return diagnostics
+    }
+
+    /// The hum detector, dynamics, loudness and limiter values of the live graph. Caller holds `lock`.
+    private func fillDynamics(
+        _ diagnostics: inout N60StereoBridgeDiagnostics, _ graph: OpaquePointer, limiter: n60_dynamics_readback?,
+        for reader: DynamicsReadingShares.Reader
+    ) {
         // E6 S12a: the hum detector's readback (the kernel reports it in its own diagnostics).
-        var mains = n60_mains_readback()
-        mains.structSize = UInt32(MemoryLayout<n60_mains_readback>.size)
-        if n60_graph_read_mains(graph, UnifiedGraphConfiguration.cleanupStageId, &mains) == N60_STATUS_OK {
-            diagnostics.mainsDetectedFrequencyHz = mains.frequencyHz
-            diagnostics.mainsDetectionConfidence = mains.confidence
+        // A multichannel or virtual-speaker graph has one per speaker pair (E38 S47): the most certain of them counts.
+        for stage in spec.stages where stage.kind == N60_STAGE_CLEANUP.rawValue {
+            var mains = n60_mains_readback()
+            mains.structSize = UInt32(MemoryLayout<n60_mains_readback>.size)
+            if n60_graph_read_mains(graph, stage.stageId, &mains) == N60_STATUS_OK,
+               mains.confidence >= diagnostics.mainsDetectionConfidence {
+                diagnostics.mainsDetectedFrequencyHz = mains.frequencyHz
+                diagnostics.mainsDetectionConfidence = mains.confidence
+            }
         }
-        if let comp = dynamicsReading(graph, stageId: UnifiedGraphConfiguration.compressorStageId) {
+        if let comp = groupReading(graph, stageId: UnifiedGraphConfiguration.compressorStageId, for: reader) {
             diagnostics.compressorGainReductionDB = comp.grMaxDb
         }
         // E28 S5 (G4): the expander's attenuation (positive dB; read-and-reset maximum, like the compressor).
-        if let exp = dynamicsReading(graph, stageId: UnifiedGraphConfiguration.expanderStageId) {
+        if let exp = groupReading(graph, stageId: UnifiedGraphConfiguration.expanderStageId, for: reader) {
             diagnostics.expanderAttenuationDB = exp.grMaxDb
         }
         // E6 S12b: the de-esser's gain reduction (positive dB, as the kernel reports it).
-        if let ess = dynamicsReading(graph, stageId: UnifiedGraphConfiguration.deessStageId) {
+        if let ess = groupReading(graph, stageId: UnifiedGraphConfiguration.deessStageId, for: reader) {
             diagnostics.deEsserGainReductionDB = ess.grMaxDb
         }
         // E6 S12c: the loudness and dialogue telemetry (the kernel reports it in its own diagnostics).
@@ -1288,7 +1315,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
             diagnostics.multibandBand5GainReductionDB = band.grMaxDb.4
             diagnostics.multibandBandCount = band.bandCount
         }
-        if let prot = programLimiterReading(graph, for: .meters) {
+        if let prot = limiter {
             diagnostics.limiterGainReductionDB = prot.grMaxDb
             diagnostics.inputTruePeakLinear = prot.inTruePeak
             diagnostics.outputTruePeakLinear = prot.outTruePeak
@@ -1299,8 +1326,17 @@ final class UnifiedGraphHost: @unchecked Sendable {
         }
     }
 
-    /// The reading for lane 0 (linked groups publish the same value on every lane); nil when the
-    /// stage is not in the live graph. Caller holds `lock`.
+    /// A linked stage's reading, taken from its first lane (they all publish the same value), shared between the readers.
+    /// nil when the live graph has no such stage. Caller holds `lock`.
+    private func groupReading(
+        _ graph: OpaquePointer, stageId: UInt32, for reader: DynamicsReadingShares.Reader?
+    ) -> n60_dynamics_readback? {
+        guard let stage = spec.stages.first(where: { $0.stageId == stageId }) else { return nil }
+        let lane = stage.laneMask != 0 ? UInt32(stage.laneMask.trailingZeroBitCount) : stage.laneA
+        return sharedReading(graph, stageId: stageId, lane: lane, for: reader)
+    }
+
+    /// One lane's reading, straight from the core; nil when the stage is not in the live graph. Caller holds `lock`.
     private func dynamicsReading(_ graph: OpaquePointer, stageId: UInt32, lane: UInt32 = 0) -> n60_dynamics_readback? {
         var out = n60_dynamics_readback()
         out.structSize = UInt32(MemoryLayout<n60_dynamics_readback>.size)
@@ -1308,27 +1344,39 @@ final class UnifiedGraphHost: @unchecked Sendable {
         return out
     }
 
-    /// E38 S46: the only way a program limiter is read. The core's peaks are reset by a read, so what this read takes is kept
-    /// for every other reader and added to a running observation; `reader` gets it together with what the others took before.
+    /// E38 S46: the only way a program limiter is read, and since S47 (G182) the hard limits and the program's other dynamics.
+    /// The core's maxima are reset by a read, so what this read takes is kept for every other reader, and a program limiter's
+    /// added to a running observation; `reader` gets it together with what the others took before.
     /// nil `reader` only collects. Caller holds `lock`.
-    private func limiterReading(
-        _ graph: OpaquePointer, stageId: UInt32, lane: UInt32, for reader: ProgramLimiterShares.Reader?
+    private func sharedReading(
+        _ graph: OpaquePointer, stageId: UInt32, lane: UInt32, for reader: DynamicsReadingShares.Reader?
     ) -> n60_dynamics_readback? {
         guard let fresh = dynamicsReading(graph, stageId: stageId, lane: lane) else { return nil }
         if LimiterPeakObservation.isProgramLimiter(stageId: stageId, lane: lane) { limiterObservation?.add(fresh, lane: lane) }
-        return programLimiterShares.take(fresh, stageId: stageId, lane: lane, for: reader)
+        return readingShares.take(fresh, stageId: stageId, lane: lane, for: reader)
     }
 
     /// The program limiter as one reading: the linked group's stage over left and right, or, with Independent per output on
     /// (G175), every output's own. Reductions and peaks are the highest of them, so a quiet output never hides a busy one; the
     /// guard counts only when it is on at all of them. nil when no output has a limiter stage. Caller holds `lock`.
-    private func programLimiterReading(_ graph: OpaquePointer, for reader: ProgramLimiterShares.Reader?) -> n60_dynamics_readback? {
-        var readings = (UInt32(0)..<2).compactMap { limiterReading(graph, stageId: N60_LSTAGE_PROTECTION, lane: $0, for: reader) }
+    private func programLimiterReading(_ graph: OpaquePointer, for reader: DynamicsReadingShares.Reader?) -> n60_dynamics_readback? {
+        var readings = (UInt32(0)..<2).compactMap { sharedReading(graph, stageId: N60_LSTAGE_PROTECTION, lane: $0, for: reader) }
         if readings.isEmpty {
             readings = UnifiedGraphOutputProtection.userLanes(in: spec).compactMap {
-                limiterReading(graph, stageId: UnifiedGraphOutputProtection.userLaneStageBase + $0, lane: $0, for: reader)
+                sharedReading(graph, stageId: UnifiedGraphOutputProtection.userLaneStageBase + $0, lane: $0, for: reader)
             }
         }
+        return Self.highest(readings)
+    }
+
+    /// Both ears' readings of one linked limiter as one. Caller holds `lock`.
+    private func pairLimiterReading(
+        _ graph: OpaquePointer, stageId: UInt32, for reader: DynamicsReadingShares.Reader?
+    ) -> n60_dynamics_readback? {
+        Self.highest((UInt32(0)..<2).compactMap { sharedReading(graph, stageId: stageId, lane: $0, for: reader) })
+    }
+
+    private static func highest(_ readings: [n60_dynamics_readback]) -> n60_dynamics_readback? {
         guard var out = readings.first else { return nil }
         for other in readings.dropFirst() { out.formHighest(with: other) }
         return out
@@ -1505,11 +1553,11 @@ final class UnifiedGraphHost: @unchecked Sendable {
     }
 
     /// E38 S33: the compressor's lift in dB (0 or more, make-up not included) at the end of the last rendered block while it runs in
-    /// upward mode; 0 in downward mode or with no compressor. Not reset by the read, so it never competes with the hub's
-    /// read-and-reset gain-reduction readings (G5). Control plane.
+    /// upward mode; 0 in downward mode or with no compressor. The core resets the maxima beside it on this read too, so they are kept
+    /// for the hub's gain-reduction readings (G5, E38 S47). Control plane.
     func compressorBoostNowDB() -> Float {
         lock.lock(); defer { lock.unlock() }
-        guard let graph, let reading = dynamicsReading(graph, stageId: UnifiedGraphConfiguration.compressorStageId) else { return 0 }
+        guard let graph, let reading = groupReading(graph, stageId: UnifiedGraphConfiguration.compressorStageId, for: nil) else { return 0 }
         return reading.boostNowDb.isFinite ? max(0, reading.boostNowDb) : 0
     }
 
@@ -1518,7 +1566,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
     func dynamicsReadings() -> UnifiedGraphDynamicsReading? {
         lock.lock(); defer { lock.unlock() }
         guard let graph else { return nil }
-        let comp = dynamicsReading(graph, stageId: UnifiedGraphConfiguration.compressorStageId)
+        let comp = groupReading(graph, stageId: UnifiedGraphConfiguration.compressorStageId, for: .record)
         let prot = programLimiterReading(graph, for: .record)
         guard comp != nil || prot != nil else { return nil }
         return UnifiedGraphDynamicsReading(
@@ -1532,17 +1580,18 @@ final class UnifiedGraphHost: @unchecked Sendable {
 
     /// E9 S5: the protection readings of each output lane `0..<lanes` (user stage of a sub lane or an independent program lane,
     /// the always-on hard limit). A lane without a stage reads nil for it. Empty when the graph has no hard limits (the flag
-    /// is off). Control plane.
-    func outputProtectionReadings(lanes: Int) -> [UnifiedGraphOutputProtectionReading] {
+    /// is off). Every reader gets its own share, so none misses an event another one read first (E38 S47, G182). Control plane.
+    func outputProtectionReadings(lanes: Int, for reader: DynamicsReadingShares.Reader = .outputs) -> [UnifiedGraphOutputProtectionReading] {
         lock.lock(); defer { lock.unlock() }
         guard let graph else { return [] }
         var out: [UnifiedGraphOutputProtectionReading] = []
         for lane in 0..<lanes {
-            guard let hard = dynamicsReading(graph, stageId: UnifiedGraphOutputProtection.hardLimitStageBase + UInt32(lane), lane: UInt32(lane)) else {
+            guard let hard = sharedReading(
+                graph, stageId: UnifiedGraphOutputProtection.hardLimitStageBase + UInt32(lane), lane: UInt32(lane), for: reader) else {
                 continue
             }
-            let user = limiterReading(
-                graph, stageId: UnifiedGraphOutputProtection.userLaneStageBase + UInt32(lane), lane: UInt32(lane), for: .outputs)
+            let user = sharedReading(
+                graph, stageId: UnifiedGraphOutputProtection.userLaneStageBase + UInt32(lane), lane: UInt32(lane), for: reader)
             out.append(UnifiedGraphOutputProtectionReading(
                 lane: lane, userGainReductionDB: user?.grMaxDb, userTruePeakLinear: user?.outTruePeak,
                 hardLimitGainReductionDB: hard.grMaxDb, outputTruePeakLinear: hard.outTruePeak))

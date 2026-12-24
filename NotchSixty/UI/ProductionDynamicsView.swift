@@ -741,7 +741,7 @@ struct ProductionDynamicsView: View {
                 ForEach(GainRiderSpeed.allCases) { speed in Text(speed.displayName).tag(speed) }
             }
             .pickerStyle(.segmented)
-            Text("The live readout above is derived from existing Gain Rider runtime state and does not activate unrelated metering or analysis.")
+            Text("The rider lets go at the Response speed, also after you switch it off.")
                 .font(DesignType.caption.font)
                 .foregroundStyle(.secondary)
         }

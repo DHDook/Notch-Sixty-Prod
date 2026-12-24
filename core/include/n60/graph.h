@@ -35,7 +35,7 @@ extern "C" {
 #endif
 
 /* Bumped on any incompatible change to a struct or function below. */
-#define N60_GRAPH_ABI_VERSION 68u
+#define N60_GRAPH_ABI_VERSION 69u
 
 typedef struct n60_graph n60_graph; /* opaque */
 
@@ -749,6 +749,8 @@ typedef int (*n60_external_process_fn)(void *context, const float *const *in, fl
  *  clipper acts per oversampled sample before the
  *  limiter; the rider (active only with the limiter on) scales each frame by the sustained limiter reduction
  *  before oversampling. Its state is carried across a rebuild.
+ *  Switched off ([14] = 0 in a block that still carries it) the rider lets go over its own speed [17], also when the limiter
+ *  is switched off at a factor above 1; a rebuild to a block without the v12 values drops what it held.
  * MUTE. params: [0] muted (0/1, live); 10 ms ramp.
  * ANC_GUARD (laneA = anti-noise lane, modified in place; the error and reference lanes are read-only).
  *  params: [0] error lane (-1 none), [1] reference lane (-1 none), [2] growth dB per 20 ms (0.5..40),
@@ -1380,7 +1382,7 @@ typedef struct n60_dynamics_readback {
     float riderMaxDb;         /* its largest value since the previous read; reset by the read */
     float sustainedNowDb;     /* the limiter's sustained reduction (>= 0 dB, 1 s follower) at the end of the last block (not reset) */
     float inTruePeakPreRider; /* PROTECTION: inTruePeak with the rider's attenuation taken out again (each block's peak raised by the most the rider took in that block), linear; equals inTruePeak while the rider is idle; reset by the read */
-    float sustainedPreRiderDb; /* sustainedNowDb plus the part of the rider's attenuation the recent programme needed to stay under the ceiling: about what the limiter would hold without the rider on steady programme, and more than that on pulsed programme, because the share follows recent peaks (E38 G184); equals sustainedNowDb while the rider is idle (not reset) */
+    float sustainedPreRiderDb; /* what sustainedNowDb would be without the rider: the limiter's gain followed on the same programme with the rider's attenuation taken out (never below sustainedNowDb; E38 G184); equals sustainedNowDb while the rider is idle (not reset) */
 } n60_dynamics_readback;
 /* A caller whose structSize is the v65 size (offsetof(n60_dynamics_readback, boostNowDb)) or the v66 size (offsetof(n60_dynamics_readback,
  * riderNowDb)) is still accepted and reads as before; the later fields are then not written. */
@@ -1859,13 +1861,14 @@ void n60_layout_graph_free(n60_layout_graph *graph); /* NULL allowed */
  * policy defaults to off and is never read by the graph for anything else.
  * Blockers (idle is refused while any holds): an active generator or probe feed, an authorised ANC injection or capture,
  * an ANC guard, a MIMO stage that is armed, tripped, leased or still fading, a bound EXTERNAL processor, a stage kind the
- * idle table has not audited, and a rebuild in progress. */
+ * idle table has not audited, a gain rider that was switched off and still lets go (ABI v69), and a rebuild in progress. */
 #define N60_IDLE_BLOCK_GENERATOR 0x01u
 #define N60_IDLE_BLOCK_ANC 0x02u
 #define N60_IDLE_BLOCK_MIMO 0x04u
 #define N60_IDLE_BLOCK_EXTERNAL 0x08u
 #define N60_IDLE_BLOCK_UNAUDITED 0x10u
 #define N60_IDLE_BLOCK_REBUILD 0x20u
+#define N60_IDLE_BLOCK_RIDER 0x40u /* ABI v69: a PROTECTION gain rider that is switched off still lets go */
 
 typedef struct n60_idle_status {
     uint32_t structSize;      /* sizeof(n60_idle_status); set by the caller */

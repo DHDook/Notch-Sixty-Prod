@@ -86,7 +86,7 @@ struct Result {
 };
 
 static bool gAutoRelease = false;  // E33 S14: the trailing word carries auto release
-static bool gPlain = false;        // E38 S46: only the 7 limiter parameters, as the app publishes them without clipper and rider
+static bool gPlain = false;        // E38 S46: only the 7 limiter parameters, as the output limiters and hosts without a rider block publish them
 
 static Result render(const Case &c, double rate, uint32_t workers, bool absent) {
     Result res;

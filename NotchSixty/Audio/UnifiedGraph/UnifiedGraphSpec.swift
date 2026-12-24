@@ -123,6 +123,9 @@ struct UnifiedGraphOutputProtection: Equatable, Sendable {
     static let hardLimitStageBase: UInt32 = 4_000
     static let userLaneStageBase: UInt32 = 4_100
 
+    /// `stageId` is one of the always-on hard limits.
+    static func isHardLimit(stageId: UInt32) -> Bool { (hardLimitStageBase..<userLaneStageBase).contains(stageId) }
+
     /// The output lanes with a protection stage of their own in `spec`: every one with Independent per output on.
     static func userLanes(in spec: UnifiedGraphSpec) -> [UInt32] {
         spec.stages.filter {

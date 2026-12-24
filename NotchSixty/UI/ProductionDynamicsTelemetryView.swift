@@ -36,7 +36,7 @@ struct ProductionDynamicsTelemetryView: View {
                     if engine.lifecycleState != .running {
                         DesignStoppedBanner(
                             message: DesignLivePage.dynamicsTelemetry.stoppedMessage, identifier: "dynamics.telemetry.stopped")
-                    } else if !panelIsTheReadout {
+                    } else if !panelIsTheReadout, statusText != DynamicsTelemetryEmptyReason.noReadingText {
                         Text(emptyText)
                             .font(DesignType.caption.font).foregroundStyle(.tertiary)
                     }
@@ -113,10 +113,17 @@ struct ProductionDynamicsTelemetryView: View {
     private func refresh() {
         // The hub is the only reader of the read-and-reset readbacks (E28 G5); the monitor keeps it polling.
         guard engine.lifecycleState == .running,
-              let diagnostics = ProductionMeterHub.shared(for: engine).latestContext?.diagnostics.renderKernelDiagnostics else {
+              let diagnostics = ProductionMeterHub.shared(for: engine).latestContext?.diagnostics.dynamicsReadout else {
             items = []
             statusText = nil
             liftNowDB = 0
+            return
+        }
+        // E38 S47: the graph has no reading of its own for these two (G185); a session without a stereo record says so.
+        if kind == .denoiser || kind == .pauseGate,
+           ProductionMeterHub.shared(for: engine).latestContext?.diagnostics.renderKernelDiagnostics == nil {
+            items = []
+            statusText = DynamicsTelemetryEmptyReason.noReadingText
             return
         }
         // E38 S33: upward mode reads back a lift, not a reduction (the graph's gain-reduction reading is 0 there).

@@ -117,7 +117,7 @@ uint32_t cleanupTail(const SnapHeader *h, const StageRec &r) {
 }
 
 // PROTECTION: limiter release (dB-domain gain), auto release (400 ms blend plus the 1 s sustain follower), the gain rider
-// (speed 3, 10 or 30 s), the look-ahead and the half-band histories.
+// (speed 3, 10 or 30 s; switched off but still letting go it blocks idle instead, `protectionIdleBlocked`), the look-ahead and the half-band histories.
 uint32_t protectionTail(const SnapHeader *h, const StageRec &r) {
     const float *p = paramsOf(h, r);
     const double rate = h->sampleRate;
@@ -495,6 +495,7 @@ uint32_t idleBlockers(const SnapHeader *h) N60_RT_NONBLOCKING {
     const StageRec *table = stages(h);
     for (uint32_t i = 0; i < h->stageCount; ++i) {
         const StageRec &r = table[i];
+        if (protectionIdleBlocked(h, r)) bits |= N60_IDLE_BLOCK_RIDER;
         switch (idleClassOf(r.kind)) {
             case IdleClass::Safe:
             case IdleClass::Keep: break;

@@ -458,7 +458,7 @@ enum ProductionMeterHub {
 
     private static func frame(from engine: AudioIOEngine) -> MeterFrame<ProductionMeterContext> {
         engine.keepSignalPathPeaks(signalPathReaders > 0)
-        let diagnostics = engine.diagnosticsSnapshot()
+        let diagnostics = engine.diagnosticsSnapshot(for: .meters)
         let transport = engine.productionTransportMeterSnapshot()
         var channels: [String: MeterChannelReading] = [:]
         if let transport {
@@ -489,7 +489,7 @@ enum ProductionMeterHub {
             add("output", kernel.outputMeter, truePeak: kernel.outputTruePeakLinear)
         }
         // E28 S5: gain-reduction maxima ride the same hub so it stays the only reader of the read-and-reset values.
-        if let kernel = diagnostics.renderKernelDiagnostics {
+        if let kernel = diagnostics.dynamicsReadout {
             channels.merge(GainReductionSource.channels(from: kernel)) { _, new in new }
         }
         // E28 S6: per-route and per-output-protection readings, also read-and-reset and so read only here.

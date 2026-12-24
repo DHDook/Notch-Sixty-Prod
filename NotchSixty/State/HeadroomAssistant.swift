@@ -46,8 +46,7 @@ struct HeadroomAssistantEvidence: Equatable, Sendable {
     var loudestOutput: Int?
     var maximumLimiterGainReductionDB = 0.0
     var maximumSustainedLimiterGainReductionDB = 0.0
-    /// The sustained reduction with Dynamic Gain Rider's share added; the advice uses this one. It can read high on music with
-    /// strong hits (G184), never lower than the limiter's own.
+    /// About the sustained reduction the limiter would show without Dynamic Gain Rider (E38 S47, G184); the advice uses this one.
     var maximumPreRiderSustainedGainReductionDB = 0.0
     var maximumGainRiderAttenuationDB = 0.0
     var safetyClampSamples: UInt64 = 0

@@ -205,6 +205,9 @@ if selected e6_core_graph; then
         # E20 S10b: lane-parallel PROTECTION, bit-identical to the serial stage at 1 to 3 workers, eight rates.
         if clang++ -std=c++20 -O2 -Wall -Wextra -Werror -Icore/include core/tests/test_protection_parallel.cpp \
             "${CORE_OBJS[@]}" -pthread -o "$OUT/e20_protection_parallel" && run_timed "$OUT/e20_protection_parallel"; then :; else failed+=(e20_protection_parallel); fi
+        # E38 S47: the gain rider's start, release when switched off, sustained reading and idle, eight rates.
+        if clang++ -std=c++20 -O2 -Wall -Wextra -Werror -Icore/include core/tests/test_rider.cpp \
+            "${CORE_OBJS[@]}" -o "$OUT/e38_rider" && run_timed "$OUT/e38_rider"; then :; else failed+=(e38_rider); fi
         # E20 S3: SIMD primitives and lane independence, then the SIMD build against the scalar build (N60_SIMD=0):
         # a chain through every SIMD stage must hash identically at every rate, lane count and block size.
         if clang++ -std=c++20 -O2 -Wall -Wextra -Werror -Icore/include -Icore/src core/tests/test_simd_parity.cpp \

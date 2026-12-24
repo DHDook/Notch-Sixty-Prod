@@ -281,6 +281,12 @@ struct AudioDiagnosticsSnapshot: Equatable, Sendable {
     /// E6 S8b2b: set while libn60core renders the session (stereo or N-channel); nil while the
     /// kernel or the legacy N-channel render core does.
     var unifiedGraph: UnifiedGraphDiagnostics? = nil
+    /// E38 S47 (G181): in a session without a stereo record, the dynamics values of its graph; every other field is 0.
+    var graphDynamics: RenderKernelDiagnostics? = nil
+
+    /// The live dynamics values of whichever session renders. Read nothing else from it: a multichannel or headphone session
+    /// has no level meters or latency in it, and no Denoiser or Pause Gate values.
+    var dynamicsReadout: RenderKernelDiagnostics? { renderKernelDiagnostics ?? graphDynamics }
 }
 
 /// E21 S12 part 2 (G35): the core host's deadline accounting (`n60_host_read_stats`). The backend times each block

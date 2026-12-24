@@ -403,7 +403,7 @@ extension SessionEventSample {
                 sample.truePeakLinear[place] = max(sample.truePeakLinear[place] ?? 0, tp)
             }
         }
-        if let kernel = diagnostics.renderKernelDiagnostics {
+        if let kernel = diagnostics.dynamicsReadout {
             sample.limiterReductionDB = max(0, kernel.limiterGainReductionDB)
         }
         for reading in protection where reading.hardLimitGainReductionDB > 0 {

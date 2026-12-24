@@ -88,23 +88,24 @@ final class EngineSignalPathSource: SignalPathSource {
         }
         var live = SignalPathLive()
         live.peakDBFS = latestPeaks(taken)
-        // A multichannel or Virtual Speakers session has no stereo kernel record: its graph's own reductions are used.
-        guard let kernel = context.diagnostics.renderKernelDiagnostics else {
-            guard let dynamics = context.diagnostics.unifiedGraph?.dynamics else { return live }
-            live.reductionDB[N60_STAGE_COMPRESSOR.rawValue] = dynamics.compressorGainReductionDB
-            live.reductionDB[N60_STAGE_CORE_DYNAMICS.rawValue] = dynamics.compressorGainReductionDB
-            live.reductionDB[N60_STAGE_PROTECTION.rawValue] = dynamics.limiterGainReductionDB
-            return live
+        // A multichannel or Virtual Speakers session has no stereo record: its graph's own values are used (E38 S47).
+        if let kernel = context.diagnostics.dynamicsReadout {
+            live.reductionDB[N60_STAGE_COMPRESSOR.rawValue] = kernel.compressorGainReductionDB
+            live.reductionDB[N60_STAGE_CORE_DYNAMICS.rawValue] = kernel.compressorGainReductionDB
+            live.reductionDB[N60_STAGE_EXPANDER.rawValue] = kernel.expanderAttenuationDB
+            live.reductionDB[N60_STAGE_DEESS.rawValue] = kernel.deEsserGainReductionDB
+            live.reductionDB[N60_STAGE_MULTIBAND.rawValue] = [
+                kernel.multibandLowGainReductionDB, kernel.multibandMidGainReductionDB, kernel.multibandHighGainReductionDB,
+                kernel.multibandBand4GainReductionDB, kernel.multibandBand5GainReductionDB,
+            ].max() ?? 0
+            // The Dynamic Gain Rider sits in the same stage and goes on turning down for a while after it is switched off.
+            live.reductionDB[N60_STAGE_PROTECTION.rawValue] = kernel.limiterGainReductionDB + kernel.gainRiderAttenuationDB
         }
-        live.reductionDB[N60_STAGE_COMPRESSOR.rawValue] = kernel.compressorGainReductionDB
-        live.reductionDB[N60_STAGE_CORE_DYNAMICS.rawValue] = kernel.compressorGainReductionDB
-        live.reductionDB[N60_STAGE_EXPANDER.rawValue] = kernel.expanderAttenuationDB
-        live.reductionDB[N60_STAGE_DEESS.rawValue] = kernel.deEsserGainReductionDB
-        live.reductionDB[N60_STAGE_MULTIBAND.rawValue] = [
-            kernel.multibandLowGainReductionDB, kernel.multibandMidGainReductionDB, kernel.multibandHighGainReductionDB,
-            kernel.multibandBand4GainReductionDB, kernel.multibandBand5GainReductionDB,
-        ].max() ?? 0
-        live.reductionDB[N60_STAGE_PROTECTION.rawValue] = kernel.limiterGainReductionDB
+        // Behind Virtual Speakers the layout has a safety limiter as well; the one that reduces most counts.
+        if context.diagnostics.renderKernelDiagnostics == nil, let dynamics = context.diagnostics.unifiedGraph?.dynamics {
+            live.reductionDB[N60_STAGE_PROTECTION.rawValue, default: 0] = max(
+                live.reductionDB[N60_STAGE_PROTECTION.rawValue] ?? 0, dynamics.limiterGainReductionDB)
+        }
         return live
     }
 

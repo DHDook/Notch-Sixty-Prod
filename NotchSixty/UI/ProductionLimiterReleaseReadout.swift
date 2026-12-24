@@ -25,7 +25,7 @@ struct ProductionLimiterReleaseReadout: View {
     @MainActor
     private func refresh() {
         guard engine.lifecycleState == .running,
-              let diagnostics = ProductionMeterHub.shared(for: engine).latestContext?.diagnostics.renderKernelDiagnostics else {
+              let diagnostics = ProductionMeterHub.shared(for: engine).latestContext?.diagnostics.dynamicsReadout else {
             effectiveMs = 0
             return
         }
