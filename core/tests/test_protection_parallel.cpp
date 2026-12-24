@@ -80,7 +80,7 @@ struct Case {
 
 struct Result {
     std::vector<float> out;
-    std::vector<float> read;  // per lane: grMax, grNow, in peak, out peak
+    std::vector<float> read;  // ten readback values per lane, grMax first
     long allocs = 0;
     bool ok = false;
 };
@@ -155,6 +155,7 @@ static Result render(const Case &c, double rate, uint32_t workers, bool absent) 
         res.read.push_back(rb.riderMaxDb);
         res.read.push_back(rb.sustainedNowDb);
         res.read.push_back(rb.inTruePeakPreRider);
+        res.read.push_back(rb.sustainedPreRiderDb);
     }
     n60_graph_parallel_stats ps{};
     ps.structSize = sizeof ps;
@@ -235,7 +236,7 @@ int main() {
     const Result loud = render(cases[0], 48000, 0, false);
     float peak = 0.0f, grMax = 0.0f;
     for (float v : loud.out) peak = std::fmax(peak, std::fabs(v));
-    for (size_t k = 0; k + 8 < loud.read.size(); k += 9) grMax = std::fmax(grMax, loud.read[k]);
+    for (size_t k = 0; k + 9 < loud.read.size(); k += 10) grMax = std::fmax(grMax, loud.read[k]);
     CHECK(peak > 0.5f && peak < 1.0f && grMax > 1.0f, "limiter case not exercising the limiter (peak %f, grMax %f dB)", peak, grMax);
     if (failures == 0) std::puts("protection parallel: ok");
     return failures == 0 ? 0 : 1;

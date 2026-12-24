@@ -574,16 +574,21 @@ final class HeadroomCoverageTests: XCTestCase {
 
     // MARK: Measured headroom (G169)
 
-    private func limited(rate: Double, independent: Bool, guardOn: Bool = true, rider: Bool = false) throws -> UnifiedGraphHost {
-        try UnifiedGraphHost(spec: try limitedSpec(rate: rate, independent: independent, guardOn: guardOn, rider: rider))
+    private func limited(rate: Double, independent: Bool, guardOn: Bool = true, rider: Bool = false, ceilingDB: Double = -1,
+                         autoRelease: Bool = false) throws -> UnifiedGraphHost {
+        try UnifiedGraphHost(spec: try limitedSpec(rate: rate, independent: independent, guardOn: guardOn, rider: rider, ceilingDB: ceilingDB,
+                                                  autoRelease: autoRelease))
     }
 
-    private func limitedSpec(rate: Double, independent: Bool, guardOn: Bool = true, rider: Bool = false) throws -> UnifiedGraphSpec {
+    private func limitedSpec(rate: Double, independent: Bool, guardOn: Bool = true, rider: Bool = false, ceilingDB: Double = -1,
+                             autoRelease: Bool = false) throws -> UnifiedGraphSpec {
         var c = UnifiedGraphConfiguration(sampleRate: rate, lanes: [UnifiedGraphLane(), UnifiedGraphLane()])
         c.protection = UnifiedGraphProtection(
-            limiterEnabled: true, ceilingDB: -1, attackMilliseconds: 1, releaseMilliseconds: 50,
+            limiterEnabled: true, ceilingDB: ceilingDB, attackMilliseconds: 1, releaseMilliseconds: 50,
             lookAheadMilliseconds: 2, truePeakGuard: guardOn, oversampling: guardOn ? 2 : 1)
-        c.protection?.rider = UnifiedGraphGainRider(enabled: rider, targetDB: 1, maxDB: 6, speed: 0)
+        c.protection?.autoRelease = autoRelease
+        // As the translator does: no rider parameters while the rider and the soft clipper are off.
+        if rider { c.protection?.rider = UnifiedGraphGainRider(enabled: true, targetDB: 1, maxDB: 6, speed: 0) }
         c.outputProtection = UnifiedGraphOutputProtection(independent: independent)
         return try c.makeSpec()
     }
@@ -696,8 +701,12 @@ final class HeadroomCoverageTests: XCTestCase {
                     let shown = overlay(host)
                     XCTAssertEqual(Double(shown.limiterGainReductionDB), 7, accuracy: 0.8, what)
                     XCTAssertTrue(shown.truePeakGuardActive, what)
-                    XCTAssertGreaterThan(shown.limiterEffectiveReleaseMs, 0, what)
+                    XCTAssertEqual(shown.limiterEffectiveReleaseMs, 0, "a fixed release has no effective time, \(what)")
                 }
+                let auto = try limited(rate: rate, independent: independent, autoRelease: true)
+                defer { auto.release() }
+                _ = try render(auto, rate: rate, hz: 997, amplitudes: [0.1, 2])
+                XCTAssertGreaterThan(overlay(auto).limiterEffectiveReleaseMs, 0, "auto release, independent \(independent) at \(rate)")
             }
         }
     }
@@ -757,6 +766,30 @@ final class HeadroomCoverageTests: XCTestCase {
                 let after = try XCTUnwrap(host.updatedLimiterObservation())
                 XCTAssertEqual(after.gainRiderAttenuationDB, 0, what)
                 XCTAssertEqual(after.preRiderTruePeakLinear, after.inputTruePeakLinear, what)
+            }
+        }
+    }
+
+    /// S46: with a low ceiling the advice comes from the sustained reduction, and the rider must not make it smaller.
+    func testTheAdviceIsTheSameWithTheGainRiderAtALowCeiling() throws {
+        for rate in Self.rates {
+            for independent in [false, true] {
+                var advice: [Double] = []
+                for rider in [false, true] {
+                    let host = try limited(rate: rate, independent: independent, rider: rider, ceilingDB: -10)
+                    defer { host.release() }
+                    host.beginLimiterObservation()
+                    _ = try render(host, rate: rate, hz: 997, seconds: 6, amplitudes: [0.1, 0.85])
+                    let observed = try XCTUnwrap(host.updatedLimiterObservation())
+                    var evidence = HeadroomAssistantEvidence()
+                    for second in 1...20 { evidence.ingest(observed, elapsedSeconds: Double(second)) }
+                    if rider { XCTAssertGreaterThan(evidence.maximumGainRiderAttenuationDB, 2) }
+                    let made = HeadroomAssistantRecommendation.make(evidence: evidence, currentHeadroomAttenuationDB: 0)
+                    XCTAssertGreaterThan(made.sustainedLimiterDrivenAttenuationDB, made.peakDrivenAttenuationDB)
+                    advice.append(made.additionalAttenuationDB)
+                }
+                XCTAssertEqual(advice[1], advice[0], accuracy: 0.3, "independent \(independent) at \(rate)")
+                XCTAssertEqual(advice[0], db(0.85) + 10 - 0.5, accuracy: 0.3)
             }
         }
     }

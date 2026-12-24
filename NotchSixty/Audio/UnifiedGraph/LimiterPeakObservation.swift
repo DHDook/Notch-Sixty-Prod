@@ -16,6 +16,8 @@ struct LimiterPeakObservation: Equatable, Sendable {
         var gainRiderAttenuationDB: Float = 0
         /// The latest read: the limiter's sustained reduction (dB, a 1 s follower).
         var sustainedGainReductionDB: Float = 0
+        /// The latest read: about what that would be without the Dynamic Gain Rider (the core's figure; equal while it is idle).
+        var preRiderSustainedGainReductionDB: Float = 0
         /// The latest read: the limiter ran with true-peak detection.
         var guardActive = false
     }
@@ -35,6 +37,7 @@ struct LimiterPeakObservation: Equatable, Sendable {
     var gainReductionDB: Float { outputs.values.map(\.gainReductionDB).max() ?? 0 }
     var gainRiderAttenuationDB: Float { outputs.values.map(\.gainRiderAttenuationDB).max() ?? 0 }
     var sustainedGainReductionDB: Float { outputs.values.map(\.sustainedGainReductionDB).max() ?? 0 }
+    var preRiderSustainedGainReductionDB: Float { outputs.values.map(\.preRiderSustainedGainReductionDB).max() ?? 0 }
     /// The output with the highest peak on its way to the limiter, the rider's attenuation taken out; the lower lane when they are equal, nil before anything played.
     var loudestOutput: Int? {
         outputs.filter { $0.value.preRiderTruePeakLinear > 0 }
@@ -52,6 +55,7 @@ struct LimiterPeakObservation: Equatable, Sendable {
         output.preRiderTruePeakLinear = max(output.preRiderTruePeakLinear, reading.inTruePeakPreRider)
         output.gainRiderAttenuationDB = max(output.gainRiderAttenuationDB, reading.riderMaxDb)
         output.sustainedGainReductionDB = reading.sustainedNowDb
+        output.preRiderSustainedGainReductionDB = reading.sustainedPreRiderDb
         output.outputTruePeakLinear = max(output.outputTruePeakLinear, reading.outTruePeak)
         output.gainReductionDB = max(output.gainReductionDB, reading.grMaxDb)
         output.guardActive = reading.guardActive != 0
@@ -63,7 +67,8 @@ struct LimiterPeakObservation: Equatable, Sendable {
 /// What each reader of the program limiter has not seen yet (E38 S46). The core resets its peaks on a read, so of several
 /// readers only the first would get them: every read is kept here for the others. Control plane, under the host lock.
 struct ProgramLimiterShares {
-    /// The meters (stereo overlay), the diagnostics record of a session without one, and the per-output list.
+    /// The stereo overlay (every caller of the engine's diagnostics snapshot shares it, the meters first), the diagnostics
+    /// record of a session without one, and the per-output list.
     enum Reader: CaseIterable { case meters, record, outputs }
 
     private struct Key: Hashable { var reader: Reader; var stageId: UInt32; var lane: UInt32 }
@@ -103,6 +108,7 @@ extension n60_dynamics_readback {
         grNowDb = max(grNowDb, other.grNowDb)
         riderNowDb = max(riderNowDb, other.riderNowDb)
         sustainedNowDb = max(sustainedNowDb, other.sustainedNowDb)
+        sustainedPreRiderDb = max(sustainedPreRiderDb, other.sustainedPreRiderDb)
         effectiveReleaseMs = max(effectiveReleaseMs, other.effectiveReleaseMs)
         guardActive = min(guardActive, other.guardActive)
     }

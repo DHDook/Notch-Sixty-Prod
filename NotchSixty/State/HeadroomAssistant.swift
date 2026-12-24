@@ -46,6 +46,8 @@ struct HeadroomAssistantEvidence: Equatable, Sendable {
     var loudestOutput: Int?
     var maximumLimiterGainReductionDB = 0.0
     var maximumSustainedLimiterGainReductionDB = 0.0
+    /// What the sustained reduction would be without Dynamic Gain Rider; the advice uses this one.
+    var maximumPreRiderSustainedGainReductionDB = 0.0
     var maximumGainRiderAttenuationDB = 0.0
     var safetyClampSamples: UInt64 = 0
     var truePeakGuardObserved = false
@@ -71,8 +73,8 @@ struct HeadroomAssistantEvidence: Equatable, Sendable {
     /// it at first. It counts from here on (then less than 1 % of the earlier value is left); the peaks count from the start.
     static let sustainedReductionSettleSeconds = 5.0
 
-    /// E38 S44 (G169), S46 (G172): the highest reading of every output so far. The peak that counts is the one ahead of
-    /// Dynamic Gain Rider, which lowers the level in front of the limiter: advice on Headroom must not lean on the rider.
+    /// E38 S44 (G169), S46 (G172): the highest reading of every output so far. The peak and the sustained reduction
+    /// the advice uses are those without Dynamic Gain Rider, which lowers the level in front of the limiter: advice on Headroom must not lean on the rider.
     mutating func ingest(_ observed: LimiterPeakObservation, elapsedSeconds: Double) {
         guard elapsedSeconds.isFinite, elapsedSeconds >= 0 else {
             return
@@ -94,6 +96,8 @@ struct HeadroomAssistantEvidence: Equatable, Sendable {
         if elapsedSeconds >= Self.sustainedReductionSettleSeconds {
             maximumSustainedLimiterGainReductionDB = max(
                 maximumSustainedLimiterGainReductionDB, Self.reduction(observed.sustainedGainReductionDB))
+            maximumPreRiderSustainedGainReductionDB = max(
+                maximumPreRiderSustainedGainReductionDB, Self.reduction(observed.preRiderSustainedGainReductionDB))
         }
         safetyClampSamples = observed.safetyClampEvents
         loudestOutput = observed.loudestOutput ?? loudestOutput
@@ -188,7 +192,7 @@ struct HeadroomAssistantRecommendation: Equatable, Sendable {
 
         let peakNeed = max(peak - safeTarget, 0)
         let limiterNeed = max(
-            evidence.maximumSustainedLimiterGainReductionDB
+            evidence.maximumPreRiderSustainedGainReductionDB
                 - toleratedSustainedLimiterReductionDB,
             0
         )

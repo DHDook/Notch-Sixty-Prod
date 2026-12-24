@@ -1611,6 +1611,7 @@ final class ProductionInformationArchitectureTests: XCTestCase {
         evidence.maximumPreRiderTruePeakDBTP = -0.2
         evidence.maximumMeasuredInputTruePeakDBTP = -0.2
         evidence.maximumSustainedLimiterGainReductionDB = 1.0
+        evidence.maximumPreRiderSustainedGainReductionDB = 1.0
         evidence.maximumLimiterGainReductionDB = 2.0
         evidence.safetyClampSamples = 4
         evidence.truePeakGuardObserved = true
@@ -1688,6 +1689,7 @@ final class ProductionInformationArchitectureTests: XCTestCase {
         evidence.maximumPreRiderTruePeakDBTP = 6.0
         evidence.maximumMeasuredInputTruePeakDBTP = 6.0
         evidence.maximumSustainedLimiterGainReductionDB = 12.0
+        evidence.maximumPreRiderSustainedGainReductionDB = 12.0
         evidence.safetyClampSamples = 10
         evidence.truePeakGuardObserved = true
 

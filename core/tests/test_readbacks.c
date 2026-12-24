@@ -307,6 +307,7 @@ static void testRider(double rate) {
         n60_graph *g = build(rate, 2, &st, 1);
         run(g, 2, 0, second, isp, rate, sig);
         n60_dynamics_readback r = readDyn(g, 20, 0, NULL);
+        CHECK(r.sustainedPreRiderDb == r.sustainedNowDb, "%.0f no rider, sustained %.4f vs %.4f", rate, r.sustainedPreRiderDb, r.sustainedNowDb);
         CHECK(fabs(r.sustainedNowDb - need * (1.0 - exp(-1.0))) < 0.1, "%.0f plain limiter sustained %.4f", rate, r.sustainedNowDb);
         const double quiet[2] = {0.1, 0.1};
         run(g, 2, second, second, isp, rate, quiet);
@@ -323,6 +324,8 @@ static void testRider(double rate) {
     CHECK(r0.riderNowDb > 0.5f && fabs(r0.riderNowDb + r0.grNowDb - need) < 0.05, "%.0f rider %.4f + limiter %.4f expected %.4f", rate, r0.riderNowDb, r0.grNowDb, need);
     CHECK(r0.riderMaxDb >= r0.riderNowDb && r0.riderMaxDb < need, "%.0f rider max %.4f now %.4f", rate, r0.riderMaxDb, r0.riderNowDb);
     CHECK(r1.riderNowDb == r0.riderNowDb && r1.riderMaxDb == r0.riderMaxDb && r1.sustainedNowDb == r0.sustainedNowDb, "%.0f reading one lane took the other's rider values", rate);
+    /* Without the rider the limiter would hold the whole reduction: what is left of it plus what the rider took. */
+    CHECK(r0.sustainedPreRiderDb > r0.sustainedNowDb + 0.5f && fabs(r0.sustainedPreRiderDb - need) < 0.4, "%.0f sustained ahead of the rider %.4f expected %.4f", rate, r0.sustainedPreRiderDb, need);
     /* After the reset only the ridden signal is seen: the plain peak has dropped by the rider, the other one has not. The rider
      * still grows, so the drop lies between what it held at the start of this stretch and its largest value. */
     const float atStart = r0.riderNowDb;
@@ -373,12 +376,23 @@ static void testRider(double rate) {
     CHECK(r0.sustainedNowDb > sustainedBefore - 0.05 && r0.sustainedNowDb < need, "%.0f sustained %.4f after %.4f", rate, r0.sustainedNowDb, sustainedBefore);
     st.paramCount = 18;
 
+    {
+        /* The rider still holds a part of it after a quiet stretch that needs none: that does not count. */
+        st.params = on;
+        n60_graph *q = build(rate, 2, &st, 1);
+        run(q, 2, 0, 3 * second, isp, rate, sig);
+        const double quiet[2] = {0.05, 0.05};
+        run(q, 2, 3 * second, 4 * second, isp, rate, quiet);
+        const n60_dynamics_readback r = readDyn(q, 20, 0, NULL);
+        CHECK(r.riderNowDb > 0.2f && r.sustainedPreRiderDb < 0.12f && r.sustainedPreRiderDb >= r.sustainedNowDb, "%.0f idle rider holds %.4f, counted %.4f", rate, r.riderNowDb, r.sustainedPreRiderDb);
+        n60_graph_retire(q);
+    }
     st.params = bypass;
     republish(g, rate, 2, &st, 1);
     run(g, 2, pos, second / 10, isp, rate, sig);
     (void)readDyn(g, 20, 0, NULL);
     r0 = readDyn(g, 20, 0, NULL);
-    CHECK(r0.riderNowDb == 0.0f && r0.sustainedNowDb == 0.0f && r0.riderMaxDb == 0.0f && r0.inTruePeakPreRider == 0.0f, "%.0f bypass reads %.4f %.4f", rate, r0.riderNowDb, r0.sustainedNowDb);
+    CHECK(r0.riderNowDb == 0.0f && r0.sustainedNowDb == 0.0f && r0.sustainedPreRiderDb == 0.0f && r0.riderMaxDb == 0.0f && r0.inTruePeakPreRider == 0.0f, "%.0f bypass reads %.4f %.4f", rate, r0.riderNowDb, r0.sustainedNowDb);
     n60_graph_retire(g);
 
     /* The other kinds have no rider. */
@@ -387,7 +401,7 @@ static void testRider(double rate) {
     g = build(rate, 2, &st, 1);
     run(g, 2, 0, second / 10, isp, rate, sig);
     r0 = readDyn(g, 20, 0, NULL);
-    CHECK(r0.riderNowDb == 0.0f && r0.riderMaxDb == 0.0f && r0.sustainedNowDb == 0.0f && r0.inTruePeakPreRider == 0.0f, "%.0f expander has no rider values", rate);
+    CHECK(r0.riderNowDb == 0.0f && r0.riderMaxDb == 0.0f && r0.sustainedNowDb == 0.0f && r0.inTruePeakPreRider == 0.0f && r0.sustainedPreRiderDb == 0.0f, "%.0f expander has no rider values", rate);
     n60_graph_retire(g);
 }
 
