@@ -881,10 +881,11 @@ extension FeatureFlag {
 
     /// E10 S11: named seat weightings on the Room Correction page. Each is designed once from the stored measurements
     /// and played through the normal verified deploy. Swift only; the engine never reads it. Off: no preset card, no
-    /// preset line on the Dashboard, and stored presets are kept in the project untouched.
+    /// preset line on the Dashboard, and stored presets are kept in the project untouched. Graduated in S11 part 2.
     static let seatPresets = FeatureFlag(
         id: "e10.seat-presets",
         title: "Seat presets",
-        epic: "E10"
+        epic: "E10",
+        graduated: true
     )
 }

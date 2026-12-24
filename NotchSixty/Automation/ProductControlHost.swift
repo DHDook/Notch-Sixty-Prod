@@ -48,7 +48,10 @@ final class ProductControlHost: ControlHost {
     func setMuted(_ muted: Bool) throws { try engine.setMasterMuted(muted) }
     /// E38 S29 (G124): leaving Bypass designs the live EQ's FIR off the main actor.
     func setBypassed(_ bypassed: Bool) async throws { try await engine.setGlobalDSPBypassedOffMain(bypassed) }
-    func setRoomCorrection(_ enabled: Bool) throws { try engine.setRoomCorrectionEnabled(enabled) }
+    func setRoomCorrection(_ enabled: Bool) throws {
+        try engine.setRoomCorrectionEnabled(enabled)
+        if !enabled { profiles.roomCorrectionOffCount += 1 }
+    }
     func selectPreset(_ id: UUID) async throws { try await product.selectContentPreset(id) }
 
     /// E38 S31 (G132): the outcome of this call, never a re-read of the shared selection or error text.
