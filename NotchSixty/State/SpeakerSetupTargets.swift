@@ -39,8 +39,7 @@ enum SpeakerSetupTargets {
                 arrangement: arrangement)
         }
         // Q15, G37: the devices of a group are left for one without the crossover, so its speakers would get everything.
-        if leavesGroup, let liveRouting, liveRouting.enabled, let driver = SpeakerSetupPlanner.filteredDriver(in: liveRouting),
-           oneDeviceRouting.flatMap(SpeakerSetupPlanner.filteredDriver) == nil {
+        if leavesGroup, let driver = SpeakerSetupPlanner.unfilteredDriver(from: liveRouting, to: oneDeviceRouting) {
             throw SpeakerSetupRefusal.crossoverLost(speaker: driver)
         }
         if oneDeviceRouting != liveRouting { oneDeviceRouting = try levels.keeping(in: oneDeviceRouting, layout) }
@@ -94,8 +93,8 @@ enum SpeakerSetupTargets {
         return kept
     }
 
-    /// A routing for the speakers that play on after a group or on another device, when one of them has a limiter or a power limit: only a routing
-    /// can hold those (E39 S6h, G110). It is the group's own without the devices that are left, or else a plain pair on the
+    /// A routing for the speakers that play on after a group or on another device, when one of them has a limiter or a
+    /// power limit: only a routing can hold those (E39 S6h, G110). It is the group's own without the devices that are left, or else a plain pair on the
     /// chosen device, which `PlayedLevels` gives the levels and the protection. nil when neither is the chosen speakers; a
     /// form that cannot hold the protection is then refused there.
     private static func protectedRouting(

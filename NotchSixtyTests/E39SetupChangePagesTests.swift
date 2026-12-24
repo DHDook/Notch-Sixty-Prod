@@ -573,6 +573,38 @@ final class E39SetupChangePagesTests: XCTestCase {
         }
     }
 
+    /// The routing from before the run counts only when it is on, and has a high-pass when the group's has one.
+    func testAnEarlierRoutingThatDoesNotFilterDoesNotLetAGroupGo() async throws {
+        let app = try await app(.activeGroup)
+        let base = app.profiles.captureSystemState()
+        let wanted = SystemSetupArrangementPlanner.arrangement(
+            deviceUID: "dac", detectedChannelCount: 8, channelsInUse: 2, choices: SystemSetupSpeakerChoices(), keeping: nil)
+        let filter = CrossoverCore.FilterSpec(family: .linkwitzRiley, order: 4, cornerHz: 2_000)
+        var filtered = SpeakerSetupTargets.pair(on: "dac")
+        for s in filtered.speakers.indices { filtered.speakers[s].ways[0].highPass = filter }
+        var off = filtered
+        off.enabled = false
+        var lowPassOnly = SpeakerSetupTargets.pair(on: "dac")
+        for s in lowPassOnly.speakers.indices { lowPassOnly.speakers[s].ways[0].lowPass = filter }
+        for (name, routing, isKept) in [("on", filtered, true), ("off", off, false), ("low-pass", lowPassOnly, false)] {
+            var earlier = SpeakerSetupState()
+            earlier.routing = .captured(routing)
+            func next() throws -> SpeakerSetupTargets.Speakers {
+                try SpeakerSetupTargets.speakers(
+                    wanted, base: base, topologyPreset: .current(from: base), chosenOutput: "dac", earlier: earlier,
+                    engine: app.engine, profiles: app.profiles)
+            }
+            if isKept {
+                let kept = try XCTUnwrap(try next().target.routing.value ?? nil, name)
+                XCTAssertTrue(kept.speakers.allSatisfy { $0.ways[0].highPass != nil }, name)
+            } else {
+                XCTAssertThrowsError(try next(), name) {
+                    guard case SpeakerSetupRefusal.crossoverLost = $0 else { return XCTFail("\(name): \($0)") }
+                }
+            }
+        }
+    }
+
     /// Another page moves the leader and the undo puts it back: the next speaker edit still belongs to the whole group.
     func testAnEditAfterAnUndoOfTheLeaderKeepsTheGroup() async throws {
         for refreshed in [true, false] {

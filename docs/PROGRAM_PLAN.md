@@ -841,8 +841,9 @@ ANC and MIMO only on shared clocks. Flag `e39.multi-dac`, graduated in S8, remov
 - [~] S6f `e39/setup-change-commit` (needs-owner): one commit and one restore; launch, system switch and snapshots for groups (G35, G36, G40, G41). All three parts built; wiring slices: S6g and S6h (page callers)
   - [x] S6f part 2 (needs-owner, before S6g): stored-crossover and profile-file gaps (G60–G62, G71, G75, G76, G78, G80, G81, G88–G92) and the G87 and G93 decisions
   - [x] S6f part 3 (needs-owner, after S6b): G53, G54, G56, G57, G101–G104 and the group-calibration half of G62, which came with S6b (#1043)
-- [~] S6g `e39/setup-change-setup` (needs-owner): Full setup Next, Cancel, close, set aside and resume (G28, G30–G33, G37–G39, G42, G43, G97). Built (PR pending), behind `e39.multi-dac`; wiring slice: S8
-- [ ] S6h `e39/setup-change-pages` (needs-owner; Q15): Output Routing page, Speakers editor and output pickers during a group (G45)
+- [~] S6g `e39/setup-change-setup` (needs-owner): Full setup Next, Cancel, close, set aside and resume (G28, G30–G33, G37–G39, G42, G43, G97). Merged (#1062), behind `e39.multi-dac`; wiring slice: S8
+- [~] S6h `e39/setup-change-pages` (needs-owner; Q15): Output Routing page, Speakers editor and output pickers during a group (G45, G82, G95, G111, limiters of G110). Built (PR pending), behind `e39.multi-dac`; wiring slice: S8
+- [ ] S6i `e39/setup-change-rest` (needs-owner; before S8): what S6h left: G106 to G110 and G112 to G114
 - [x] S7 `e39/group-anc-mimo-gate` (needs-owner): Quiet Zone and live MIMO only on shared-clock groups
 - [ ] S8 `e39/ship`: group health on Dashboard and Audio Path, end-to-end test, flag graduated
   - [ ] G17: move the offset judgement (`OutputGroupOffsetPolicy.evaluate`) into a core function and the scatter gate into the estimator call (`docs/epics/E39.md` G17)

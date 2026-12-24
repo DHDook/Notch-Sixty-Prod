@@ -325,6 +325,17 @@ enum SpeakerSetupPlanner {
         return driver.map { driverName($0.0, $0.1) }
     }
 
+    /// The driver that loses its filter when `kept` plays instead of `live`, on whatever device: `kept` is off or has no
+    /// filtered driver, or no high-pass where `live` has one.
+    static func unfilteredDriver(from live: SpeakerRoutingConfiguration?, to kept: SpeakerRoutingConfiguration?) -> String? {
+        guard let live, live.enabled, let driver = filteredDriver(in: live) else { return nil }
+        guard let kept, kept.enabled, filteredDriver(in: kept) != nil else { return driver }
+        func hasHighPass(_ routing: SpeakerRoutingConfiguration) -> Bool {
+            routing.speakers.contains { $0.source.kind == .program && $0.ways.contains { $0.effectiveHighPassHz != nil } }
+        }
+        return hasHighPass(live) && !hasHighPass(kept) ? driver : nil
+    }
+
     /// Every output behind a high-pass now must still be behind a high-pass in the target (an EQ high-pass counts), and
     /// every output behind only a low-pass must still be filtered, or the output must be unused. An output without an
     /// owning way is plain when a matrix entry feeds it, when a device profile assignment names it, or, with no
