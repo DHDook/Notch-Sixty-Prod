@@ -274,7 +274,11 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         calibration.prepareForUse()
         flow.resumed(measurementsAvailable: !calibration.measurements.isEmpty)
         if flow.choices.measurementIDs.isEmpty { flow.choices.trialToReapply = nil }
-        if flow.choices.trialToReapply != nil { flow.trialSuspended() }
+        if flow.choices.trialToReapply != nil {
+            // The app ended halfway through putting a trial back, without Close: the stages that were back are due again too.
+            noteTrialToReapply()
+            flow.trialSuspended()
+        }
         restoreCorrectionChoices(flow.choices)
         syncMeasurementChoices()
         message = flow.invalidationReason ?? message ?? "Resumed where you left off."
@@ -369,6 +373,13 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         flow.choices.trialToReapply = nil
         message = anotherSystemReason ?? "Your trial settings are back."
         persistSession()
+    }
+
+    /// The stages that are on, and those a resumed trial had not put back yet.
+    private func noteTrialToReapply() {
+        let waiting = flow.choices.trialToReapply ?? []
+        let stages = SystemSetupDesignStage.inOrder.filter { isApplied($0) || waiting.contains($0) }
+        flow.choices.trialToReapply = stages.isEmpty ? nil : stages
     }
 
     private func isApplied(_ stage: SystemSetupDesignStage) -> Bool {
@@ -2139,9 +2150,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         endRun()
         selectedSystemWatch = nil
         endComparison()
-        let waiting = flow.choices.trialToReapply ?? [] // closed before all of a resumed trial was back
-        let stages = SystemSetupDesignStage.inOrder.filter { isApplied($0) || waiting.contains($0) }
-        flow.choices.trialToReapply = stages.isEmpty ? nil : stages
+        noteTrialToReapply()
         flow.choices.correctionModeID = correctionMode.rawValue
         flow.choices.correctionTargetID = correctionTarget.id
         flow.choices.crossoverHz = topologyPreset.crossoverHz

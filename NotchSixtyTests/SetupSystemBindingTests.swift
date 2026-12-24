@@ -667,6 +667,47 @@ final class SetupSystemBindingTests: XCTestCase {
         whole.cancel()
     }
 
+    /// The app ends, without Close, while another system is selected and part of the trial is back: the next resume puts all
+    /// of it back, not only the stages that were still waiting.
+    func testAResumedTrialInterruptedByAQuitIsWholeAtTheNextResume() async throws {
+        for shape in Shape.allCases {
+            for applied in 1...2 {
+                let label = "\(shape), quit with \(applied) stages back"
+                let c = try make(shape)
+                defer { c.rig.tearDown() }
+                await driveToApplied(c, label)
+                let trial = try XCTUnwrap(c.stored(c.own))
+                c.model.closeForLater()
+                var half: SystemSetupFlowModel? = reopened(c)
+                weak var gone = half
+                half?.begin()
+                let count = { [weak half] in
+                    guard let choices = half?.choices else { return -1 }
+                    return [choices.alignmentApplied, choices.bassApplied, choices.correctionApplied].filter { $0 }.count
+                }
+                await wait(label) { [weak half] in half?.isReapplying == true && count() >= applied }
+                XCTAssertEqual(c.rig.profiles.selectSystemProfile(c.other), .applied, label)
+                await wait(label) { [weak half] in half?.isReapplying == false }
+                XCTAssertEqual(half?.choices.trialToReapply, Array(SystemSetupDesignStage.inOrder.dropFirst(applied)), label)
+                await half?.reapplyTask?.value
+                half = nil
+                for _ in 0..<50 { await Task.yield() }
+                XCTAssertNil(gone, "\(label): nothing of the old run is left to go on with it")
+                await select(c.own, c, label)
+
+                let whole = reopened(c)
+                whole.begin()
+                XCTAssertEqual(whole.choices.trialToReapply, SystemSetupDesignStage.inOrder, label)
+                await whole.reapplyTask?.value
+                XCTAssertEqual(whole.message, "Your trial settings are back.", label)
+                XCTAssertEqual(plain(c.stored(c.own)?.speakerRouting), plain(trial.speakerRouting), label)
+                XCTAssertEqual(plain(c.stored(c.own)?.roomCorrection), plain(trial.roomCorrection), label)
+                XCTAssertEqual(c.stored(c.own)?.outputDeviceProfile, trial.outputDeviceProfile, label)
+                whole.cancel()
+            }
+        }
+    }
+
     // MARK: The crossover check after a design's last wait
 
     /// The system stores a high-pass the engine does not hold, from the moment the design has started.
