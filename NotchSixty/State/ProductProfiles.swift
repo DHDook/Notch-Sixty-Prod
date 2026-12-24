@@ -952,6 +952,9 @@ final class ProductProfileController: ObservableObject {
         var storesCrossovers: Bool?
     }
 
+    /// E39 S6h: the last setup change a page made, and the one that still starts playback again.
+    @Published var setupChangeStatus = SetupChangeStatus()
+    var setupChangeTask: Task<Void, Never>?
     /// E38 S29 (G124): counts system-profile switches that design off the main actor; a newer one supersedes an older.
     var systemSwitchRevision = 0
     /// E10 S11: counts each Off from the page, the remote or strength 0, so a strength raise that still runs stays off after it.
@@ -2608,10 +2611,20 @@ final class ProductProfileController: ObservableObject {
     /// no stamp (nothing deployed or verified) takes one of its state before the change, so the change reads as "out of
     /// date" afterwards. A stamp already there is left alone.
     func stampBeforeManualChange(hadConfiguration: Bool) {
-        guard hadConfiguration, let index = selectedSystemProfileIndex else { return }
+        store(manualChangeStamp: manualChangeStamp(hadConfiguration: hadConfiguration))
+    }
+
+    /// The stamp a manual change needs, taken before it; nil when it needs none. `store` keeps it once the change is made.
+    func manualChangeStamp(hadConfiguration: Bool) -> SystemCalibrationStamp? {
+        guard hadConfiguration, let index = selectedSystemProfileIndex,
+              systemProfiles[index].state.calibrationRecord?.stamp == nil else { return nil }
+        return currentCalibrationStamp()
+    }
+
+    func store(manualChangeStamp stamp: SystemCalibrationStamp?) {
+        guard let stamp, let index = selectedSystemProfileIndex else { return }
         var record = systemProfiles[index].state.calibrationRecord ?? SystemCalibrationRecord()
-        guard record.stamp == nil else { return }
-        record.stamp = currentCalibrationStamp()
+        record.stamp = stamp
         record.stampDate = Date()
         systemProfiles[index].state.calibrationRecord = record
         persist()

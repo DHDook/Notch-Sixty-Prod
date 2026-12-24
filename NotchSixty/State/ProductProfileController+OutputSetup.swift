@@ -55,6 +55,20 @@ extension ProductProfileController {
         let previousRouting = speakerRoutingForEditing
         let previousBass = engine.bassManagementConfiguration
         let target = document.apply(to: selectedSystemProfile?.state ?? PlaybackSystemState())
+        // E39 S6h: with groups in use the page's change is one setup change, checked before anything is written.
+        if FeatureFlags().isEnabled(.multiDAC) {
+            let setup: SpeakerSetupState
+            if let arrangement = target.systemArrangement, Self.changesSpeakers(arrangement, from: previousArrangement) {
+                let base = captureSystemState()
+                setup = try SpeakerSetupTargets.speakers(
+                    arrangement, base: base, topologyPreset: SystemSetupTopologyPreset.current(from: base),
+                    chosenOutput: nil, engine: engine, profiles: self).target
+            } else {
+                setup = SpeakerSetupTargets.wiring(
+                    document, stored: selectedSystemProfile?.state ?? PlaybackSystemState(), engine: engine, profiles: self)
+            }
+            return try changeSetup(setup, lowersHighPass: lowerHighPass == .confirmed)
+        }
         // E39 S4 (G6): a change to the arrangement's speakers, bass or subs (anything beyond its group) is applied by the
         // one place that compiles and writes an arrangement, so the output device profile, bass management and routing
         // follow it. A group-only change keeps the stored wiring.

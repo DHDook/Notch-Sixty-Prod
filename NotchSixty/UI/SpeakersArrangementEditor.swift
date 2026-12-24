@@ -222,17 +222,29 @@ final class SpeakersArrangementEditorModel: ObservableObject, SpeakerArrangement
         }
         let base = profiles.captureSystemState()
         let uid = engine.selectedOutputDevice?.uid ?? previousArrangement?.outputs.deviceUID ?? ""
-        let updated = SystemSetupArrangementPlanner.arrangement(
+        var updated = SystemSetupArrangementPlanner.arrangement(
             deviceUID: uid, detectedChannelCount: detectedChannelCount,
             channelsInUse: previousArrangement?.outputs.channelsInUse ?? 2,
             choices: speakerChoices, keeping: previousArrangement,
             group: FeatureFlags().isEnabled(.multiDAC) ? previousArrangement?.outputs.group : nil)
-        profiles.stampBeforeManualChange(
-            hadConfiguration: SpeakerFeedTable.hadConfiguration(
-                arrangement: profiles.selectedSystemProfile?.state.systemArrangement, bass: base.bassManagement))
+        let hadConfiguration = SpeakerFeedTable.hadConfiguration(
+            arrangement: profiles.selectedSystemProfile?.state.systemArrangement, bass: base.bassManagement)
+        // E39 S6h: one checked change, so a refusal leaves nothing to put back. It never asks about a crossover: an edit here
+        // that would leave a driver without one is refused, and only the routing editor can take it away (G105).
+        let asOneChange = FeatureFlags().isEnabled(.multiDAC)
+        if !asOneChange { profiles.stampBeforeManualChange(hadConfiguration: hadConfiguration) }
         do {
-            try SystemArrangementApplier.apply(
-                updated, base: base, topologyPreset: topologyPreset, profiles: profiles, engine: engine)
+            if asOneChange {
+                let speakers = try SpeakerSetupTargets.speakers(
+                    updated, base: base, topologyPreset: topologyPreset, chosenOutput: nil, engine: engine, profiles: profiles)
+                updated = speakers.arrangement
+                let stamp = profiles.manualChangeStamp(hadConfiguration: hadConfiguration)  // of the setup before the change
+                try profiles.changeSetup(speakers.target)
+                profiles.store(manualChangeStamp: stamp)
+            } else {
+                try SystemArrangementApplier.apply(
+                    updated, base: base, topologyPreset: topologyPreset, profiles: profiles, engine: engine)
+            }
             arrangement = updated
             let layout = speakerChoices.layout
             speakerChoices = SystemSetupArrangementPlanner.choices(from: updated)
@@ -240,14 +252,22 @@ final class SpeakersArrangementEditorModel: ObservableObject, SpeakerArrangement
             message = nil
         } catch {
             message = error.localizedDescription
-            restore(base: base, previous: previousArrangement)
+            if !asOneChange { restore(base: base, previous: previousArrangement) }
             arrangement = previousArrangement
             speakerChoices = previousChoices
         }
         refreshCrossoverSuggestion()
     }
 
-    /// Puts the stored bass settings and arrangement back after a refused edit.
+    /// E39 S6h: a setup change of any page has ended; one that was undone brings the earlier speakers back here as well.
+    func setupChanged(_ status: SetupChangeStatus) {
+        guard status.failure != nil || profiles.selectedSystemProfile?.state.systemArrangement != arrangement else { return }
+        reload()
+        refreshCrossoverSuggestion()
+        if let failure = status.failure { message = failure }
+    }
+
+    /// Flag off: puts the stored bass settings and arrangement back after a refused edit.
     private func restore(base: PlaybackSystemState, previous: SystemArrangement?) {
         try? profiles.replaceSelectedSystemOutputDeviceProfile(nil)
         try? profiles.replaceSelectedSystemBassManagement(base.bassManagement)
@@ -284,6 +304,7 @@ struct SpeakersArrangementEditorCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.regularMaterial, in: .rect(cornerRadius: DesignRadius.medium.pt))
         .onChange(of: profiles.selectedSystemProfileID) { _, _ in model.reload(); model.refreshCrossoverSuggestion() }
+        .onChange(of: profiles.setupChangeStatus) { _, status in model.setupChanged(status) }
         .onAppear { model.attach(calibration: calibration) }
     }
 }
