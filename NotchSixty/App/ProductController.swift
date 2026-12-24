@@ -516,7 +516,10 @@ final class ProductController: @MainActor ObservableObject {
             // E39 S6f (G70): a Stop pressed while this start prepares is final.
             let stops = self?.audioEngine.transport.userStops
             let gap = self?.audioEngine.recovery.crossoverGap.generation ?? 0
+            let transport = self?.audioEngine.transport
+            transport?.setupRestartsPending += 1  // G56
             Task { @MainActor [weak self] in
+                defer { transport?.setupRestartsPending -= 1 }
                 guard let self else { return }
                 defer { audioEngine.endCrossoverGap(ifStill: gap) }  // a start has ended it; a refused one ends it here (G61)
                 guard audioEngine.lifecycleState == .idle else { return }

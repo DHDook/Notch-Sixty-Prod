@@ -77,7 +77,7 @@ extension AudioIOEngine {
         return ExclusiveOutputAccess.leftMutedMessage(outputName: device.name)
     }
 
-    private static func isSilent(_ now: MasterVolumeDeviceSnapshot) -> Bool {
+    static func isSilent(_ now: MasterVolumeDeviceSnapshot) -> Bool {
         now.muted == true || (now.level ?? 1) <= ExclusiveOutputAccess.silentLevel
     }
 }

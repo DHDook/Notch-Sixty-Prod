@@ -271,6 +271,36 @@ final class E39GroupTrialTests: XCTestCase {
         XCTAssertEqual(rig.profiles.selectedSystemProfile?.state.speakerRouting, aligned)
     }
 
+    /// G57: a snapshot from before Bass was applied, restored after it, stores its levels with its own room correction.
+    func testASnapshotFromBeforeTheBassStoresLevelsAndRoomLanesThatBelongTogether() async throws {
+        let rig = try rig()
+        defer { rig.tearDown() }
+        begin(rig)
+        rig.model.addOutputDevice(uid: Self.second)
+        walk(rig, bass: .dspToSubOutputs, "bass snapshot")
+        await measureAndAlign(rig, "bass snapshot")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("E39-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let snapshots = ConfigurationSnapshotService(
+            engine: rig.engine, profiles: rig.profiles, store: ConfigurationSnapshotStore(url: url))
+        let before = snapshots.save(named: "Before bass")
+        let levels = rig.engine.speakerRoutingConfiguration, room = rig.engine.roomCorrectionConfiguration
+        await applyBass(rig, "bass snapshot")
+        let after = snapshots.save(named: "With bass")
+        let bassLevels = rig.engine.speakerRoutingConfiguration, bassRoom = rig.engine.roomCorrectionConfiguration
+        XCTAssertNotEqual(room, bassRoom)
+        // A snapshot names its lanes and does not hold them, so the one with the bass is restored while they are installed.
+        for (snapshot, routing, correction) in [(after, bassLevels, bassRoom), (before, levels, room)] {
+            try snapshots.restore(snapshot.id)
+            XCTAssertEqual(rig.engine.speakerRoutingConfiguration, routing, snapshot.name)
+            XCTAssertEqual(rig.engine.roomCorrectionConfiguration, correction, snapshot.name)
+            let stored = rig.profiles.selectedSystemProfile?.state
+            XCTAssertEqual(stored?.speakerRouting, routing, snapshot.name)
+            XCTAssertEqual(stored?.roomCorrection, correction, snapshot.name)
+            try assertRelaunches(rig, snapshot.name)
+        }
+    }
+
     // MARK: Saved with the Playback System (S6d)
 
     /// The next launch: a new engine and controller on the same profile file.
@@ -562,9 +592,12 @@ final class E39GroupTrialTests: XCTestCase {
                 walk(rig, bass: .dspToSubOutputs, label)
                 await measureAndAlign(rig, label)
                 if correction { await applyBass(rig, label) }
-                let next = try XCTUnwrap(rig.profiles.selectedSystemProfileID, label)
-                let measured = rig.profiles.saveCurrentSystemProfile(named: "Measured")
-                XCTAssertEqual(rig.profiles.selectedSystemProfileID, measured, label)
+                let own = try XCTUnwrap(rig.profiles.selectedSystemProfileID, label)
+                let name = try XCTUnwrap(rig.profiles.selectedSystemProfile?.name, label)
+                let other = rig.profiles.saveCurrentSystemProfile(named: "Measured")
+                // Saving under a new name selects the new one; the setup goes on with the system it started with (G103).
+                XCTAssertEqual(rig.profiles.selectSystemProfile(own), .applied, label)
+                for _ in 0..<20 { await Task.yield() }
                 if correction {
                     model.next()
                     model.prepareCorrection()
@@ -581,8 +614,8 @@ final class E39GroupTrialTests: XCTestCase {
                     XCTAssertNotEqual(model.roomProjects.project?.modifiedAt, target, "\(label): the design has started")
                 }
                 XCTAssertFalse(applied(), label)
-                if deleted { rig.profiles.deleteSelectedSystemProfile() } else { _ = rig.profiles.selectSystemProfile(next) }
-                XCTAssertEqual(rig.profiles.selectedSystemProfileID, next, "\(label): \(rig.profiles.lastErrorDescription ?? "")")
+                if deleted { rig.profiles.deleteSelectedSystemProfile() } else { _ = rig.profiles.selectSystemProfile(other) }
+                XCTAssertEqual(rig.profiles.selectedSystemProfileID, other, "\(label): \(rig.profiles.lastErrorDescription ?? "")")
                 XCTAssertNil(rig.profiles.storedCrossoverBlock, label)
                 XCTAssertNotNil(rig.engine.activeOutputGroup, label)
                 let stored = rig.profiles.selectedSystemProfile?.state
@@ -590,7 +623,8 @@ final class E39GroupTrialTests: XCTestCase {
 
                 await apply.value
                 XCTAssertFalse(applied(), label)
-                XCTAssertEqual(model.message, DesignedSystemChangedError().localizedDescription, label)
+                XCTAssertEqual(
+                    model.message, SetupSystemChangedError(systemName: name, deleted: deleted).localizedDescription, label)
                 XCTAssertEqual(rig.profiles.captureSystemState(), playing, label)
                 XCTAssertEqual(rig.profiles.selectedSystemProfile?.state, stored, label)
             }

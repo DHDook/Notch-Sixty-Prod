@@ -51,7 +51,7 @@ extension AudioIOEngine {
     /// E39 S6d: throws, still silent, while the stored crossover is missing.
     func resumeFromProcessingOffHold() throws -> Bool {
         guard transport.processingOffHold else { return false }
-        try requireStoredCrossover()
+        try requireStoredCrossoverForStart()
         transport.setProcessingOffHold(false)
         let resumed = lifecycle.state == .running
         // E30 S6: a rate change on its way to the device ends the silence itself.

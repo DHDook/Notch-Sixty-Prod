@@ -452,6 +452,9 @@ final class MultichannelCalibrationController: ObservableObject {
 
     var canMeasure: Bool { readiness.isReady }
 
+    /// E39 S6f: the seats and measurements held now are `systemID`'s; a page can load the selected system's.
+    func holdsCampaign(of systemID: UUID) -> Bool { campaignSystemID == systemID }
+
     /// E12 S29: the campaign as it is now, for the guided setup to keep aside while it is closed to continue later
     /// (restoring the earlier settings changes the routing, and a routing change drops the campaign). Nil with no campaign.
     func campaignArchiveForKeeping() -> MultichannelCalibrationCampaignArchive? {
@@ -461,6 +464,13 @@ final class MultichannelCalibrationController: ObservableObject {
             playbackSystemID: systemID, routingSignature: campaignSignature, sampleRate: campaignSampleRate,
             seats: seats, measurements: measurements, modifiedAt: Date(),
             seatMicrophoneMode: seatMicrophoneMode, wayCaptures: wayCaptures)
+    }
+
+    /// E39 S6f (G103): `systemID`'s campaign, also when a page holds another system's by now: then the one saved with it.
+    func campaignArchiveForKeeping(of systemID: UUID?) -> MultichannelCalibrationCampaignArchive? {
+        if let held = campaignArchiveForKeeping(), held.playbackSystemID == systemID { return held }
+        guard let systemID, let saved = try? store.load(systemID), !saved.measurements.isEmpty else { return nil }
+        return saved
     }
 
     /// E12 S29: puts a kept campaign back once the routing it was measured with is in place again. A campaign for a
@@ -739,6 +749,8 @@ final class MultichannelCalibrationController: ObservableObject {
         guard let target = nextTarget(seatID: seatID) else {
             throw MultichannelCalibrationCampaignError.campaignComplete
         }
+        // A route that cannot be measured is refused before playback stops (E39 S6f, G56).
+        _ = try engine.measurementRoutePlan()
         // E24 S2: measuring needs the output to itself; stop playback and say so.
         playbackNotice = try MeasurementPlaybackPolicy.stopPlaybackIfRunning(engine)
 
@@ -810,6 +822,7 @@ final class MultichannelCalibrationController: ObservableObject {
             throw MultichannelCalibrationCampaignError.outputRequired
         }
         guard let profile else { throw MultichannelCalibrationCampaignError.outputDeviceProfileRequired }
+        _ = try engine.measurementRoutePlan()  // E39 S6f (G56): refused before playback stops
         let notice = try MeasurementPlaybackPolicy.stopPlaybackIfRunning(engine)
         let routePlan = try makeRoutePlan(profile: profile, output: output)
         let physicalOutput = try physicalOutputChannel(for: source, routePlan: routePlan)

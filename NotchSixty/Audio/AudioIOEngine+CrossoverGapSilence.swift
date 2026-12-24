@@ -55,8 +55,14 @@ extension AudioIOEngine {
 
     func beginCrossoverGap(_ uids: Set<String>) {
         for device in outputDevices where uids.contains(device.uid) && exclusiveHolder(of: device) == nil {
-            // A record from before (an exclusive hold, a refused restore) keeps the original state and its own rules.
-            guard recovery.exclusiveHoldRestores[device.uid] == nil else { continue }
+            // A record from before (an exclusive hold, a refused restore) keeps the original state and its own rules, as
+            // long as the device is still silent. One that was unmuted outside the app since is muted again, from the
+            // level it has now (G101); what the user chose in the app stays noted.
+            let earlier = recovery.exclusiveHoldRestores[device.uid]
+            if earlier != nil {
+                guard let now = try? masterVolumeController.inspect(deviceID: device.deviceID), !Self.isSilent(now) else { continue }
+                recovery.endMuteChecks(of: device.uid)
+            }
             let (_, restore) = ExclusiveOutputAccess.protect(
                 deviceID: device.deviceID, uid: device.uid, controller: masterVolumeController, betweenSessions: true,
                 willChange: recovery.willMute)  // G98: on disk first, for a crash in the gap
@@ -65,6 +71,8 @@ extension AudioIOEngine {
                 continue
             }
             restore.forSetupChange = true
+            if earlier?.userMuted == true { restore.userMuted = true }
+            if let level = earlier?.userLevel, level < restore.levelWhenMuted ?? restore.volume ?? 1 { restore.userLevel = level }
             recovery.setExclusiveHoldRestore(restore, for: device.uid)
         }
         // A start that fails after it built its session comes here again in the same gap, which keeps its generation: the

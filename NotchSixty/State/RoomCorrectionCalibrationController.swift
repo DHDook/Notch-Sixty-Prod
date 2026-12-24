@@ -365,6 +365,7 @@ final class RoomCorrectionCalibrationController: ObservableObject {
 
         // A group that cannot be measured is refused before playback stops.
         let route = try engine.measurementRoutePlan()
+        try playbackControl.requireCrossover()  // E39 S6f (G56): also while playback is about to start again
 
         do {
             if state == .idle {
