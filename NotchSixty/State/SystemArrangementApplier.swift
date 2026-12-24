@@ -13,13 +13,13 @@ enum SystemArrangementApplier {
         profiles: ProductProfileController, engine: AudioIOEngine,
         allowsOutputGroups: Bool? = nil
     ) throws {
+        let groups = allowsOutputGroups ?? FeatureFlags().isEnabled(.multiDAC)
         let (compiled, target) = try target(
-            for: arrangement, base: base, topologyPreset: topologyPreset,
-            allowsOutputGroups: allowsOutputGroups ?? FeatureFlags().isEnabled(.multiDAC))
+            for: arrangement, base: base, topologyPreset: topologyPreset, allowsOutputGroups: groups)
         // E39 S6g (G97): refused before the first write. An arrangement never lowers a kept high-pass, it only removes one,
         // and that is confirmed in the routing editor alone.
         let routing = groupRouting(compiled, arrangement: arrangement, previous: base.systemArrangement)
-        if case .captured(let routing) = routing { try profiles.requireHighPassKept(by: routing, consent: .ask) }
+        if groups, case .captured(let routing) = routing { try profiles.requireHighPassKept(by: routing, consent: .ask) }
         // Clearing the profile first keeps each validation true whichever way the bass switch moves. It also refuses before
         // anything is stored while the system's crossover is not loaded (E39 S6d, G68).
         try profiles.replaceSelectedSystemOutputDeviceProfile(nil)
@@ -49,11 +49,7 @@ enum SystemArrangementApplier {
         }
         var target = base
         if compiled.bassManagementEnabled {
-            target.bassManagement.frequencyHz = min(
-                max(topologyPreset.crossoverHz, SystemSetupTopologyPreset.crossoverRangeHz.lowerBound),
-                SystemSetupTopologyPreset.crossoverRangeHz.upperBound)
-            target.bassManagement.topology = topologyPreset.slope
-            topologyPreset.phase.write(to: &target.bassManagement)
+            topologyPreset.writeCrossover(to: &target.bassManagement)
         }
         target = compiled.apply(to: target)
         return (compiled, target)

@@ -28,6 +28,12 @@ struct SystemSetupTopologyPreset: Equatable, Sendable {
         }
     }
 
+    func writeCrossover(to bass: inout BassManagementConfiguration) {
+        bass.frequencyHz = min(max(crossoverHz, Self.crossoverRangeHz.lowerBound), Self.crossoverRangeHz.upperBound)
+        bass.topology = slope
+        phase.write(to: &bass)
+    }
+
     /// Returns `state` with the preset's bass management applied. Nothing else is touched; in
     /// particular no legacy output mode (E8 A2a), no routing, correction, ANC or Active Acoustics setting changes.
     func applying(to state: PlaybackSystemState) -> PlaybackSystemState {
@@ -35,9 +41,7 @@ struct SystemSetupTopologyPreset: Equatable, Sendable {
         var bass = state.bassManagement
         if topology.hasSubwoofer {
             bass.enabled = true
-            bass.frequencyHz = min(max(crossoverHz, Self.crossoverRangeHz.lowerBound), Self.crossoverRangeHz.upperBound)
-            bass.topology = slope
-            phase.write(to: &bass)
+            writeCrossover(to: &bass)
         } else {
             bass.enabled = false
         }

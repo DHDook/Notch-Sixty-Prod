@@ -493,6 +493,8 @@ struct SystemSetupSession: Codable, Equatable, Sendable {
 /// E39 S6g: what a run puts back when it is cancelled, closed or set aside.
 struct SystemSetupEarlierSetup: Codable, Equatable, Sendable {
     var setup: SpeakerSetupState
+    /// What the Playback System had stored, when that is known: a snapshot or a seat preset can play without being stored.
+    var stored: SpeakerSetupState?
     /// The system has this setup now: the run has written nothing yet, or has put it back. Then there is nothing to put
     /// back, and what the user has changed since stays. Saved as false before the first write.
     var inEffect: Bool

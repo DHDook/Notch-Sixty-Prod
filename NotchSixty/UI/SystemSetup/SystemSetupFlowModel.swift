@@ -100,6 +100,8 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     @Published var earlierSettingsAreBack = false
     /// G87/G97: the speakers would lower a tweeter's high-pass by more than an octave; the view asks.
     @Published var pendingLowering: HighPassLowering?
+    /// What was asked: the dialog clears `pendingLowering` before it reports the answer.
+    var askedLowering: HighPassLowering?
     /// Nil before `begin` and after Close: a closed run is still `running` on disk, but a selection must not go on with it.
     var selectedSystemWatch: AnyCancellable?
 
@@ -254,6 +256,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     var nextBlockedReason: String? {
         if let reason = anotherSystemReason { return reason }
         if let setupChangeText { return setupChangeText }
+        if isLeaving { return "Putting your earlier settings back." }
         if isReapplying { return "Putting your trial settings back." }
         if isVerifying { return "Checking the result." }
         if isMeasuring { return "Measuring." }
@@ -287,7 +290,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
               session.flow.preset == wanted else { return false }
         if outputGroupsEnabled { resumeAsSetupChange(session); return true }
         var saved = session.flow
-        earlierSetup = session.before
+        earlierSetup = nil  // this path does not keep it up to date; with the flag on again the snapshot decides
         let device = engine.selectedOutputDevice
         saved.outputConfigurationChanged(outputUID: device?.uid, sampleRate: device?.nominalSampleRate)
         resumeSpeakerChoices(&saved, device: device)
@@ -463,6 +466,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         earlierSettingsAreBack = false
         earlierSetup = nil
         pendingLowering = nil
+        askedLowering = nil
         speakersPending = false
         let wanted: SystemSetupPreset = entry == .fresh ? preset : .full
         if outputGroupsEnabled, engine.transport.setupChangeRunning {
@@ -478,8 +482,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
 
     private func startRun(preset wanted: SystemSetupPreset, entry: SystemSetupEntry, setAside: String?) {
         if outputGroupsEnabled {
-            earlierSetup = SystemSetupEarlierSetup(
-                setup: SpeakerSetupState.capture(engine: engine, profiles: profiles), inEffect: true)
+            earlierSetup = captureEarlierSetup()
         }
         let snapshot = profiles.captureSystemState()
         var initial = SystemSetupChoices()
@@ -2247,14 +2250,19 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         noteTrialToReapply()
         flow.choices.correctionModeID = correctionMode.rawValue
         flow.choices.correctionTargetID = correctionTarget.id
-        flow.choices.crossoverHz = topologyPreset.crossoverHz
-        flow.choices.crossoverSlope = topologyPreset.slope
-        flow.choices.crossoverPhase = topologyPreset.phase
-        if let archive = calibration.campaignArchiveForKeeping(of: ownSystemID) {
+        noteCrossoverChoices()
+        // Measurements kept earlier and not taken up again are still the run's own; what the system holds now is not.
+        if flow.choices.keptMeasurements != true, let archive = calibration.campaignArchiveForKeeping(of: ownSystemID) {
             do { try keptCampaigns.save(archive); flow.choices.keptMeasurements = true } catch {
                 flow.choices.keptMeasurements = nil
             }
         }
+    }
+
+    func noteCrossoverChoices() {
+        flow.choices.crossoverHz = topologyPreset.crossoverHz
+        flow.choices.crossoverSlope = topologyPreset.slope
+        flow.choices.crossoverPhase = topologyPreset.phase
     }
 
     struct SystemSetupApplyError: LocalizedError {

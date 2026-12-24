@@ -153,3 +153,31 @@ extension SpeakerSetupState {
         return state
     }
 }
+
+extension SpeakerSetupState {
+    /// The setup a Playback System has stored, which can differ from what plays.
+    init(stored state: PlaybackSystemState) {
+        selectedOutputUID = .captured(state.associatedOutputUID)
+        associatedOutputUID = .captured(state.associatedOutputUID)
+        group = .captured(state.storedOutputGroup)
+        arrangement = .captured(state.systemArrangement)
+        routing = .captured(state.speakerRouting)
+        bass = .captured(state.bassManagement)
+        outputDeviceProfile = .captured(state.outputDeviceProfile)
+        roomCorrection = .captured(state.roomCorrection)
+        roomCorrectionCalibration = .captured(state.roomCorrectionCalibration)
+    }
+}
+
+extension PlaybackSystemState {
+    /// Every part a system stores that `setup` captured.
+    mutating func takeSetup(from setup: SpeakerSetupState) {
+        if case .captured(let value) = setup.associatedOutputUID { associatedOutputUID = value }
+        if case .captured(let value) = setup.arrangement { systemArrangement = value }
+        if case .captured(let value) = setup.routing { speakerRouting = value }
+        if case .captured(let value) = setup.bass { bassManagement = value }
+        if case .captured(let value) = setup.outputDeviceProfile { outputDeviceProfile = value }
+        if case .captured(let value) = setup.roomCorrection { roomCorrection = value }
+        if case .captured(let value) = setup.roomCorrectionCalibration { roomCorrectionCalibration = value }
+    }
+}

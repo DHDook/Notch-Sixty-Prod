@@ -144,12 +144,13 @@ struct ProductionSystemSetupFlowView: View {
         Button("Cancel", role: .cancel) {
             if model.cancelNeedsConfirmation { confirmingCancel = true } else { cancelNow() }
         }
-        .disabled(model.isLeaving)
+        .disabled(model.isLeaving || model.isSettingAside)
         Button("Close and continue later") { closeForLater() }
-            .disabled(model.isLeaving)
+            .disabled(model.isLeaving || model.isSettingAside)
             .help("Puts your earlier settings back and keeps your measurements. Set Up My System resumes where you left off.")
         if model.preset == .simple {
             Button("Switch to full setup") { model.openFullSetup() }
+                .disabled(model.isChangingSetup)
                 .help("Adds the measuring steps. Nothing you have chosen changes.")
         }
     }

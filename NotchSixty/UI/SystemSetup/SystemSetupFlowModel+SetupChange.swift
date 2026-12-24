@@ -11,7 +11,12 @@ import Foundation
 // runs.
 
 extension SystemSetupFlowModel {
-    var isChangingSetup: Bool { setupChangeText != nil }
+    /// Every step waits: the setup is being changed, or the run is being left.
+    var isChangingSetup: Bool { setupChangeText != nil || isLeaving }
+
+    /// The saved run is being set aside and the new one has not begun: there is nothing to cancel or close yet, and the
+    /// window must stay for the message when the earlier settings cannot be put back.
+    var isSettingAside: Bool { setupChangeText != nil && !isRunning && !isLeaving }
 
     /// The device of the Output step. The engine still plays through the earlier one until Next on Speakers.
     var chosenOutputDevice: AudioOutputDevice? {
@@ -37,9 +42,9 @@ extension SystemSetupFlowModel {
     // MARK: Next on Speakers
 
     /// Next on Speakers: the step is left only when the speakers are in use.
-    func applySpeakersAndContinue(lowersHighPass: Bool = false) {
+    func applySpeakersAndContinue(confirmed: HighPassLowering? = nil) {
         attempt {
-            try applySpeakers(lowersHighPass: lowersHighPass) { [self] reason in
+            try applySpeakers(confirmed: confirmed) { [self] reason in
                 if let reason { message = reason } else { attempt { try advance() } }
             }
         }
@@ -47,14 +52,17 @@ extension SystemSetupFlowModel {
 
     /// The user confirmed the question about the tweeter's high-pass (G87).
     func confirmLowering() {
+        let confirmed = askedLowering
         pendingLowering = nil
-        guard flow.phase == .running, flow.step == .topology, !isChangingSetup else { return }
-        applySpeakersAndContinue(lowersHighPass: true)
+        askedLowering = nil
+        guard let confirmed, flow.phase == .running, flow.step == .topology, !isChangingSetup else { return }
+        applySpeakersAndContinue(confirmed: confirmed)
     }
 
     private func attempt(_ work: () throws -> Void) {
-        do { try work() } catch SpeakerSetupRefusal.highPassLowered(let lowering) {
+        do { try work() } catch SpeakerSetupRefusal.highPassLowered(let lowering) where !lowering.removesHighPass {
             message = nil
+            askedLowering = lowering
             pendingLowering = lowering
         } catch let refusal as SystemSetupRefusal {
             message = refusal.reason
@@ -72,13 +80,18 @@ extension SystemSetupFlowModel {
 
     /// Puts the chosen speakers in use. Throws when nothing was changed; else `done` gets nil, or why the earlier speakers
     /// are in use again. `done` is not called when the run was cancelled or closed meanwhile.
-    private func applySpeakers(lowersHighPass: Bool = false, then done: @escaping (String?) -> Void) throws {
+    private func applySpeakers(confirmed: HighPassLowering? = nil, then done: @escaping (String?) -> Void) throws {
         try requireOwnSystem()
         guard let change = try speakersChange() else { return done(nil) }
+        if let confirmed {
+            // The answer is for the drop that was shown; another one by now is asked again.
+            do { try profiles.requireHighPassKept(by: change.target.routing.value ?? nil, consent: .ask) } catch
+                SpeakerSetupRefusal.highPassLowered(let now) where now == confirmed {}
+        }
         let earlier = earlierSetup
         try saveBeforeFirstWrite()
         let write: SpeakerSetupWrite
-        do { write = try profiles.writeSetup(change.target, lowersHighPass: lowersHighPass) } catch {
+        do { write = try profiles.writeSetup(change.target, lowersHighPass: confirmed != nil) } catch {
             earlierSetup = earlier
             persistSession()
             throw error
@@ -102,8 +115,9 @@ extension SystemSetupFlowModel {
     }
 
     /// The setup from before the run must be on disk before anything is written: a run that ends without Cancel can then
-    /// still put it back.
+    /// still put it back, or go on with the crossover it chose.
     func saveBeforeFirstWrite() throws {
+        noteCrossoverChoices()
         let earlier = earlierSetup
         earlierSetup?.inEffect = false
         do { try saveSession() } catch {
@@ -149,7 +163,8 @@ extension SystemSetupFlowModel {
         target.associatedOutputUID = sameSingleDevice ? live.associatedOutputUID : .captured(leader)
         target.stereoAlignment = .captured(compiled.stereoAlignment)
         let routing = group == nil
-            ? keptRouting(on: leader, live: live.routing.value ?? nil, leavesGroup: liveGroup != nil) : compiled.speakerRouting
+            ? keptRouting(on: leader, live: live.routing.value ?? nil, leavesGroup: liveGroup != nil)
+            : keepingCalibration(in: compiled.speakerRouting)
         target.routing = .captured(routing)
         var bass = state.bassManagement
         var profile = state.outputDeviceProfile
@@ -183,6 +198,28 @@ extension SystemSetupFlowModel {
             target.roomCorrectionCalibration = .captured(base.roomCorrectionCalibration)
         }
         return SpeakersChange(target: target, endsTrial: true, keepsCorrection: keeps)
+    }
+
+    /// A group's routing is compiled without trims. A way that played before the run keeps its trim, delay and polarity,
+    /// as one device's profile does, so pressing Next never makes it louder; the Alignment step replaces them. On another
+    /// output only a trim that turns it down stays.
+    private func keepingCalibration(in compiled: SpeakerRoutingConfiguration?) -> SpeakerRoutingConfiguration? {
+        guard var routing = compiled, let earlier = earlierSetup?.setup.routing.value ?? nil, earlier.enabled else { return compiled }
+        for s in routing.speakers.indices {
+            guard let old = earlier.speakers.first(where: { $0.source == routing.speakers[s].source }),
+                  old.ways.count == routing.speakers[s].ways.count else { continue }
+            for w in routing.speakers[s].ways.indices {
+                let way = old.ways[w]
+                guard way.endpoint == routing.speakers[s].ways[w].endpoint else {
+                    routing.speakers[s].ways[w].trimDB = min(way.trimDB, 0)
+                    continue
+                }
+                routing.speakers[s].ways[w].trimDB = way.trimDB
+                routing.speakers[s].ways[w].delayMilliseconds = way.delayMilliseconds
+                routing.speakers[s].ways[w].polarityInverted = way.polarityInverted
+            }
+        }
+        return routing
     }
 
     /// The crossover one device keeps: the one that plays, or, when a group is left, the one from before it. A routing with
@@ -234,7 +271,7 @@ extension SystemSetupFlowModel {
         settingsBeforeAlignment = nil
         trialDevices = nil
         if let startingSystem, profiles.selectedSystemProfileID != startingSystem.id {
-            return done(storeEarlierSettings(snapshot, for: startingSystem, before: before?.setup).map(PutBack.failed) ?? .done(nil))
+            return done(storeEarlierSettings(snapshot, for: startingSystem, before: before).map(PutBack.failed) ?? .done(nil))
         }
         let live = SpeakerSetupState.capture(engine: engine, profiles: profiles)
         var note: String?
@@ -246,7 +283,7 @@ extension SystemSetupFlowModel {
             target.roomCorrectionCalibration = .notCaptured
         }
         do {
-            let write = try profiles.writeSetup(target, intent: .restore)
+            let write = try profiles.writeSetup(target, intent: .restore, storing: before?.stored)
             finish(write, text: "Putting your earlier settings back.") { [self] result in
                 if !result.notRestored.isEmpty {
                     // A missing part keeps audio off until the system is loaded again; setup is refused meanwhile.
@@ -346,7 +383,8 @@ extension SystemSetupFlowModel {
         whenSettled { [self] in
             putBack(snapshot, earlierSetup) { [self] outcome in
                 if case .done = outcome {
-                    earlierSetup = SystemSetupEarlierSetup(setup: earlierSetup?.setup ?? SpeakerSetupState(), inEffect: true)
+                    earlierSetup = SystemSetupEarlierSetup(
+                        setup: earlierSetup?.setup ?? SpeakerSetupState(), stored: earlierSetup?.stored, inEffect: true)
                     persistSession()
                 }
                 left(outcome)
@@ -387,6 +425,13 @@ extension SystemSetupFlowModel {
 
     // MARK: Resume
 
+    /// The setup a run starts from, with nothing written yet.
+    func captureEarlierSetup() -> SystemSetupEarlierSetup {
+        SystemSetupEarlierSetup(
+            setup: .capture(engine: engine, profiles: profiles),
+            stored: (profiles.selectedSystemProfile?.state).map(SpeakerSetupState.init(stored:)), inEffect: true)
+    }
+
     /// What a saved session puts back. One saved before S6g and closed has put its settings back already.
     private func earlierSetup(of session: SystemSetupSession) -> SystemSetupEarlierSetup? {
         if let before = session.before { return before }
@@ -406,8 +451,7 @@ extension SystemSetupFlowModel {
         let settingsWereBack = earlierSetup?.inEffect == true
         if settingsWereBack {
             // The system may have been changed since; Cancel returns to it as it is now.
-            earlierSetup = SystemSetupEarlierSetup(
-                setup: SpeakerSetupState.capture(engine: engine, profiles: profiles), inEffect: true)
+            earlierSetup = captureEarlierSetup()
             saved.rebase(on: profiles.captureSystemState())
         }
         if saved.choices.outputUID == nil { saved.choices.outputUID = engine.selectedOutputDevice?.uid }
@@ -444,6 +488,10 @@ extension SystemSetupFlowModel {
         guard let arrangement = flow.choices.arrangement else { return true }
         let live = SpeakerSetupState.capture(engine: engine, profiles: profiles)
         let leader = arrangement.outputs.group.isSingleDevice ? flow.choices.outputUID : arrangement.outputs.group.leaderUID
-        return (live.arrangement.value ?? nil) == arrangement && (live.selectedOutputUID.value ?? nil) == leader
+        guard (live.arrangement.value ?? nil) == arrangement, (live.selectedOutputUID.value ?? nil) == leader else { return false }
+        guard flow.choices.crossoverHz != nil, let bass = live.bass.value, bass.enabled else { return true }
+        var chosen = bass
+        topologyPreset.writeCrossover(to: &chosen)
+        return chosen == bass
     }
 }
