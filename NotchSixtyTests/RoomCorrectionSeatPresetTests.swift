@@ -820,7 +820,8 @@ final class RoomCorrectionSeatPresetTests: XCTestCase {
         XCTAssertEqual(try current(me, rig).designID, me.designID)
         XCTAssertEqual(rig.projects.designs.count, count)
         XCTAssertNil(rig.projects.strengthResume)
-        try await rig.projects.setCorrectionStrength(0)
+        // E30 G43: the strength is back at 0, as what plays, and the next raise works at once.
+        XCTAssertEqual(rig.projects.correctionStrength, 0)
         try await rig.projects.setCorrectionStrength(0.7)
         XCTAssertTrue(rig.engine.roomCorrectionConfiguration.enabled)
         XCTAssertEqual(rig.projects.seatPresetStatus(try current(me, rig)), .playing)
@@ -946,10 +947,13 @@ final class RoomCorrectionSeatPresetTests: XCTestCase {
         XCTAssertEqual(rig.projects.seatPresetStatus(sofa), .playing)
     }
 
-    private func snapshots(_ rig: Rig) -> ConfigurationSnapshotService {
-        ConfigurationSnapshotService(
+    /// `everyday` off: a restore leaves the strength and a single device's arrangement as they are (E30 G41).
+    private func snapshots(_ rig: Rig, everyday: Bool = true) -> ConfigurationSnapshotService {
+        let service = ConfigurationSnapshotService(
             engine: rig.engine, profiles: rig.profiles,
             store: ConfigurationSnapshotStore(url: rig.root.appendingPathComponent("snapshots.json")))
+        service.everydayEnabled = everyday
+        return service
     }
 
     func testASnapshotWithAPresetMeasuredAgainIsRefused() async throws {
@@ -985,32 +989,44 @@ final class RoomCorrectionSeatPresetTests: XCTestCase {
         XCTAssertEqual(service.store.snapshots.count, count, "no 'Before restoring' is left", line: line)
     }
 
-    /// A restore does not put the strength back, so a preset made at another one would play while the slider says otherwise.
-    func testASnapshotWithAPresetOfAnotherStrengthIsRefused() async throws {
+    /// The preset comes back with the strength it was made at (E30 G41). With `e30.everyday` off a restore leaves the
+    /// strength, so the preset would play while the slider says otherwise: refused.
+    func testASnapshotWithAPresetOfAnotherStrengthBringsTheStrengthOrIsRefused() async throws {
         for multiDAC in [false, true] {
             flags.setEnabled(multiDAC, for: .multiDAC)
             let rig = try makeRig()
             rig.projects.connectSeatPresetLookups()
             let (me, sofa) = try await makePresets(rig)
-            let service = snapshots(rig)
+            let service = snapshots(rig), plain = snapshots(rig, everyday: false)
             try await rig.projects.useSeatPreset(id: sofa.id)
             let saved = service.save(named: "Evening")
+            plain.store.add(saved)
             try await rig.projects.useSeatPreset(id: me.id)
             try await rig.projects.setCorrectionStrength(0.5)
+            let half = rig.engine.roomCorrectionConfiguration
             try await assertOutOfDate(sofa, rig, says: "strength")
-            assertRestoreRefused(service, saved.id, rig, says: "The correction strength changed.")
+            assertRestoreRefused(plain, saved.id, rig, says: "The correction strength changed.")
             XCTAssertNil(ConfigurationSnapshotHash.resolve(
                 try XCTUnwrap(saved.correction), engine: rig.engine, profiles: rig.profiles), "nor in a comparison")
             // Switched off, the page is still at the new strength.
             try rig.profiles.setSelectedSystemRoomCorrectionEnabled(false)
-            assertRestoreRefused(service, saved.id, rig, says: "The correction strength changed.")
+            assertRestoreRefused(plain, saved.id, rig, says: "The correction strength changed.")
             try rig.profiles.setSelectedSystemRoomCorrectionEnabled(true)
-            // Back at the strength it was made at, it fits again.
-            try await rig.projects.setCorrectionStrength(1)
+
             XCTAssertEqual(service.refusals(for: saved), [])
-            _ = try service.restore(saved.id)
+            let before = try service.restore(saved.id)
             let filter = try XCTUnwrap(rig.design(sofa)).deploymentFilter()
             XCTAssertEqual(rig.engine.roomCorrectionConfiguration.filter, filter)
+            XCTAssertEqual(rig.projects.correctionStrength, 1)
+            XCTAssertEqual(rig.projects.seatPresetStatus(sofa), .playing)
+            XCTAssertEqual(rig.projects.installedDesign?.id, sofa.designID, "the page works on what plays")
+            // And back to the one it replaced, with its own strength.
+            _ = try service.restore(before.id)
+            XCTAssertEqual(rig.engine.roomCorrectionConfiguration, half)
+            XCTAssertEqual(rig.projects.correctionStrength, 0.5)
+            try await rig.projects.setCorrectionStrength(0.8)
+            XCTAssertEqual(rig.projects.installedDesign?.parameters.strength, 0.8, "the slider still works")
+            XCTAssertEqual(rig.projects.seatPresetStatus(try current(me, rig)), .playing)
         }
     }
 
@@ -1019,15 +1035,17 @@ final class RoomCorrectionSeatPresetTests: XCTestCase {
         let rig = try makeRig()
         rig.projects.connectSeatPresetLookups()
         let (_, sofa) = try await makePresets(rig)
-        let service = snapshots(rig)
+        let service = snapshots(rig), plain = snapshots(rig, everyday: false)
         try await rig.projects.useSeatPreset(id: sofa.id)
         let saved = service.save(named: "Evening")
+        plain.store.add(saved)
         try rig.profiles.setSelectedSystemRoomCorrectionEnabled(false)
-        XCTAssertEqual(service.refusals(for: saved), [])
+        XCTAssertEqual(plain.refusals(for: saved), [])
         try await rig.projects.setCorrectionStrength(0.5)
-        assertRestoreRefused(service, saved.id, rig, says: "The correction strength changed.")
+        assertRestoreRefused(plain, saved.id, rig, says: "The correction strength changed.")
+        XCTAssertEqual(service.refusals(for: saved), [], "E30 G41 brings the strength")
         _ = try await rig.projects.redesignSeatPreset(id: sofa.id)
-        assertRestoreRefused(service, saved.id, rig, says: "no longer the preset's")
+        for each in [service, plain] { assertRestoreRefused(each, saved.id, rig, says: "no longer the preset's") }
     }
 
     private static func arrangement(devices: [String] = ["out"]) -> SystemArrangement {
@@ -1065,24 +1083,29 @@ final class RoomCorrectionSeatPresetTests: XCTestCase {
         XCTAssertEqual(rig.projects.seatPresetSnapshotMatch(for: correction, restoring: saved.system), refused)
     }
 
-    func testASnapshotWithAPresetOfAnotherArrangementIsRefused() async throws {
+    func testASnapshotWithAPresetOfAnotherArrangementBringsTheArrangementOrIsRefused() async throws {
         for multiDAC in [false, true] {
             flags.setEnabled(multiDAC, for: .multiDAC)
             let rig = try makeRig()
             rig.projects.connectSeatPresetLookups()
             let (me, sofa) = try await makePresets(rig)
-            let service = snapshots(rig)
+            let service = snapshots(rig), off = snapshots(rig, everyday: false)
             try await rig.projects.useSeatPreset(id: sofa.id)
             let saved = service.save(named: "Evening")
+            off.store.add(saved)
             try await rig.projects.useSeatPreset(id: me.id)
             var state = try XCTUnwrap(rig.profiles.selectedSystemProfile?.state)
             let plain = state
             state.systemArrangement = Self.arrangement()
             try rig.profiles.storeSelectedSystemState(state)
             try await assertOutOfDate(sofa, rig, says: "The speaker arrangement changed.")
-            assertRestoreRefused(service, saved.id, rig, says: "The speaker arrangement changed.")
+            assertRestoreRefused(off, saved.id, rig, says: "The speaker arrangement changed.")
+            // E30 G41: the restore puts back the arrangement of a single device (here: none).
+            _ = try service.restore(saved.id)
+            XCTAssertNil(rig.profiles.selectedSystemProfile?.state.systemArrangement)
+            XCTAssertEqual(rig.projects.seatPresetStatus(sofa), .playing)
             try rig.profiles.storeSelectedSystemState(plain)
-            XCTAssertEqual(service.refusals(for: saved), [], "put back, it fits again")
+            XCTAssertEqual(off.refusals(for: saved), [], "put back, it fits again")
         }
     }
 

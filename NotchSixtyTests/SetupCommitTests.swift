@@ -821,6 +821,38 @@ final class SetupCommitTests: XCTestCase {
         }
     }
 
+    /// E30 G43: a new strength that still designs is not the one of the correction that plays. A restore whose start fails
+    /// ends that change and goes back to the strength of the correction; one refused before anything is stored leaves it.
+    func testAFailedRestoreDuringAStrengthChangeGoesBackToTheStrengthThatPlays() async throws {
+        for refusedAtOnce in [false, true] {
+            let (app, _) = try await playing(Self.rows[0])
+            let service = snapshots(app)
+            app.profiles.setSelectedSystemCorrectionStrength(0.25)
+            let saved = service.save(named: "One device")
+            _ = await app.profiles.commit(Self.toSpread)
+            let systemID = try XCTUnwrap(app.profiles.selectedSystemProfileID)
+            app.profiles.setSelectedSystemCorrectionStrength(0.5)
+            app.profiles.strengthUnsettled[systemID] = .init(
+                changeID: UUID(), settled: 0.8, restores: app.profiles.correctionRestoreCount)
+            if refusedAtOnce {
+                var refused = false  // once: the way back works
+                app.engine.transport.setupWriteObserverForTesting = { step in
+                    guard step == "room correction", !refused else { return }
+                    refused = true
+                    throw Injected()
+                }
+            } else { _ = installStart(app, failing: 1) }
+            do {
+                _ = try await service.restoreOffMain(saved.id)
+                XCTFail("not refused")
+            } catch {}
+            XCTAssertEqual(app.profiles.selectedSystemProfile?.state.correctionStrength, refusedAtOnce ? 0.5 : 0.8)
+            XCTAssertEqual(app.engine.lifecycleState, .running)
+            app.engine.transport.setupWriteObserverForTesting = nil
+            app.engine.stop()
+        }
+    }
+
     func testASnapshotRestoreRefusedAtAnyWriteLeavesTheEarlierSetupPlaying() async throws {
         let (probe, _) = try await playing(Self.rows[0])
         let saved = snapshots(probe).save(named: "One device")

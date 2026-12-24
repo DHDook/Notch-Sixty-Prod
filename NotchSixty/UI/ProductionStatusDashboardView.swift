@@ -50,7 +50,7 @@ extension DashboardInputs {
         engine: AudioIOEngine,
         profiles: ProductProfileController,
         history: SessionEventHistory,
-        telemetry: DashboardTelemetry,
+        telemetry: DashboardTelemetry, rateModel: OutputSampleRatePickerModel? = nil,
         failsafeMessage: String?,
         resumeNote: String? = nil,
         overloadNotice: String? = nil,
@@ -118,7 +118,7 @@ extension DashboardInputs {
         }
         i.acousticsStatus = acousticsStatus
         // The Playback row explains a refused rate and offers the way out, so it is not said twice.
-        let rateExplained = FeatureFlags().isEnabled(.everyday) && OutputRateChoiceModel.explainsLastError(of: engine)
+        let rateExplained = FeatureFlags().isEnabled(.everyday) && rateModel.map { OutputRateChoiceModel.explainsLastError(of: engine, rateModel: $0) } == true
         i.lastError = rateExplained ? nil : engine.lastErrorDescription
         i.failsafeMessage = failsafeMessage
         i.resumeNote = resumeNote
@@ -168,10 +168,12 @@ struct ProductionStatusDashboardView: View {
     @AppStorage(PreferenceKeys.Application.dashboardEventsDismissedThrough)
     private var eventsDismissedThrough = 0.0
     @State private var telemetry = DashboardTelemetry()
+    /// Shared by the Playback row and the attention list, so both go by one reading of the rate (E30 G40).
+    @State private var rateModel = OutputSampleRatePickerModel()
 
     private var state: DashboardState {
         DashboardModel.make(DashboardInputs.make(
-            engine: engine, profiles: profiles, history: history, telemetry: telemetry,
+            engine: engine, profiles: profiles, history: history, telemetry: telemetry, rateModel: rateModel,
             failsafeMessage: failsafeMessage,
             resumeNote: resume.skippedReason?.message,
             overloadNotice: overloadNotice ?? overload?.status.notice,
@@ -193,7 +195,7 @@ struct ProductionStatusDashboardView: View {
                 entryCard
                 StereoSignatureVUMeterPanel(engine: engine)
                 if !FeatureFlags().isEnabled(.vuFaceplate) { loudnessLine }
-                ProductionPlaybackControlsRow(engine: engine)
+                ProductionPlaybackControlsRow(engine: engine, rateModel: rateModel)
                 healthStrip(state.health)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: DesignSpacing.l.pt)], spacing: DesignSpacing.l.pt) {
                     ForEach(state.cards) { card in cardView(card) }

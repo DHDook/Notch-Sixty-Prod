@@ -33,12 +33,16 @@ struct OutputRateChoiceModel: Equatable {
             followsPlayerRate: followsPlayerRate)
     }
 
-    /// The engine's last error is the start refusal the warning beside the Dashboard's rate picker already explains.
+    /// The engine's last error is a start refusal that the warning beside the Dashboard's rate picker explains right now.
+    /// The warning and this answer come from the same reading of the rate, so one of the two is always shown (G40).
     @MainActor
-    static func explainsLastError(of engine: AudioIOEngine) -> Bool {
-        guard let device = engine.selectedOutputDevice, device.nominalSampleRate > maximum else { return false }
-        return engine.lastErrorDescription == CoreAudioTransportError.sampleRateAboveSupportedMaximum(
-            rate: device.nominalSampleRate, maximum: maximum).localizedDescription
+    static func explainsLastError(of engine: AudioIOEngine, rateModel: OutputSampleRatePickerModel) -> Bool {
+        guard let device = engine.selectedOutputDevice, make(engine: engine, rateModel: rateModel)?.warning != nil else { return false }
+        // The refusal names the rate the engine's list had, which a change made elsewhere can have left behind.
+        return Set([device.nominalSampleRate, rateModel.current ?? 0]).contains { rate in
+            rate > maximum && engine.lastErrorDescription == CoreAudioTransportError.sampleRateAboveSupportedMaximum(
+                rate: rate, maximum: maximum).localizedDescription
+        }
     }
 
     static func make(

@@ -88,7 +88,7 @@ struct ProductionBlindListeningWorkspace: View {
                 Label(errorMessage, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(StatusLevel.attention.color)
                     .font(DesignType.caption.font)
-                    .textSelection(.enabled)
+                    .selectableText(errorMessage)
             }
         }
         .onReceive(tick) { _ in filePlayer?.tick() }

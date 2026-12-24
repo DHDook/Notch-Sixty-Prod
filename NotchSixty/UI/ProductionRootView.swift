@@ -1081,7 +1081,7 @@ private struct ProductSafeLaunchSheet: View {
                 )
                 .font(.callout)
                 .foregroundStyle(.red)
-                .textSelection(.enabled)
+                .selectableText(actionError)
             }
         }
         .padding(24)
@@ -1670,7 +1670,7 @@ struct ProductionActionErrorBanner: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Label(message, systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
-                    .textSelection(.enabled)
+                    .selectableText(message)
                 Spacer(minLength: 8)
                 Button {
                     self.message = nil

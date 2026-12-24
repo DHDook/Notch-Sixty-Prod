@@ -60,6 +60,12 @@ enum OutputSampleRateError: Error, Equatable, LocalizedError {
     case companionLacksRate(Double, device: String)
     /// E30 S6: the engine is starting, rebuilding or recovering, another rate change is in flight, or the output changed.
     case busy
+    /// E30 G30: a measurement, a level session or a test signal is using the output.
+    case outputInUse
+    /// E30 G30, the other way round: a measurement was started while the device's rate was being changed.
+    case rateChanging
+    /// E30 G35: a speaker setup change has playback stopped between its stop and its start.
+    case setupChanging
 
     var errorDescription: String? {
         switch self {
@@ -74,6 +80,12 @@ enum OutputSampleRateError: Error, Equatable, LocalizedError {
             return "\(device) plays in this setup and does not offer \(OutputSampleRateList.label(rate)). The sample rate was not changed."
         case .busy:
             return "The output is busy. The sample rate was not changed; try again in a moment."
+        case .outputInUse:
+            return "A measurement or test signal is using the output. The sample rate was not changed; finish or stop it first."
+        case .rateChanging:
+            return "The output's sample rate is being changed. Try again in a moment."
+        case .setupChanging:
+            return "A speaker setup change is being applied. The sample rate was not changed; try again when it is done."
         }
     }
 }
