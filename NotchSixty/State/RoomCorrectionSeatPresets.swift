@@ -435,8 +435,9 @@ extension RoomCorrectionProjectController {
     /// The stored preset design a configuration snapshot names, so a snapshot taken while one preset played can still
     /// be restored or compared after a switch to another; nil when it names no preset or names what plays now. A preset
     /// that no longer fits is named with the reasons, and the restore is refused. The output, crossover and trims come
-    /// with the snapshot, so they are not compared. A restore leaves the strength as it is (E30 G41), and brings the arrangement only with an
-    /// output group: those must be what the design was made at. `restoring` is the snapshot's system; nil, a comparison.
+    /// with the snapshot, so they are not compared. A restore leaves the strength as it is (E30 G41), and brings the
+    /// arrangement only with an output group: those must be what the design was made at. `restoring` is the snapshot's
+    /// system; nil, a comparison.
     func seatPresetSnapshotMatch(
         for reference: ConfigurationSnapshotCorrection, restoring system: PlaybackSystemState?
     ) -> SeatPresetSnapshotMatch? {
