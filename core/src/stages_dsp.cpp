@@ -1149,6 +1149,17 @@ float dnNoiseDb(const DnView &V) {
     return static_cast<float>(10.0 * std::log10(std::max(sum, 1e-20)));
 }
 
+// Readback only: -20 log10(g) of a normal g in (0, 1], within 4e-5 dB, without a library log for each bin of a frame.
+// ln m = 2 atanh((m - 1) / (m + 1)), three terms, for m in [sqrt(1/2), sqrt(2)).
+inline float dnReductionDb(float g) N60_RT_NONBLOCKING {
+    const uint32_t bits = floatToBits(g);
+    const uint32_t shift = bits - 0x3f3504f3u;                     // sqrt(1/2)
+    const float e = static_cast<float>(static_cast<int32_t>(shift) >> 23);
+    const float m = bitsToFloat((shift & 0x007fffffu) + 0x3f3504f3u);
+    const float t = (m - 1.0f) / (m + 1.0f), t2 = t * t;
+    return -8.685889638f * (e * 0.693147181f + 2.0f * t * (1.0f + t2 * (1.0f / 3.0f + t2 * 0.2f)));
+}
+
 void dnFrame(SnapHeader *h, const StageRec &r, DnView &V, const float *p, const DnTuning &T,
              uint8_t *const *laneBase, uint32_t nLanes) {
     DnShared &S = *V.s;
@@ -1231,7 +1242,7 @@ void dnFrame(SnapHeader *h, const StageRec &r, DnView &V, const float *p, const 
         V.smooth[b] = gain;
         least = std::min(least, gain);
         power += static_cast<double>(V.linked[b]);
-        if (gain < 1.0f) takenDb += -20.0 * std::log10(static_cast<double>(std::max(gain, 1e-9f))) * static_cast<double>(V.linked[b]);
+        takenDb += static_cast<double>(dnReductionDb(gain)) * static_cast<double>(V.linked[b]);
         V.prevEnh[b] = V.linked[b] * gain * gain;
         for (uint32_t l = 0; l < nLanes; ++l) {
             spec[l][b].re *= gain;
