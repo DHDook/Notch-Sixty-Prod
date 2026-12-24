@@ -667,8 +667,6 @@ final class SetupSystemBindingTests: XCTestCase {
         whole.cancel()
     }
 
-    /// The app ends, without Close, while another system is selected and part of the trial is back: the next resume puts all
-    /// of it back, not only the stages that were still waiting.
     /// E39 S6g: Close while the resume is still putting the speakers in use. The kept measurements are the run's only ones.
     func testCloseWhileAResumeStartsPlaybackKeepsTheMeasurements() async throws {
         let label = "close during a resume"
@@ -715,6 +713,8 @@ final class SetupSystemBindingTests: XCTestCase {
         XCTAssertEqual(c.stored(c.own), between, label)
     }
 
+    /// The app ends, without Close, while another system is selected and part of the trial is back: the next resume puts all
+    /// of it back, not only the stages that were still waiting.
     func testAResumedTrialInterruptedByAQuitIsWholeAtTheNextResume() async throws {
         for shape in Shape.allCases {
             for applied in 1...2 {

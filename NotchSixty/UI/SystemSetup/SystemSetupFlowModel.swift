@@ -240,10 +240,18 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             listed: listedSteps, from: step, seats: max(flow.choices.seatNames.count, calibration.seats.count)))
     }
 
+    /// The crossover controls write the preset; it is in use from the next Next on Speakers.
+    private var crossoverIsPending: Bool {
+        guard outputGroupsEnabled, let hz = flow.choices.crossoverHz else { return false }
+        return hz != topologyPreset.crossoverHz
+            || (flow.choices.crossoverSlope ?? topologyPreset.slope) != topologyPreset.slope
+            || (flow.choices.crossoverPhase ?? topologyPreset.phase) != topologyPreset.phase
+    }
+
     /// Opens a finished step from the list.
     func open(_ target: SystemSetupStep) {
         guard !isReapplying, !isVerifying, !isChangingSetup else { return }
-        if speakersPending, target.index > SystemSetupStep.topology.index {
+        if speakersPending || crossoverIsPending, target.index > SystemSetupStep.topology.index {
             message = "The speakers have changed. Press Next on the Speakers step first, so that they are in use."
             return
         }
@@ -1277,6 +1285,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             return
         }
         topologyPreset.crossoverHz = target.frequencyHz
+        if outputGroupsEnabled { noteCrossoverChoices() }
         flow.choices.crossoverHz = target.frequencyHz
         computeBass()
         await crossoverSuggestionTask?.value

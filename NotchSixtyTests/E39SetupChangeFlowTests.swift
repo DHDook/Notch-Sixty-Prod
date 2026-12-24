@@ -402,6 +402,135 @@ final class E39SetupChangeFlowTests: XCTestCase {
         }
     }
 
+    /// The level, delay and polarity of left, right and the subwoofer, in whichever form the setup in use holds them.
+    private func levels(_ app: App) -> [String] {
+        func text(_ trim: Double, _ delay: Double, _ inverted: Bool) -> String { "\(trim) dB, \(delay) ms, \(inverted)" }
+        if let routing = app.engine.speakerRoutingConfiguration, routing.enabled {
+            return routing.speakers.map { text($0.ways[0].trimDB, $0.ways[0].delayMilliseconds, $0.ways[0].polarityInverted) }
+        }
+        if let profile = app.engine.outputDeviceProfileConfiguration, profile.enabled {
+            return profile.speakerAssignments.map {
+                let own = $0.calibration ?? SemanticSpeakerCalibration()
+                return text(own.trimDB, own.delayMilliseconds, own.polarityInverted)
+            } + profile.subwooferAssignments.map {
+                let own = $0.calibration ?? PhysicalSubwooferCalibration()
+                return text(own.gainDB, own.delayMilliseconds, own.polarityInverted)
+            }
+        }
+        let feeds = (SpeakerSetupState.capture(engine: app.engine, profiles: app.profiles).stereoAlignment.value ?? nil)
+            ?? StereoBassAlignment()
+        return [feeds.left, feeds.right].map { text($0.trimDB, $0.delayMs, $0.polarityInverted) }
+    }
+
+    /// Joining or leaving a group changes the form the trims are held in, not what plays.
+    func testNextKeepsTheTrimsWhenOneDeviceBecomesAGroupAtEveryRate() async throws {
+        for rate in Self.rates {
+            for moves in [false, true] {
+                try reset()
+                let label = "\(rate) Hz, subwoofer moves \(moves)"
+                let app = try launch(rate: rate)
+                try await prepare(.stereoSub, app)
+                var profile = try XCTUnwrap(app.engine.outputDeviceProfileConfiguration)
+                var right = SemanticSpeakerCalibration(), sub = PhysicalSubwooferCalibration()
+                right.trimDB = -2.5
+                right.delayMilliseconds = 1.25
+                sub.gainDB = -8
+                sub.delayMilliseconds = 2
+                sub.polarityInverted = true
+                profile.speakerAssignments[1].calibration = right
+                profile.subwooferAssignments[0].calibration = sub
+                try app.profiles.replaceSelectedSystemOutputDeviceProfile(profile)
+                let before = seen(app)
+                XCTAssertEqual(levels(app), ["0.0 dB, 0.0 ms, false", "-2.5 dB, 1.25 ms, false", "-8.0 dB, 2.0 ms, true"], label)
+                let own = Self.ep("dac", 2)
+                choose(moves ? .group : .sameOutputs, app, label)
+                if !moves { app.model.chooseSubOutput(index: 0, endpoint: own) }
+                app.model.next()
+                XCTAssertEqual(app.model.step, .microphone, "\(label): \(app.model.message ?? "")")
+                XCTAssertNotNil(app.engine.activeOutputGroup, label)
+                XCTAssertEqual(levels(app), [
+                    "0.0 dB, 0.0 ms, false", "-2.5 dB, 1.25 ms, false", moves ? "-8.0 dB, 0.0 ms, false" : "-8.0 dB, 2.0 ms, true",
+                ], label)
+                let after = levels(app)
+                XCTAssertEqual(levels(try launch(rate: rate)), after, "\(label): a relaunch has them too")
+                app.model.cancel()
+                XCTAssertEqual(seen(app), before, label)
+            }
+        }
+    }
+
+    func testNextKeepsTheFeedTrimsWhenTwoChannelStereoBecomesAGroup() async throws {
+        try reset()
+        let app = try launch()
+        let base = app.profiles.captureSystemState()
+        var stereo = SystemArrangement(
+            outputs: SystemOutputs(deviceUID: "dac", detectedChannelCount: 8, channelsInUse: 2),
+            speakers: [ArrangedSpeaker(role: .frontLeft, feed: .direct(Self.ep("dac", 0))),
+                       ArrangedSpeaker(role: .frontRight, feed: .direct(Self.ep("dac", 1)))])
+        stereo.stereoAlignment = StereoBassAlignment(
+            left: SpeakerFeedCalibration(trimDB: -4, delayMs: 0.5), right: SpeakerFeedCalibration(trimDB: -1, polarityInverted: true))
+        try SystemArrangementApplier.apply(
+            stereo, base: base, topologyPreset: .current(from: base), profiles: app.profiles, engine: app.engine)
+        let before = seen(app)
+        XCTAssertEqual(levels(app), ["-4.0 dB, 0.5 ms, false", "-1.0 dB, 0.0 ms, true"])
+        choose(.group, app, "feeds")
+        app.model.next()
+        XCTAssertEqual(app.model.step, .microphone, app.model.message ?? "")
+        XCTAssertEqual(levels(app), ["-4.0 dB, 0.5 ms, false", "-1.0 dB, 0.0 ms, true", "0.0 dB, 0.0 ms, false"])
+        app.model.cancel()
+        XCTAssertEqual(seen(app), before)
+    }
+
+    func testNextKeepsTheTrimsWhenAGroupBecomesOneDeviceAtEveryRate() async throws {
+        for rate in Self.rates {
+            for channels in [2, 3] {
+                try reset()
+                let label = "\(rate) Hz, \(channels) channels"
+                let app = try launch(rate: rate)
+                try await prepare(.tunedGroup, app)
+                let before = seen(app)
+                app.model.begin(preset: .full)
+                app.model.chooseOutput(uid: "dac")
+                app.model.removeOutputDevice(uid: "other")
+                app.model.chooseChannelCount(channels)
+                app.model.next()
+                if channels == 3 { app.model.chooseBass(.dspToSubOutputs) }
+                app.model.next()
+                XCTAssertEqual(app.model.step, .microphone, "\(label): \(app.model.message ?? "")")
+                XCTAssertNil(app.engine.activeOutputGroup, label)
+                XCTAssertNil(app.engine.speakerRoutingConfiguration, label)
+                let kept = ["0.0 dB, 0.0 ms, false", "-2.5 dB, 1.25 ms, false"] + (channels == 3 ? ["-7.0 dB, 0.0 ms, false"] : [])
+                XCTAssertEqual(levels(app), kept, label)
+                XCTAssertEqual(levels(try launch(rate: rate)), kept, "\(label): a relaunch has them too")
+                app.model.cancel()
+                XCTAssertEqual(seen(app), before, label)
+            }
+        }
+    }
+
+    /// The Alignment step's levels are in use by then. Next on Speakers again must not go back to the louder ones from before
+    /// the run.
+    func testNextAgainKeepsTheLevelsAppliedInThisRun() async throws {
+        try reset()
+        let app = try launch()
+        try await prepare(.tunedGroup, app)
+        let before = seen(app)
+        choose(.sameOutputs, app, "again")
+        app.model.next()
+        XCTAssertEqual(app.model.step, .microphone, app.model.message ?? "")
+        var aligned = try XCTUnwrap(app.engine.speakerRoutingConfiguration)
+        aligned.speakers[0].ways[0].trimDB = -6
+        aligned.speakers[2].ways[0].trimDB = -14
+        try app.profiles.replaceSelectedSystemSpeakerRouting(aligned)
+        app.model.back()
+        app.model.topologyPreset.crossoverHz = 100
+        app.model.next()
+        XCTAssertEqual(app.model.step, .microphone, app.model.message ?? "")
+        XCTAssertEqual(trims(app.engine.speakerRoutingConfiguration), [-6, -2.5, -14])
+        app.model.cancel()
+        XCTAssertEqual(seen(app), before)
+    }
+
     /// What plays can differ from what is stored when setup opens. Cancel and Close give each back, also from another system.
     func testCancelGivesBackTheStoredSetupWhenAnotherOnePlayed() async throws {
         for closes in [false, true] {
