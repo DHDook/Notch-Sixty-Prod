@@ -107,7 +107,7 @@ extension AudioIOEngine {
         }
         let program = try makeUnifiedProgramDSP(
             sampleRate: sampleRate, shape: shape, virtualSpeakers: false,
-            subwooferCount: Int(routePlan.subwooferCount), inputs: inputs)
+            subwooferCount: Int(routePlan.subwooferCount), inputs: inputs, routePlan: routePlan)
         // The routing's sub sources decide the sub lanes; bass management supplies their crossover and trims.
         var bass = renderBassManagementConfiguration(inputs.bass)
         bass.enabled = routePlan.subwooferCount > 0
@@ -271,7 +271,7 @@ extension AudioIOEngine {
         }
         let programDSP = try makeUnifiedProgramDSP(
             sampleRate: output.nominalSampleRate, shape: shape, virtualSpeakers: false,
-            subwooferCount: Int(routePlan.subwooferCount), foldStereoCrossover: foldsCrossover)
+            subwooferCount: Int(routePlan.subwooferCount), foldStereoCrossover: foldsCrossover, routePlan: routePlan)
         var graphConfiguration: UnifiedGraphConfiguration
         switch UnifiedGraphTranslator.nChannelEligibility(
             routePlan: routePlan,
@@ -723,6 +723,7 @@ extension AudioIOEngine {
 
     func handleDeviceListChanged() {
         do { try refreshOutputDevices() } catch { return }
+        defer { takeBackOtherReturns() }  // E30 G54
         guard let selectedUID = outputGroupReferenceUID ?? routeConfiguration.selectedOutputUID else { return retryPendingExclusiveRestore() }
         let selectedIsPresent = outputDevices.contains { $0.uid == selectedUID }
         let groupComplete = absentGroupMemberUIDs().isEmpty  // E39 S5: any missing member stops the whole group

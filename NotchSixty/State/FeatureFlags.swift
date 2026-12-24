@@ -860,11 +860,12 @@ extension FeatureFlag {
 
     /// E30 (everyday listening): Playback Adaptation on its own Playback-group page after Dynamics, with the guided quiet
     /// baseline (stored with its microphone and band spectrum) from S1, and the later E30 slices. Swift only; the engine
-    /// never reads it. Off: Playback Adaptation stays on the Active Acoustics page as before.
+    /// never reads it. Off: Playback Adaptation stays on the Active Acoustics page as before. Graduated in S7 part 4.
     static let everyday = FeatureFlag(
         id: "e30.everyday",
         title: "Everyday listening",
-        epic: "E30"
+        epic: "E30",
+        graduated: true
     )
 
     /// E39: Multi-DAC output groups. One output built from up to eight devices with one clock leader, edited as one

@@ -145,15 +145,19 @@ extension AudioIOEngine {
     }
 
     /// Writes `cap` to the channels above it, a little lower each time while the device still reads louder; returns the last
-    /// reading.
-    func bringingDown(_ snapshot: MasterVolumeDeviceSnapshot, to cap: Double, output: AudioOutputDevice) -> MasterVolumeDeviceSnapshot {
+    /// reading. `onlyIfNear` (E30 G56): only a reading just above `cap` can be a device that rounds up; one further away has
+    /// not followed yet, or is on its way, and lower writes would only end it below `cap`.
+    func bringingDown(
+        _ snapshot: MasterVolumeDeviceSnapshot, to cap: Double, output: AudioOutputDevice, onlyIfNear: Bool = false
+    ) -> MasterVolumeDeviceSnapshot {
         let highest = cap + VolumeSafetyState.deviceTolerance
         var target = cap, latest = snapshot
         for attempt in 1...4 {
             try? masterVolumeController.lowerVolume(above: highest, to: target, deviceID: output.deviceID)
             guard let after = try? masterVolumeController.inspect(deviceID: output.deviceID) else { break }
             latest = after
-            if (after.loudestLevel ?? after.level ?? 1) <= highest { break }
+            let loudest = after.loudestLevel ?? after.level ?? 1
+            if loudest <= highest || (onlyIfNear && loudest > highest + VolumeSafetyState.roundingStep) { break }
             target = max(0, target - Double(attempt) / 64)
         }
         return latest
@@ -182,7 +186,8 @@ extension AudioIOEngine {
     /// starts at the level that is allowed now.
     func applyVolumeSafetyBeforeBuild() {
         guard volumeSafety.isEnabled else { return }
-        askReturnAgain(of: selectedOutputDevice?.uid)
+        for uid in volumeSafety.returnsToUndo.keys { askReturnAgain(of: uid) }
+        takeBackOtherReturns()  // E30 G54
         guard !exclusiveRestorePendingForSelectedOutput, !exclusiveHoldProtectsSelectedOutput else { return }
         volumeSafety.refusedDeviceLevel = nil
         prepareVolumeSafety()

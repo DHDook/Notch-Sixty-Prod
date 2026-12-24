@@ -1263,6 +1263,39 @@ final class RoomCorrectionSeatPresetTests: XCTestCase {
         XCTAssertEqual(rig.projects.seatPresetStatus(moved), .playing, "on brings the stored correction")
     }
 
+    /// E30 G52: a restore brings back the design of the earlier strength, and the preset stands for that one: choosing it
+    /// again plays what was restored. Back at the later strength it stands for the later design.
+    func testAfterARestoreThePresetStandsForTheDesignThatPlaysAtEveryRate() async throws {
+        for rate in [44_100.0, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000] {
+            let rig = try makeRig(rate: rate)
+            rig.projects.connectSeatPresetLookups()
+            rig.projects.everydayEnabled = true
+            let service = snapshots(rig)
+            rig.projects.connectSnapshots(service.store)
+            let (me, sofa) = try await makePresets(rig)
+            try await rig.projects.useSeatPreset(id: me.id)
+            let full = rig.playing, saved = service.save(named: "Full")
+            try await rig.projects.setCorrectionStrength(0.5)
+            let half = rig.playing, later = try current(me, rig)
+            XCTAssertNotEqual(half, full, "\(rate)")
+            let before = try service.restore(saved.id)
+            XCTAssertEqual(rig.playing, full, "\(rate)")
+            let standing = try current(me, rig)
+            XCTAssertEqual(standing.designID, me.designID, "\(rate)")
+            XCTAssertEqual(rig.projects.seatPresetStatus(standing), .playing, "\(rate)")
+            XCTAssertEqual(rig.projects.project?.storedSeatPresets.first { $0.id == me.id }?.designID, later.designID, "nothing was stored")
+            try await rig.projects.useSeatPreset(id: me.id)
+            XCTAssertEqual(rig.playing, full, "chosen again, \(rate)")
+            XCTAssertEqual(rig.projects.correctionStrength, 1, "\(rate)")
+            try await rig.projects.useSeatPreset(id: sofa.id)
+            try await rig.projects.useSeatPreset(id: me.id)
+            XCTAssertEqual(rig.playing, full, "and after another seat, \(rate)")
+            _ = try service.restore(before.id)
+            XCTAssertEqual(rig.playing, half, "\(rate)")
+            XCTAssertEqual(try current(me, rig).designID, later.designID, "\(rate)")
+        }
+    }
+
     // MARK: Undo
 
     func testUndoIsRefusedWhenTheMeasurementsOrTheStrengthChangedSince() async throws {

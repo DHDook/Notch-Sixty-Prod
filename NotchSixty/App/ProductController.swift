@@ -538,7 +538,13 @@ final class ProductController: @MainActor ObservableObject {
         let coordinator = ProcessingOffSilenceCoordinator(
             flagEnabled: FeatureFlags().isEnabled(.silenceWhenOff), defaults: defaults)
         // A silent start stages the plug-in rack exactly as Start does, so Start later resumes with no rebuild.
-        coordinator.startSilent = { [weak self] in try await self?.startProcessing(silentWhileOff: true) }
+        // A refused one takes a louder volume back as every start does (E30 G55); one that works leaves that to a later Start.
+        coordinator.startSilent = { [weak self] in
+            do { try await self?.startProcessing(silentWhileOff: true) } catch {
+                self?.profiles.undoSystemVolumeAfterRefusedStart()
+                throw error
+            }
+        }
         coordinator.attach(to: audioEngine)
         // E36 S8: the virtual driver path honours the same policy: silence, or forward the ring at the app's volume.
         coordinator.addPath(DriverProcessingOffPath { [weak self] gain in self?.audioEngine.setDriverForwardGain(gain) })

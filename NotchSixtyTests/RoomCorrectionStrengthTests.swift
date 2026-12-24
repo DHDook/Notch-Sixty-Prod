@@ -286,6 +286,27 @@ final class RoomCorrectionStrengthTests: XCTestCase {
         }
     }
 
+    /// E30 G50: the guided setup's choice is the later one. A page change that still designs installs nothing afterwards and
+    /// puts no strength back, whether its design works or fails.
+    func testTheGuidedSetupsStrengthReplacesAPageChangeThatStillDesigns() async throws {
+        for fails in [false, true] {
+            let (controller, gate, design) = try await playing(presets: false)
+            let before = controller.profiles.engine.roomCorrectionConfiguration
+            gate.failure = fails ? RoomCorrectionProjectControllerError.designInputsChanged : nil
+            gate.arm()
+            let page = Task { @MainActor in try await controller.setCorrectionStrength(0.4) }
+            try await until("the page's change is checked") { gate.held == 1 }
+            controller.replaceStrengthChange()  // as `SystemSetupFlowModel.setCorrectionStrength` does
+            controller.profiles.setSelectedSystemCorrectionStrength(0.7)
+            gate.open()
+            _ = try? await page.value
+            XCTAssertEqual(controller.correctionStrength, 0.7, "fails \(fails)")
+            XCTAssertEqual(controller.profiles.engine.roomCorrectionConfiguration, before, "fails \(fails)")
+            XCTAssertEqual(controller.installedDesign?.id, design.id)
+            XCTAssertTrue(controller.profiles.strengthUnsettled.isEmpty)
+        }
+    }
+
     /// Two quick raises that both fail go back to 0, not to the strength between them.
     func testAFailedRaiseGoesBackToWhatPlaysAndTheNextOneWorks() async throws {
         struct Broken: LocalizedError { var errorDescription: String? { "No room on the disk." } }

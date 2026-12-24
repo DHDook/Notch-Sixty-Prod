@@ -167,4 +167,25 @@ final class CorrectionFreshnessTests: XCTestCase {
     func testRowFitsAt1280x800() { assertRowFits(width: 1_280, height: 800) }
 
     func testRowFitsAt1920x1000() { assertRowFits(width: 1_920, height: 1_000) }
+
+    /// G6: the menu stays inside the page and the note follows the stored choice while the row is on show, at both sizes.
+    func testTheNoteFollowsTheReminderOnTheHostedRow() {
+        for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {
+            UserDefaults.standard.set(0, forKey: CorrectionFreshnessSettings.defaultsKey)
+            let page = HostedPage(
+                RoomCorrectionFreshnessRow(summary: summary(context: context("elsewhere")), profiles: makeProfiles()), size: size)
+            XCTAssertEqual(page.drawnControls.count, 1, "the reminder menu")
+            for months in [0, 3, 6, 0] {
+                UserDefaults.standard.set(months, forKey: CorrectionFreshnessSettings.defaultsKey)
+                page.settle()
+                let note = page.selectableTexts.first { $0.text.hasPrefix("This room correction may be out of date") }
+                XCTAssertEqual(note != nil, months > 0, "\(months) months")
+                for view in page.drawnControls + (note.map { [$0.view] } ?? []) {
+                    let frame = page.frame(view)
+                    XCTAssertGreaterThanOrEqual(frame.minX, 0)
+                    XCTAssertLessThanOrEqual(frame.maxX, size.width)
+                }
+            }
+        }
+    }
 }

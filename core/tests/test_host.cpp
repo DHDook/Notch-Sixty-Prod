@@ -367,9 +367,74 @@ static void testNoAlloc() {
     n60_graph_retire(g);
 }
 
+// E30 G23: a volume step up on a graph whose contour is taking its bass boost off. The bass must not pass the level it is
+// heading for by more than 1 dB, with the boost reserved by a headroom stage and without.
+static double riseOvershootDb(double rate, float lowSeat, float maxBoost, bool reserve, uint32_t factor) {
+    float loud[34] = {0, 0, -20, 10, 0.5f, 2, 1, 1, 1, 2, 80, maxBoost, 3, 1, 0, 0, 300, 3500, 6, 3, 9, 200, 80, 600,
+                      -60, 3, 7, 12, 800, 0.1f, 0.5f, 0.3f, 0, lowSeat};
+    const float boost = std::fmin(maxBoost, (80.0f - lowSeat) * 0.25f);
+    float trim = reserve ? std::pow(10.0f, -boost / 20.0f) : 1.0f;
+    n60_stage_desc stages[2];
+    std::memset(stages, 0, sizeof stages);
+    for (n60_stage_desc &d : stages) d.structSize = sizeof d;
+    stages[0].kind = N60_STAGE_GAIN; stages[0].stageId = 4; stages[0].laneA = N60_LANE_ALL; stages[0].params = &trim; stages[0].paramCount = 1;
+    stages[1].kind = N60_STAGE_LOUDNESS; stages[1].stageId = 5; stages[1].laneB = 1; stages[1].params = loud; stages[1].paramCount = 34;
+    n60_graph_desc desc;
+    std::memset(&desc, 0, sizeof desc);
+    desc.structSize = sizeof desc; desc.abiVersion = N60_GRAPH_ABI_VERSION; desc.sampleRate = rate; desc.maxBlockFrames = kMaxBlock;
+    desc.inputChannels = desc.outputChannels = 2; desc.stages = stages; desc.stageCount = 2;
+    n60_graph *g = nullptr;
+    CHECK(n60_graph_build(&desc, &g) == N60_STATUS_OK, "contour graph at %.0f", rate);
+    if (g == nullptr) return 99;
+    n60_host host;
+    n60_host_init(&host, rate, kMaxBlock);
+    n60_host_ramp ramp{};
+    n60_host_ramp_set(&ramp, std::pow(10.0f, (lowSeat - 80.0f) / 20.0f));
+    const size_t half = static_cast<size_t>(rate * 1.5) / kMaxBlock * kMaxBlock, n = 2 * half;
+    const uint32_t frames = n60_host_gain_ramp_frames(rate) * factor;
+    std::vector<float> x(kMaxBlock), y(kMaxBlock);
+    double peak = 0, final = 0;
+    for (size_t at = 0; at < n; at += kMaxBlock) {
+        if (at == half) {
+            const n60_param_record up[2] = {{4, 0, 1.0f, 0}, {5, 33, 80.0f, 0}};
+            CHECK(n60_graph_post_params(g, up, 2) == N60_STATUS_OK, "volume up at %.0f", rate);
+            n60_host_ramp_follow(&ramp, 1.0f, frames);
+        }
+        for (uint32_t i = 0; i < kMaxBlock; ++i) x[i] = y[i] = static_cast<float>(0.1 * std::sin(2 * M_PI * 60 * static_cast<double>(at + i) / rate));
+        float *lanes[2] = {x.data(), y.data()};
+        const float *in[2] = {x.data(), y.data()};
+        n60_host_gain gain{};
+        gain.underrunFade = 1.0f; gain.masterRamp = &ramp;
+        n60_host_block hb;
+        std::memset(&hb, 0, sizeof hb);
+        hb.structSize = sizeof hb; hb.frames = kMaxBlock; hb.lanes = 2; hb.in = in; hb.out = lanes; hb.outputLanes = 2; hb.gain = &gain;
+        CHECK(n60_host_process(&host, g, &hb) == N60_STATUS_OK, "contour block");
+        for (float v : x) {
+            if (at >= half) peak = std::fmax(peak, std::fabs(v));
+            if (at >= n - half / 4) final = std::fmax(final, std::fabs(v));
+        }
+    }
+    n60_graph_retire(g);
+    return 20 * std::log10(peak / final);
+}
+
+static void testRiseUnderContour(double rate) {
+    for (bool reserve : {false, true}) {
+        for (float seat : {60.0f, 40.0f, 0.0f}) {
+            for (float boost : {12.0f, 20.0f}) {
+                const double over = riseOvershootDb(rate, seat, boost, reserve, N60_HOST_GAIN_RISE_FACTOR);
+                CHECK(over < 1.0, "bass %.2f dB over at %.0f, from %.0f, boost %.0f, reserve %d", over, rate, seat, boost, reserve);
+            }
+        }
+    }
+    const double old = riseOvershootDb(rate, 0.0f, 20.0f, false, 1u);
+    CHECK(old > 3.0, "the fall's 50 ms would pass it by %.2f dB at %.0f", old, rate);
+}
+
 int main() {
     for (double rate : kRates) testRate(rate);
     for (double rate : kRates) testGainRamp(rate);
+    for (double rate : kRates) testRiseUnderContour(rate);
     testMalformed();
     testFault();
     testHelpers();

@@ -328,6 +328,8 @@ extension ProductProfileController {
 
     private func requireSetupChangePossible() throws -> PlaybackSystemState {
         try engine.requireNoSetupChange()
+        // E30 G45: with processing stopped too, or the change is built for a rate the output is about to leave.
+        if engine.recovery.userRateChangeInFlight { throw OutputSampleRateError.rateChanging }
         guard let stored = selectedSystemProfile?.state else { throw ProductProfileError.selectedSystemProfileRequired }
         if let block = storedCrossoverBlock { throw block }
         return stored

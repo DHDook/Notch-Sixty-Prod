@@ -60,6 +60,13 @@ final class SystemSetupRerunTests: XCTestCase {
         for _ in 0..<400 where model.autoLevelRunning { try? await Task.sleep(for: .milliseconds(5)) }
     }
 
+    /// E30 G51: the automatic level needs an absolute calibration of the chosen microphone channel.
+    private func calibrate(_ model: SystemSetupFlowModel) throws {
+        model.selectMicrophone(uid: OfflineSetupRig.inputUID)
+        model.levelMonitor.setCalibration(
+            offsetDB: 0, input: MeasurementInputKey(uid: OfflineSetupRig.inputUID, channel: model.microphone.selectedInputChannelIndex))
+    }
+
     /// A simulated microphone: the reading follows the level with a fixed room gain, so a loud room reaches the target.
     func testAutoLevelReachesTheTargetAndNeverPassesTheCeilingAtEveryRate() async throws {
         for rate in Self.rates {
@@ -69,6 +76,7 @@ final class SystemSetupRerunTests: XCTestCase {
             let label = "\(rate) Hz"
             model.begin()
             model.chooseOutput(uid: OfflineSetupRig.outputUID)
+            try calibrate(model)
             model.autoLevelSettle = .zero
             let gain = 100.0  // reading = level + 100: -40 dBFS reads 60, target 75 needs about -25
             model.autoLevelReading = { model.level.levelDB + gain }
@@ -95,6 +103,7 @@ final class SystemSetupRerunTests: XCTestCase {
             let model = rig.model
             model.begin()
             model.chooseOutput(uid: OfflineSetupRig.outputUID)
+            try calibrate(model)
             model.autoLevelSettle = .zero
             model.autoLevelReading = { model.level.levelDB + 40 }  // never reaches 75 before -6 dBFS
             model.startAutoLevel()
@@ -111,6 +120,7 @@ final class SystemSetupRerunTests: XCTestCase {
         let model = rig.model
         model.begin()
         model.chooseOutput(uid: OfflineSetupRig.outputUID)
+        try calibrate(model)
         model.autoLevelSettle = .zero
         model.autoLevelReading = { 50 }
         model.startAutoLevel()
@@ -129,6 +139,57 @@ final class SystemSetupRerunTests: XCTestCase {
         XCTAssertEqual(model.level.levelDB, before, "Stop leaves the level where it was")
         XCTAssertTrue(model.autoLevelStatus?.hasPrefix("Stopped") == true)
         model.stopNoise()
+    }
+
+    /// G50: the wizard's slider takes over from a Room Correction page change, also when it goes back to the stored value.
+    func testTheStrengthSliderReplacesAPageChange() throws {
+        let rig = try OfflineSetupRig(rate: 48_000)
+        defer { rig.tearDown() }
+        let projects = rig.model.roomProjects
+        projects.everydayEnabled = true
+        rig.model.begin()
+        for strength in [0.5, 0.5] {
+            let before = projects.strengthRevision
+            rig.model.setCorrectionStrength(strength)
+            XCTAssertGreaterThan(projects.strengthRevision, before)
+            XCTAssertEqual(projects.correctionStrength, strength)
+        }
+    }
+
+    /// G51: with no calibrated microphone the automatic level neither plays nor raises anything, and the sweep level is the
+    /// one the noise is set to, whatever the meter reads. The one-line reason is on the page.
+    func testWithoutACalibratedMicrophoneTheLevelIsOnlyTheUsersOwn() throws {
+        let rig = try OfflineSetupRig(rate: 48_000)
+        defer { rig.tearDown() }
+        let model = rig.model
+        rig.engine.seatLevel.isEnabled = true
+        model.begin()
+        model.chooseOutput(uid: OfflineSetupRig.outputUID)
+        model.selectMicrophone(uid: OfflineSetupRig.inputUID)
+        model.autoLevelReading = { 40 }
+        XCTAssertFalse(model.levelReadsLoudness)
+        let start = model.level.levelDB
+        model.startAutoLevel()
+        XCTAssertFalse(model.autoLevelRunning)
+        XCTAssertFalse(model.noiseIsPlaying)
+        model.toggleNoise()
+        model.raiseLevel()
+        let playing = model.level.levelDB
+        XCTAssertGreaterThan(playing, start)
+        for reading in [nil, 20, 75, 110] as [Double?] {
+            model.acceptSweepLevel(measuredSPLdBC: reading)
+            XCTAssertEqual(model.choices.sweepLevelDBFS, playing, "the meter read \(String(describing: reading))")
+        }
+        // Another channel's calibration is not this one's.
+        model.levelMonitor.setCalibration(offsetDB: 0, input: MeasurementInputKey(uid: "another", channel: 0))
+        XCTAssertFalse(model.levelReadsLoudness)
+        try calibrate(model)
+        XCTAssertTrue(model.levelReadsLoudness)
+        model.acceptSweepLevel(measuredSPLdBC: 70)
+        XCTAssertEqual(model.choices.sweepLevelDBFS, model.level.sweepLevel(measuredSPLdBC: 70))
+        model.stopNoise()
+        model.acceptSweepLevel(measuredSPLdBC: 30)
+        XCTAssertEqual(model.choices.sweepLevelDBFS, playing, "with the noise stopped the meter hears the room")
     }
 
     func testManualRaiseAndLowerStayAndStartLevelsAreUnchanged() {

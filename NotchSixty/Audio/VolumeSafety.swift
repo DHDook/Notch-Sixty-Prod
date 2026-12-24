@@ -88,6 +88,8 @@ final class VolumeSafetyState {
     static let limitChoicesDB: [Double] = [-3, -6, -10, -15, -20, -25, -30, -40]
     /// A device rounds a written level to its own steps; this much over the limit still counts as at it.
     nonisolated static let deviceTolerance = 0.002
+    /// The coarsest step of a device that is still taken for rounding.
+    nonisolated static let roundingStep = 1.0 / 16
 
     /// `e30.everyday`; tests switch it directly. Off: nothing here limits, locks, remembers or shows anything.
     var isEnabled = FeatureFlags().isEnabled(.everyday)
@@ -126,8 +128,11 @@ final class VolumeSafetyState {
         func stands(at now: SystemVolumeRecord) -> Bool { now.matches(restored) || now.matches(reported) }
     }
     /// The system whose restored volume was taken back, and the level of the system before it that plays instead: that level
-    /// is not remembered as this system's own until the volume is changed.
-    @ObservationIgnored var undoneSystem: (id: UUID, playing: SystemVolumeRecord)?
+    /// is not remembered as this system's own until the volume is changed. By output UID.
+    @ObservationIgnored var undoneSystems: [String: (id: UUID, playing: SystemVolumeRecord)] = [:]
+    /// E30 G56: the next look at outputs that are still coming down, and the clock it uses (tests set it).
+    @ObservationIgnored var returnLook: Task<Void, Never>?
+    @ObservationIgnored var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
     /// Loads the stored values once.
     func connect(_ store: VolumeSafetyPersisting) {
