@@ -81,7 +81,7 @@ final class E32ShipEndToEndTests: XCTestCase {
                 try e.replaceDynamicsConfiguration(pageModel())
                 let config = try published(e, rate: rate)
                 let params = try protectionParams(config)
-                XCTAssertEqual(params.count, flagOn ? 8 : 7, "protection block at \(rate), flag \(flagOn)")
+                XCTAssertEqual(params.count, flagOn ? 19 : 18, "protection block at \(rate), flag \(flagOn)")
                 if flagOn {
                     XCTAssertEqual(params.last.map { Int($0) & Int(DynamicsSoundFixes.protectionWord) },
                                    Int(DynamicsSoundFixes.protectionWord), "sound-fixes word at \(rate)")

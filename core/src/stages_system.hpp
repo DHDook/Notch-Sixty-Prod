@@ -54,6 +54,9 @@ bool systemLatencyAllLanes(const SnapHeader *h, const StageRec &r) N60_RT_NONBLO
 // The silent warm of a new snapshot and the idle tail use it.
 uint32_t systemHistoryFrames(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING;
 
+// E38 S47 (G180): the stage's gain rider is switched off and still lets go over its own time; idling would freeze it there.
+bool protectionIdleBlocked(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING;
+
 // Realtime thread. A rebuild starts: every ANC injection stage of this snapshot begins its 10 ms
 // mute ramp and stays held until the host posts a new re-arm revision (any revision already present is
 // absorbed). silentNow starts the hold at zero for an instance that has not yet been audible. Returns how

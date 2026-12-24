@@ -86,7 +86,7 @@ struct Result {
 };
 
 static bool gAutoRelease = false;  // E33 S14: the trailing word carries auto release
-static bool gPlain = false;        // E38 S46: only the 7 limiter parameters, as the app publishes them without clipper and rider
+static bool gPlain = false;        // E38 S46: only the 7 limiter parameters, as the output limiters and hosts without a rider block publish them
 
 static Result render(const Case &c, double rate, uint32_t workers, bool absent) {
     Result res;
@@ -172,6 +172,61 @@ static bool same(const std::vector<float> &a, const std::vector<float> &b) {
     return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
 }
 
+// E38 S47 (G180): the rider switched off by a publish while it holds something. It lets go in the serial stage; the workers
+// must change nothing before, across or after the swap. Returns the samples and what the rider still holds.
+static Result renderRelease(double rate, uint32_t workers) {
+    Result res;
+    float p[18] = {1, -1, 1, 50, 5, 1, 1, 0, 3, -3, 0.8f, 1, 1, 0, 1, 0.5f, 6, 0};
+    n60_stage_desc st{};
+    st.structSize = sizeof st;
+    st.kind = N60_STAGE_PROTECTION;
+    st.stageId = 1;
+    st.laneA = N60_LANE_ALL;
+    st.params = p;
+    st.paramCount = 18;
+    n60_graph_desc d{};
+    d.structSize = sizeof d;
+    d.abiVersion = N60_GRAPH_ABI_VERSION;
+    d.sampleRate = rate;
+    d.maxBlockFrames = 1024;
+    d.inputChannels = d.outputChannels = 6;
+    d.firScheme = N60_FIR_SCHEME_NONUNIFORM;
+    d.stages = &st;
+    d.stageCount = 1;
+    n60_graph *g = nullptr;
+    if (n60_graph_build(&d, &g) != N60_STATUS_OK) return res;
+    Host host;
+    if (workers != 0) host.start(g, workers);
+    std::vector<std::vector<float>> io(6, std::vector<float>(1024));
+    std::vector<float *> ptr(6);
+    const uint32_t blocks = static_cast<uint32_t>(rate * 0.5 / 1024.0);
+    res.ok = true;
+    for (uint32_t blk = 0; blk < blocks && res.ok; blk++) {
+        if (blk == blocks / 2) {
+            p[14] = 0;
+            res.ok = n60_graph_publish(g, &d) == N60_STATUS_OK;
+        }
+        for (uint32_t l = 0; l < 6; l++) {
+            ptr[l] = io[l].data();
+            for (uint32_t i = 0; i < 1024; i++) io[l][i] = 3.0f * std::sin(0.031f * static_cast<float>(blk * 1024 + i) * (1.0f + 0.2f * l) + l);
+        }
+        allocs = 0;
+        armed = true;
+        res.ok = n60_graph_process(g, ptr.data(), ptr.data(), 1024) == N60_STATUS_OK && res.ok;
+        armed = false;
+        res.allocs += allocs.load();
+        for (uint32_t l = 0; l < 6; l++) res.out.insert(res.out.end(), io[l].begin(), io[l].end());
+        n60_graph_collect(g);
+    }
+    n60_dynamics_readback rb{};
+    rb.structSize = sizeof rb;
+    res.ok = n60_graph_read_dynamics(g, 1, 0, &rb) == N60_STATUS_OK && res.ok;
+    res.read = {rb.riderNowDb, rb.sustainedNowDb, rb.sustainedPreRiderDb, rb.grMaxDb};
+    if (workers != 0) host.stop();
+    n60_graph_retire(g);
+    return res;
+}
+
 int main() {
     const double rates[] = {44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000};
     const Case cases[] = {
@@ -232,6 +287,15 @@ int main() {
         }
     }
     gPlain = false;
+    for (double rate : rates) {
+        const Result ref = renderRelease(rate, 0);
+        CHECK(ref.ok && ref.read[0] > 0.001f, "release %.0f Hz: ok %d, the rider holds %f", rate, ref.ok, ref.ok ? ref.read[0] : 0.0f);
+        for (uint32_t w = 1; w <= 3; w++) {
+            const Result r = renderRelease(rate, w);
+            CHECK(r.ok && same(r.out, ref.out) && same(r.read, ref.read), "release %.0f Hz: differs at %u workers", rate, w);
+            CHECK(r.allocs == 0, "release %.0f Hz: %ld allocations on the render thread", rate, r.allocs);
+        }
+    }
     // sanity: the limiter really limited (the comparison above would pass trivially on silence)
     const Result loud = render(cases[0], 48000, 0, false);
     float peak = 0.0f, grMax = 0.0f;

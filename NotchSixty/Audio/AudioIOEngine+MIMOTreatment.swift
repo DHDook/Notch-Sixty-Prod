@@ -181,9 +181,10 @@ extension AudioIOEngine {
         let context = mimoTreatmentContext()
         // The lease ends with the session: a stopped or failed start leaves no stale keeper behind.
         if lifecycle.state == .idle { stopMIMOPoll() }
-        // The hard limit is read (and reset) only while a probe is armed, so no other reader loses its values.
+        // Read only while a probe is armed. The probe has its own share: it sees an event the meters read first, and the
+        // meters keep what it takes (E38 S47, G182).
         let hardLimit: Double? = mimoGraphTreatment.probeSession.flatMap { $0.isLive && $0.armed } == true
-            ? outputProtectionReadings().map { Double($0.hardLimitGainReductionDB) }.max() : nil
+            ? outputProtectionReadings(for: .probe).map { Double($0.hardLimitGainReductionDB) }.max() : nil
         mimoGraphTreatment.observe(
             context: context, readback: nChannelTransportSession?.mimoReadback(), hardLimitGainReductionDB: hardLimit)
     }

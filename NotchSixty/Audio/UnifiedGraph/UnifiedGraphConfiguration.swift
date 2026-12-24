@@ -674,8 +674,8 @@ struct UnifiedGraphConfiguration: Equatable, Sendable {
     static let roomFIRStageId: UInt32 = 612
     static let speakerIRStageId: UInt32 = 614
 
-    /// PROTECTION stage parameters: 7 for limiter and true-peak guard, 18 when a soft clipper or gain rider exists; one more (the
-    /// sound-fixes word) with `e32.dynamics-sound`.
+    /// PROTECTION stage parameters: 7 for limiter and true-peak guard, 18 with the soft clipper's and the gain rider's (the user's
+    /// protection always carries them, E38 S47); one more (the sound-fixes word) with `e32.dynamics-sound`.
     static func protectionParameters(_ protection: UnifiedGraphProtection, soundFixes: Bool = DynamicsSoundFixes.isEnabled) -> [Float] {
         var params: [Float] = [
             protection.limiterEnabled ? 1 : 0, Float(protection.ceilingDB), Float(protection.attackMilliseconds),

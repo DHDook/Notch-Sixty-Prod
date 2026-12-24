@@ -776,7 +776,7 @@ final class CoreAudioTransportSession {
         outputFormat.sampleRate
     }
 
-    func renderDiagnostics() -> RenderKernelDiagnostics? {
+    func renderDiagnostics(for reader: DynamicsReadingShares.Reader = .snapshots) -> RenderKernelDiagnostics? {
         guard let bridge else { return nil }
         var raw = N60RealtimeAudioBridgeGetRenderDiagnostics(bridge)
         // E6 S8: while libn60core renders, meters and latency come from the graph.
@@ -784,7 +784,7 @@ final class CoreAudioTransportSession {
             host.overlayStereoReadbacks(
                 &raw,
                 latencyFrames: host.latencyFrames &- min(host.latencyFrames, unifiedGraphLaneTapFrames),
-                includeOutput: !N60RealtimeAudioBridgeOutputVUMeterDemand()
+                includeOutput: !N60RealtimeAudioBridgeOutputVUMeterDemand(), for: reader
             )
         }
         return RenderKernelDiagnostics(raw)

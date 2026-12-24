@@ -111,7 +111,8 @@ extension AudioIOEngine {
         return nil
     }
 
-    func diagnosticsSnapshot() -> AudioDiagnosticsSnapshot {
+    /// The dynamics maxima since `reader` last asked: the meter hub passes `.meters`, everything else shares `.snapshots`.
+    func diagnosticsSnapshot(for reader: DynamicsReadingShares.Reader = .snapshots) -> AudioDiagnosticsSnapshot {
         let selectedDevice = selectedOutputDevice
         let currentCounters = transportSession?.counters()
             ?? nChannelTransportSession?.counters()
@@ -134,7 +135,7 @@ extension AudioIOEngine {
         let startupGateActivationFrames = transportSession?.startupGateActivationFrames
             ?? nChannelTransportSession?.startupGateActivationFrames
             ?? binauralHeadphoneTransportSession?.startupGateActivationFrames
-        let stereoRenderDiagnostics = transportSession?.renderDiagnostics()
+        let stereoRenderDiagnostics = transportSession?.renderDiagnostics(for: reader)
         // The stereo overlay already read FINAL_METER into outputMeter unless the bridge VU supplied it.
         let stereoFinalReading: StereoMeterReading? =
             (transportSession?.unifiedGraphReadback != nil && !N60RealtimeAudioBridgeOutputVUMeterDemand())
@@ -180,10 +181,13 @@ extension AudioIOEngine {
                 fallbackReason: transportSession?.unifiedGraphFallbackReason,
                 stereoFinalReading: stereoFinalReading,
                 stereoDynamicsReading: stereoDynamicsReading,
+                reader: reader.graphRecord,
                 lastRefusal: transportSession?.lastGraphRefusal,
                 hostDeadline: transportSession?.hostDeadlineReading()
                     ?? nChannelTransportSession?.hostDeadlineReading()
-            )
+            ),
+            graphDynamics: transportSession != nil ? nil
+                : dynamicsListenHost?.sessionDynamicsReadbacks(for: reader).map(RenderKernelDiagnostics.init)
         )
         noteSignalPathPeaksTaken(Self.signalPathPeaks(in: snapshot))
         return snapshot

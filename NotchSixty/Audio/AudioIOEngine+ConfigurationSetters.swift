@@ -210,12 +210,12 @@ extension AudioIOEngine {
     }
 
     /// E9 S5b (G14): gain reduction and true peak per output since the last call (read-and-reset in the core). Empty when no
-    /// graph renders or the flag is off. The user limiter's peaks are kept for the other readers (E38 S46); the hard limit's are not (G182).
-    func outputProtectionReadings() -> [UnifiedGraphOutputProtectionReading] {
+    /// graph renders or the flag is off. What one reader takes is kept for the others, the hard limit's too (E38 S46, S47).
+    func outputProtectionReadings(for reader: DynamicsReadingShares.Reader = .outputs) -> [UnifiedGraphOutputProtectionReading] {
         let lanes = outputProtectionLanes.count
         guard lanes > 0,
               let host = transportSession?.unifiedGraphReadback ?? nChannelTransportSession?.unifiedGraphReadback else { return [] }
-        return host.outputProtectionReadings(lanes: lanes)
+        return host.outputProtectionReadings(lanes: lanes, for: reader)
     }
 
     /// E9 S7: the published graph spec of the running render, with the output lane count, for the headroom assistant. nil when

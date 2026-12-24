@@ -83,6 +83,24 @@ private struct ProductionMetersSnapshot: Equatable {
     var dialogueBoostDB: Float = 0
     var dialogueVoiceConfidence: Float = 0
     var denoiserMeanSuppressionDB: Float = 0
+
+    mutating func setDynamics(_ d: RenderKernelDiagnostics) {
+        compressorGainReductionDB = d.compressorGainReductionDB
+        deEsserGainReductionDB = d.deEsserGainReductionDB
+        multibandLowGainReductionDB = d.multibandLowGainReductionDB
+        multibandMidGainReductionDB = d.multibandMidGainReductionDB
+        multibandHighGainReductionDB = d.multibandHighGainReductionDB
+        multibandBand4GainReductionDB = d.multibandBand4GainReductionDB
+        multibandBand5GainReductionDB = d.multibandBand5GainReductionDB
+        expanderAttenuationDB = d.expanderAttenuationDB
+        limiterGainReductionDB = d.limiterGainReductionDB
+        gainRiderAttenuationDB = d.gainRiderAttenuationDB
+        loudnessShortTermLUFS = d.loudnessShortTermLUFS
+        loudnessMatchGainDB = d.loudnessMatchGainDB
+        dialogueBoostDB = d.dialogueBoostDB
+        dialogueVoiceConfidence = d.dialogueVoiceConfidence
+        denoiserMeanSuppressionDB = d.denoiserMeanSuppressionDB
+    }
 }
 
 @MainActor
@@ -1367,7 +1385,10 @@ struct ProductionMetersView: View {
                     program: wide.programChannels,
                     output: wide.physicalOutputs)
             }
-            snapshot = ProductionMetersSnapshot()
+            // E38 S47: the levels of this session are its own cards; the Dynamics page of Meters shows its graph's values.
+            var values = ProductionMetersSnapshot()
+            if let dynamics = transportDiagnostics?.dynamicsReadout { values.setDynamics(dynamics) }
+            snapshot = values
             return
         }
         guard let diagnostics = transportDiagnostics?.renderKernelDiagnostics else {
@@ -1433,22 +1454,8 @@ struct ProductionMetersView: View {
             outputTruePeakDBTP: ProductionMeterMath.decibels(diagnostics.outputTruePeakLinear),
             sampleRate: diagnostics.sampleRate,
             latencyFrames: diagnostics.latencyFrames,
-            meteringEnabled: diagnostics.meteringEnabled,
-            compressorGainReductionDB: diagnostics.compressorGainReductionDB,
-            deEsserGainReductionDB: diagnostics.deEsserGainReductionDB,
-            multibandLowGainReductionDB: diagnostics.multibandLowGainReductionDB,
-            multibandMidGainReductionDB: diagnostics.multibandMidGainReductionDB,
-            multibandHighGainReductionDB: diagnostics.multibandHighGainReductionDB,
-            multibandBand4GainReductionDB: diagnostics.multibandBand4GainReductionDB,
-            multibandBand5GainReductionDB: diagnostics.multibandBand5GainReductionDB,
-            expanderAttenuationDB: diagnostics.expanderAttenuationDB,
-            limiterGainReductionDB: diagnostics.limiterGainReductionDB,
-            gainRiderAttenuationDB: diagnostics.gainRiderAttenuationDB,
-            loudnessShortTermLUFS: diagnostics.loudnessShortTermLUFS,
-            loudnessMatchGainDB: diagnostics.loudnessMatchGainDB,
-            dialogueBoostDB: diagnostics.dialogueBoostDB,
-            dialogueVoiceConfidence: diagnostics.dialogueVoiceConfidence,
-            denoiserMeanSuppressionDB: diagnostics.denoiserMeanSuppressionDB
+            meteringEnabled: diagnostics.meteringEnabled
         )
+        snapshot.setDynamics(diagnostics)
     }
 }

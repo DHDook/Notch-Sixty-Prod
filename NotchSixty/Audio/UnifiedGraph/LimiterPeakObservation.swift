@@ -2,7 +2,7 @@ import Foundation
 
 /// E38 S44 (G169): what the program limiter of a stereo session read since an observation began, for Measured headroom.
 /// The core's values are read-and-reset and the meters read them too, so the graph host adds every read to this record,
-/// whoever asked for it (`ProgramLimiterShares` does the same between the meters); no reader can take a peak away from it.
+/// whoever asked for it (`DynamicsReadingShares` does the same between the meters); no reader can take a peak away from it.
 /// Peaks are the core's own true-peak readings; this only keeps the highest. Control plane, under the host lock.
 struct LimiterPeakObservation: Equatable, Sendable {
     struct Output: Equatable, Sendable {
@@ -64,15 +64,26 @@ struct LimiterPeakObservation: Equatable, Sendable {
     }
 }
 
-/// What each reader of the program limiter has not seen yet (E38 S46). The core resets its peaks on a read, so of several
-/// readers only the first would get them: every read is kept here for the others. Control plane, under the host lock.
-struct ProgramLimiterShares {
-    /// The stereo overlay (every caller of the engine's diagnostics snapshot shares it, the meters first), the diagnostics
-    /// record of a session without one, and the per-output list.
-    enum Reader: CaseIterable { case meters, record, outputs }
+/// What each reader of a dynamics stage has not seen yet (E38 S46; the always-on hard limits and the other stages since S47,
+/// G182). The core resets its maxima on a read, so of several readers only the first would get them: every read is kept here
+/// for the others. Control plane, under the host lock.
+struct DynamicsReadingShares {
+    /// The meter hub, every other caller of the engine's diagnostics snapshot, the graph record of a session without a stereo
+    /// overlay (one for the meters, one for the other snapshots), the per-output list and the check that ends an armed room-treatment probe when the hard limit acts.
+    enum Reader: CaseIterable, Sendable { case meters, snapshots, record, snapshotRecord, outputs, probe
+
+        /// The share of the graph record in a snapshot taken for this reader.
+        var graphRecord: Reader { self == .meters ? .record : .snapshotRecord }
+    }
 
     private struct Key: Hashable { var reader: Reader; var stageId: UInt32; var lane: UInt32 }
     private var pending: [Key: n60_dynamics_readback] = [:]
+
+    /// A new graph was published. The hard limits' maxima are kept, so none of their events is lost to a reader (G182); what the
+    /// other stages of the old graph read says nothing about the new one.
+    mutating func graphPublished() {
+        pending = pending.filter { UnifiedGraphOutputProtection.isHardLimit(stageId: $0.key.stageId) }
+    }
 
     /// `fresh` was just read from the core. Returns it with what others read since `reader` last asked; nil only collects.
     mutating func take(_ fresh: n60_dynamics_readback, stageId: UInt32, lane: UInt32, for reader: Reader?) -> n60_dynamics_readback {
@@ -92,13 +103,14 @@ struct ProgramLimiterShares {
 }
 
 extension n60_dynamics_readback {
-    /// Adds an earlier read of the same limiter: the values the core resets on a read; the present state stays as it is here.
+    /// Adds an earlier read of the same stage: the values the core resets on a read; the present state stays as it is here.
     mutating func keepMaxima(of earlier: Self) {
         grMaxDb = max(grMaxDb, earlier.grMaxDb)
         inTruePeak = max(inTruePeak, earlier.inTruePeak)
         outTruePeak = max(outTruePeak, earlier.outTruePeak)
         inTruePeakPreRider = max(inTruePeakPreRider, earlier.inTruePeakPreRider)
         riderMaxDb = max(riderMaxDb, earlier.riderMaxDb)
+        boostMaxDb = max(boostMaxDb, earlier.boostMaxDb)
         reserved &+= earlier.reserved  // safety clamps
     }
 

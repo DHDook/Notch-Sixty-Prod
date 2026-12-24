@@ -107,6 +107,17 @@ if selected e38_widener_off_reference; then
     echo "::endgroup::"
 fi
 
+# E38 S47: the Dynamic Gain Rider's start and release, heard at the output, against its written law at the eight rates.
+if selected e38_rider_reference; then
+    echo "::group::e38_rider_reference"
+    if python3 -I ci/acoustic_reference_lab/e38_rider_reference.py; then
+        passed+=(e38_rider_reference)
+    else
+        failed+=(e38_rider_reference)
+    fi
+    echo "::endgroup::"
+fi
+
 # E38 G165: volume 0, mute and full balance (straight 5 ms ramps, then exact silence) at the eight rates.
 if selected e38_zero_volume_reference; then
     echo "::group::e38_zero_volume_reference"
