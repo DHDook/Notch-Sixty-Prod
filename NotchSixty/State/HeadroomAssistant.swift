@@ -296,19 +296,19 @@ enum HeadroomAssistantError: Error, LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .processingRequired:
-            return "Start processing before beginning a Headroom Assistant observation."
+            return "Start processing before beginning a Measured headroom observation."
         case .authoritativeTruePeakUnavailable:
             return "Authoritative true-peak telemetry is unavailable. Enable the limiter True Peak Guard and start a new observation."
         case .abComparisonActive:
-            return "Exit the active A/B audition and restore its baseline before using Headroom Assistant."
+            return "Exit the active A/B audition and restore its baseline before using Measured headroom."
         case .stateChanged:
-            return "The Content Preset or Playback System changed during the observation. Start a new Headroom Assistant observation for the current state."
+            return "The Content Preset or Playback System changed during the observation. Start a new Measured headroom observation for the current state."
         case .noApplicableRecommendation:
             return "There is no additional headroom attenuation to apply from this observation."
         case .appliedRecommendationPendingDecision:
             return "Undo Applied Headroom or choose Keep & Clear before starting a new observation."
         case .noAppliedRecommendationToRevert:
-            return "There is no unchanged Headroom Assistant Apply transaction to revert."
+            return "There is no unchanged Measured headroom Apply transaction to revert."
         }
     }
 }

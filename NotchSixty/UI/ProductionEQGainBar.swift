@@ -29,20 +29,36 @@ struct ProductionEQGainBar: View {
     var body: some View {
         // Narrower pages drop the badge sentence and the preamp terms (both stay in the help text), then wrap the
         // controls under the badge, so nothing truncates and nothing runs past the page.
-        ViewThatFits(in: .horizontal) {
-            gainRow(showsDetail: true, showsTerms: true)
-            gainRow(showsDetail: false, showsTerms: true)
-            gainRow(showsDetail: false, showsTerms: false)
-            VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
-                badgeView(showsDetail: false)
-                HStack(alignment: .center, spacing: DesignSpacing.m.pt) { controlsGroup }
+        VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
+            ViewThatFits(in: .horizontal) {
+                gainRow(showsDetail: true, showsTerms: true)
+                gainRow(showsDetail: false, showsTerms: true)
+                gainRow(showsDetail: false, showsTerms: false)
+                VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
+                    badgeView(showsDetail: false)
+                    HStack(alignment: .center, spacing: DesignSpacing.m.pt) { controlsGroup }
+                }
             }
+            coverageRow
         }
         .padding(.horizontal, DesignSpacing.m.pt)
         .padding(.vertical, DesignSpacing.s.pt)
         .designSurface(.medium)
         .task { await pollMeter() }
         .onAppear { autoPreamp.reconcile() }
+    }
+
+    /// E38 S43: what the badge covers, and the way to the figure that covers the rest.
+    private var coverageRow: some View {
+        HStack(alignment: .firstTextBaseline, spacing: DesignSpacing.m.pt) {
+            Text(HeadroomNaming.eqLine)
+                .font(DesignType.caption.font)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            Spacer(minLength: 8)
+            OutputHeadroomLink(engine: engine, identifier: "eq.headroom.outputLink")
+        }
     }
 
     private func gainRow(showsDetail: Bool, showsTerms: Bool) -> some View {
@@ -141,7 +157,7 @@ struct ProductionEQGainBar: View {
         .designTint(appearance.color)
         .help("A prediction from the filter math for a steady sine at full scale, not a bound on inter-sample peaks. The red state comes from the post-EQ meter.")
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Headroom: \(appearance.title). \(appearance.detail)")
+        .accessibilityLabel("\(appearance.title). \(appearance.detail)")
     }
 
     struct Appearance {
@@ -155,7 +171,7 @@ struct ProductionEQGainBar: View {
         switch badge {
         case .covered(let boost, let margin):
             return Appearance(
-                title: "Headroom OK",
+                title: "\(HeadroomNaming.eq) OK",
                 detail: boost > 0
                     ? String(format: "EQ boosts up to %+.1f dB; %.1f dB spare.", boost, margin)
                     : "The EQ does not boost.",
@@ -164,7 +180,7 @@ struct ProductionEQGainBar: View {
             )
         case .uncovered(let boost, let shortfall):
             return Appearance(
-                title: "May clip",
+                title: "\(HeadroomNaming.eq): may clip",
                 detail: String(format: "EQ boosts up to %+.1f dB; lower the preamp by %.1f dB.", boost, shortfall),
                 symbol: "exclamationmark.triangle.fill",
                 color: StatusLevel.attention.color
@@ -173,7 +189,7 @@ struct ProductionEQGainBar: View {
             let hard = protection.hasLimiter
             let ceiling = protection.limiterCeilingDB ?? protection.outputHardLimitDB ?? 0
             return Appearance(
-                title: hard ? "May clip: limiter will catch it" : "May clip: softened",
+                title: "\(HeadroomNaming.eq): may clip, " + (hard ? "limiter will catch it" : "softened"),
                 detail: hard
                     ? String(format: "EQ boosts up to %+.1f dB, so peaks will likely hit the %@ (%.1f dB). Lower the preamp by %.1f dB to keep it from working.",
                              boost, protection.primaryName, ceiling, shortfall)
@@ -184,7 +200,7 @@ struct ProductionEQGainBar: View {
             )
         case .clipped:
             return Appearance(
-                title: "Clipping",
+                title: "\(HeadroomNaming.eq): clipping",
                 detail: "The post-EQ meter reached full scale in the last 2 seconds.",
                 symbol: "xmark.octagon.fill",
                 color: StatusLevel.problem.color
