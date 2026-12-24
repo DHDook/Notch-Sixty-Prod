@@ -51,9 +51,188 @@ static n60_headroom_path path(const std::vector<n60_headroom_stage> &s, uint32_t
     return p;
 }
 
+// ---- v6 (E38 S41, G166): signals added after the volume ----
+
+static double toDb(double x) { return 20.0 * std::log10(x); }
+
+// The lane's own programme (null = silent) plus an injection, as the caller describes it.
+static n60_headroom_injected_result runInjected(double fs, const std::vector<n60_headroom_path> &own, n60_headroom_injection x,
+                                                double trim = 0.0, double ceiling = 0.0, int *rc = nullptr) {
+    n60_headroom_output o{};
+    o.struct_size = sizeof(o);
+    o.sample_rate = fs;
+    o.path_count = static_cast<uint32_t>(own.size());
+    o.paths = own.data();
+    x.struct_size = sizeof(x);
+    n60_headroom_injected_result r{};
+    r.struct_size = sizeof(r);
+    const int code = n60_headroom_evaluate_injected(fs, own.empty() ? nullptr : &o, &x, trim, ceiling, &r);
+    if (rc) *rc = code; else CHECK(code == 0, "evaluate_injected returned %d", code);
+    return r;
+}
+
+static n60_headroom_injection constant(double level) {
+    n60_headroom_injection x{};
+    x.level = level;
+    x.own_feed = -1;
+    return x;
+}
+
+// An independent source keeps its level whatever the programme's gain is, and the trim is what the programme needs.
+static void testConstantInjection(double fs) {
+    for (double volume : {1.0e-4, 0.01, 0.5, 1.0, 2.0}) {
+        const std::vector<float> g = {static_cast<float>(volume)};
+        const std::vector<n60_headroom_stage> st = {stage(N60_HEADROOM_STAGE_GAIN, g)};
+        const auto r = runInjected(fs, {path(st)}, constant(0.25));
+        CHECK(std::fabs(r.peak_gain_db - toDb(volume + 0.25)) < 1e-4, "fs %.0f volume %g: %.4f dB", fs, volume, r.peak_gain_db);
+        CHECK(std::fabs(r.programme_peak_db - toDb(volume)) < 1e-4, "programme %.4f", r.programme_peak_db);
+        CHECK(std::fabs(r.injected_peak_db - toDb(0.25)) < 1e-9, "injected %.4f", r.injected_peak_db);
+        const double c = std::pow(10.0, -0.5 / 20.0), need = std::max(0.0, toDb(volume / (c - 0.25)));
+        CHECK(r.trim_fits == 1 && std::fabs(r.required_trim_db - need) < 1e-4, "fs %.0f volume %g needs %.4f, want %.4f", fs, volume, r.required_trim_db, need);
+        // The trim it asks for does make room, and is never more than 6.02 dB over the programme's own need.
+        CHECK(volume * std::pow(10.0, -r.required_trim_db / 20.0) + 0.25 <= c + 1e-6, "the advised trim fits");
+        CHECK(r.required_trim_db <= std::max(0.0, toDb(volume / c)) + 6.03, "bounded cost");
+    }
+    // Silent programme: the injection alone, and nothing for a trim to do.
+    const auto alone = runInjected(fs, {}, constant(1.0), 0.0, -1.0);
+    CHECK(std::fabs(alone.peak_gain_db) < 1e-9 && alone.programme_peak_db == -200.0 && alone.required_trim_db == 0.0, "silent programme");
+    CHECK(alone.trim_fits == 0 && alone.over_at_trim == 1, "a full-scale injection passes a -1 dB ceiling by itself");
+    // Too large to make room for: the trim covers the programme alone.
+    const std::vector<float> two = {2.0f};
+    const std::vector<n60_headroom_stage> st = {stage(N60_HEADROOM_STAGE_GAIN, two)};
+    const auto big = runInjected(fs, {path(st)}, constant(0.9));
+    CHECK(big.trim_fits == 0 && std::fabs(big.required_trim_db - (toDb(2.0) + 0.5)) < 1e-4, "programme alone: %.4f", big.required_trim_db);
+    // A trim already in the programme is taken out again.
+    const std::vector<float> half = {0.5f};
+    const std::vector<n60_headroom_stage> trimmed = {stage(N60_HEADROOM_STAGE_GAIN, two), stage(N60_HEADROOM_STAGE_GAIN, half)};
+    const auto back = runInjected(fs, {path(trimmed)}, constant(0.25), toDb(0.5));
+    CHECK(std::fabs(back.peak_gain_db - toDb(2.25)) < 1e-4, "trim removed %.4f", back.peak_gain_db);
+    // Nothing injected: the plain evaluation, exactly.
+    const std::vector<float> peq = {0, 640.0f, 6.0f, 1.0f};
+    const std::vector<n60_headroom_stage> eq = {stage(N60_HEADROOM_STAGE_PEQ, peq)};
+    const auto none = runInjected(fs, {path(eq)}, constant(0.0), 0.0, -1.0);
+    const auto plain = run(fs, {path(eq)}, false, {}, -1.0);
+    CHECK(std::fabs(none.peak_gain_db - plain.peak_gain_db) < 1e-12 && none.peak_hz == plain.peak_hz, "nothing injected");
+    CHECK(std::fabs(none.required_trim_db - plain.required_trim_db) < 1e-9, "nothing injected, need");
+}
+
+// Two sources, one tap each: E_00 = 0.5, E_01 = 0.25, E_10 = 0.4, E_11 = 0.
+static void testTreatmentInjection(double fs) {
+    const float D = fs <= 48000.0 ? 16.0f : fs <= 96000.0 ? 32.0f : fs <= 192000.0 ? 64.0f : 128.0f;
+    const std::vector<float> p = {D, 1, 2, 0, 1, 0, 0, 0, 10, 10, 0.5f, 0.25f, 0.4f, 0.0f};
+    std::vector<double> w(N60_HEADROOM_MIMO_MAX_ROWS * 3);
+    uint32_t rows = 0;
+    double maxHz = 0;
+    for (uint32_t s = 0; s < 2; ++s) {
+        double term = 0, hz = 0;
+        CHECK(n60_headroom_mimo_term(fs, p.data(), uint32_t(p.size()), s, &term, &hz) == 0, "term");
+        CHECK(n60_headroom_mimo_weights(fs, p.data(), uint32_t(p.size()), s, w.data(), uint32_t(w.size()), &rows, &maxHz) == 0, "weights");
+        CHECK(rows >= 1 && maxHz >= 1378.0 && maxHz <= 1500.5 && w[0] == 1.0 && w[1] == 0.0, "direct row first");
+        const std::vector<float> loud = {1.6f}, soft = {0.2f}, eq = {0, 100.0f, 6.0f, 1.0f};
+        const std::vector<n60_headroom_stage> a = {stage(N60_HEADROOM_STAGE_GAIN, loud)}, b = {stage(N60_HEADROOM_STAGE_GAIN, soft)};
+        const std::vector<n60_headroom_stage> after = {stage(N60_HEADROOM_STAGE_PEQ, eq)};
+        const std::vector<n60_headroom_path> pa = {path(a)}, pb = {path(b)};
+        const auto feed = [&](const std::vector<n60_headroom_path> &paths) {
+            n60_headroom_output o{};
+            o.struct_size = sizeof(o);
+            o.sample_rate = fs;
+            o.path_count = static_cast<uint32_t>(paths.size());
+            o.paths = paths.empty() ? nullptr : paths.data();
+            return o;
+        };
+        n60_headroom_injection x{};
+        x.feed_count = 2;
+        x.weight_rows = rows;
+        x.weights = w.data();
+        x.feed_max_hz = maxHz;
+        x.own_feed = static_cast<int32_t>(s);
+        x.after_stage_count = 1;
+        x.after_stages = after.data();
+        const std::vector<n60_headroom_stage> own = {a[0], after[0]};
+        const double peakAfter = run(fs, {path(after)}).peak_gain_db;
+        // Equal feeds: the chain peak times the design check's own term.
+        const n60_headroom_output same[2] = {feed(pa), feed(pa)};
+        x.feeds = same;
+        const auto equal = runInjected(fs, {path(own)}, x);
+        CHECK(std::fabs(equal.peak_gain_db - (toDb(1.6) + peakAfter + term)) < 1e-4, "fs %.0f row %u: %.4f vs %.4f", fs, s, equal.peak_gain_db, toDb(1.6) + peakAfter + term);
+        // The other speaker's level counts at its own level.
+        n60_headroom_output mixed[2] = {feed(pa), feed(pa)};
+        mixed[1 - s] = feed(pb);
+        x.feeds = mixed;
+        const double cross = s == 0 ? 0.25 : 0.4, direct = s == 0 ? 1.5 : 1.0;
+        const auto uneven = runInjected(fs, {path(own)}, x);
+        CHECK(std::fabs(uneven.peak_gain_db - (toDb(1.6 * direct + 0.2 * cross) + peakAfter)) < 0.01, "fs %.0f row %u uneven %.4f", fs, s, uneven.peak_gain_db);
+        // This side silent: only the correction made from the other speaker is left, inside the treatment's band.
+        n60_headroom_output silent[2] = {feed(pa), feed(pa)};
+        silent[s] = feed({});
+        x.feeds = silent;
+        x.own_feed = -1;
+        const auto only = runInjected(fs, {}, x);
+        CHECK(std::fabs(only.peak_gain_db - (toDb(1.6 * cross) + peakAfter)) < 0.01, "fs %.0f row %u silent side %.4f", fs, s, only.peak_gain_db);
+        CHECK(only.peak_hz <= maxHz, "peak inside the treatment band");
+        // Both sides silent: nothing plays.
+        const n60_headroom_output none[2] = {feed({}), feed({})};
+        x.feeds = none;
+        CHECK(runInjected(fs, {}, x).peak_gain_db == -200.0, "nothing plays");
+        int rc = 0;
+        x.own_feed = 2;
+        runInjected(fs, {}, x, 0.0, 0.0, &rc);
+        CHECK(rc == N60_HEADROOM_ERR_ARGUMENT, "own feed out of range %d", rc);
+        x.own_feed = static_cast<int32_t>(s);
+        runInjected(fs, {}, x, 0.0, 0.0, &rc);
+        CHECK(rc == N60_HEADROOM_ERR_ARGUMENT, "a silent lane has no own feed %d", rc);
+        // Another way of the speaker, at its own level: its programme plus the whole correction.
+        x.own_feed = -1;
+        x.feeds = same;
+        const std::vector<n60_headroom_stage> way = {b[0], after[0]};
+        const double row = s == 0 ? 0.75 : 0.4;
+        const auto other = runInjected(fs, {path(way)}, x);
+        CHECK(std::fabs(other.peak_gain_db - (toDb(0.2 + 1.6 * row) + peakAfter)) < 0.01, "fs %.0f row %u other way %.4f", fs, s, other.peak_gain_db);
+        x.weight_rows = 0;
+        runInjected(fs, {path(way)}, x, 0.0, 0.0, &rc);
+        CHECK(rc == N60_HEADROOM_ERR_ARGUMENT, "no rows %d", rc);
+        x.weight_rows = 1;
+        for (double bad : {-1.0, std::nan("")}) {
+            const double row3[3] = {1.0, bad, 0.0};
+            x.weights = row3;
+            runInjected(fs, {path(way)}, x, 0.0, 0.0, &rc);
+            CHECK(rc == N60_HEADROOM_ERR_ARGUMENT, "bad weight %d", rc);
+        }
+        runInjected(fs, {path(way)}, constant(-0.1), 0.0, 0.0, &rc);
+        CHECK(rc == N60_HEADROOM_ERR_ARGUMENT, "negative level %d", rc);
+    }
+    CHECK(n60_headroom_mimo_weights(fs, p.data(), uint32_t(p.size()), 2, w.data(), uint32_t(w.size()), &rows, &maxHz) == N60_HEADROOM_ERR_ARGUMENT, "bad source");
+    CHECK(n60_headroom_mimo_weights(fs, p.data(), uint32_t(p.size()), 0, w.data(), 10, &rows, &maxHz) == N60_HEADROOM_ERR_ARGUMENT, "small buffer");
+}
+
+// Leaving covered rows out must not change the highest gain (longer filters, many distinct rows).
+static void testWeightsKeepTheHighestGain(double fs) {
+    const float D = fs <= 48000.0 ? 16.0f : fs <= 96000.0 ? 32.0f : fs <= 192000.0 ? 64.0f : 128.0f;
+    const uint32_t S = 3, T = 24;
+    std::vector<float> p = {D, float(T), float(S), 40, 1, 0, 0, 0, 10, 10, 10};
+    for (uint32_t i = 0; i < S * S * T; ++i) p.push_back(0.3f * std::sin(0.7f * float(i * i % 101)) * std::exp(-0.1f * float(i % T)));
+    std::vector<double> w(N60_HEADROOM_MIMO_MAX_ROWS * (S + 1));
+    uint32_t rows = 0;
+    double maxHz = 0, term = 0, hz = 0;
+    for (uint32_t s = 0; s < S; ++s) {
+        CHECK(n60_headroom_mimo_weights(fs, p.data(), uint32_t(p.size()), s, w.data(), uint32_t(w.size()), &rows, &maxHz) == 0, "weights");
+        CHECK(n60_headroom_mimo_term(fs, p.data(), uint32_t(p.size()), s, &term, &hz) == 0, "term");
+        double best = 0;
+        for (uint32_t r = 0; r < rows; ++r) {
+            double sum = w[size_t(r) * (S + 1)];
+            for (uint32_t t = 0; t < S; ++t) if (t != s) sum += w[size_t(r) * (S + 1) + 1 + t];
+            best = std::max(best, sum);
+        }
+        CHECK(std::fabs(toDb(best) - term) < 1e-9, "fs %.0f row %u: %.6f vs %.6f (%u rows)", fs, s, toDb(best), term, rows);
+    }
+}
+
 int main() {
     CHECK(n60_headroom_abi_version() == N60_HEADROOM_ABI_VERSION, "abi");
     for (double fs : kRates) {
+        testConstantInjection(fs);
+        testTreatmentInjection(fs);
+        testWeightsKeepTheHighestGain(fs);
         // A +6 dB peaking filter reads +6.0 dB at its centre (640 Hz is on the 1/48-octave grid).
         for (double hz : {640.0, 1000.0}) {
             std::vector<float> peq = {0, static_cast<float>(hz), 6.0f, 1.0f};
