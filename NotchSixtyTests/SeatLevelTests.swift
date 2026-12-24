@@ -248,6 +248,7 @@ final class SeatLevelTests: XCTestCase {
 
     /// An output trim is edited in one step with the graph that applies it, so the seat level must use the new one at once.
     func testAnOutputTrimAndTheSeatLevelArriveTogetherAtEveryRate() throws {
+        try requireGraduated(.outputProtection)
         let flags = FeatureFlags()
         flags.setEnabled(true, for: .outputProtection)
         UnifiedGraphOutputProtection.refresh(flags, settings: OutputProtectionSettings())
@@ -332,7 +333,8 @@ final class SeatLevelTests: XCTestCase {
         return session.unifiedGraphReadback
     }
 
-    /// The same in a running wide graph, where a gain change is one posted parameter. It has no balance gain to count.
+    /// The same in a running wide graph, where a gain change is one posted parameter. The balance is applied but not
+    /// counted, as a volume step posts the level without it.
     func testARunningWideSeatLevelFollowsTheGainControlsAtEveryRate() throws {
         for rate in Self.rates {
             volume.snapshots = [:]
@@ -360,7 +362,7 @@ final class SeatLevelTests: XCTestCase {
             var playback = engine.playbackControlConfiguration
             playback.balance = 1
             try engine.replacePlaybackControlConfiguration(playback)
-            XCTAssertEqual(try seat(), base, accuracy: 1e-6, "a wide graph plays no balance at \(rate)")
+            XCTAssertEqual(try seat(), base, accuracy: 1e-6, "a wide seat level leaves the balance out at \(rate)")
         }
     }
 

@@ -425,16 +425,20 @@ extension AudioIOEngine {
         let fold = foldStereoCrossover && !virtualSpeakers && subLaneTotal > 0 && shape.laneCount == 2
             && shape.lfeLane == nil && renderBassManagementConfiguration(inputs.bass).enabled
         let foldedBassSettings = fold ? renderBassManagementConfiguration(inputs.bass) : BassManagementConfiguration()
-        var graphPlayback = playback
-        graphPlayback.balance = 0  // a wide graph has no balance gain, so it must not count in the seat level
+        // E30 G14: a volume step posts a wide graph's seat level without the balance, so the snapshot is made without it too.
+        var seatPlayback = playback
+        seatPlayback.balance = 0
         let snapshot = try inputs.stereoEQ.makeGraphSnapshotStorage(
             sampleRate: sampleRate,
             gainConfiguration: DSPGainConfiguration(),
             bassManagementConfiguration: foldedBassSettings,
             dynamicsConfiguration: resolvingSeatLevel(inputs.dynamics, wide: true, inputs: inputs, routePlan: routePlan, virtualSpeakers: virtualSpeakers),
-            playbackConfiguration: graphPlayback,
+            playbackConfiguration: seatPlayback,
             masterGainLinear: 1, groupRoleCodes: shape.roleCodes
         )
+        let balance = playback.balanceLinearGains
+        snapshot.value.balanceGainLeftLinear = balance.left
+        snapshot.value.balanceGainRightLinear = balance.right
         // The ambient live target rides in the snapshot like the stereo path (E6 S9b); the stereo engine only
         // runs it on speakers, so Virtual Speakers keeps it off.
         if !virtualSpeakers {
