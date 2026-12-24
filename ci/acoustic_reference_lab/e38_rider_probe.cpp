@@ -56,7 +56,7 @@ struct Player {
         std::memset(&o, 0, sizeof o);
         o.structSize = sizeof o;
         o.fadeMs = 20;
-        o.cpuBudgetPercent = 25;
+        o.cpuBudgetPercent = 0;  // as the app: a busy machine must not refuse the change
         o.reserved = 2;
         return n60_graph_set_rebuild_options(g, &o) == N60_STATUS_OK && n60_graph_publish(g, &desc) == N60_STATUS_OK;
     }
