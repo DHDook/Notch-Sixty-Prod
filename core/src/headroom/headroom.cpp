@@ -198,9 +198,9 @@ std::vector<double> scanPoints(double rate, const std::vector<double> &centres) 
         hz.push_back(f);
     }
     for (const double f : centres) {
-        if (f >= N60_HEADROOM_MIN_HZ && f < 0.4999 * rate) hz.push_back(f);
+        if (f >= N60_HEADROOM_MIN_HZ && f < N60_HEADROOM_TOP_FRACTION * rate) hz.push_back(f);
     }
-    if (0.4999 * rate > N60_HEADROOM_MIN_HZ) hz.push_back(0.4999 * rate);  // a high shelf still rises above the last grid point
+    if (N60_HEADROOM_TOP_FRACTION * rate > N60_HEADROOM_MIN_HZ) hz.push_back(N60_HEADROOM_TOP_FRACTION * rate);  // a high shelf still rises above the last grid point
     std::sort(hz.begin(), hz.end());
     hz.erase(std::unique(hz.begin(), hz.end(), [](double a, double b) { return b - a <= 1.0e-7 * a; }), hz.end());
     return hz;

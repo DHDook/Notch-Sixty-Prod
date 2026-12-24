@@ -58,6 +58,9 @@ struct OutputHeadroom: Equatable, Sendable {
     /// The highest composite gain of everything that reaches this output (dB), this output's own trim taken out, and where it is.
     var peakGainDB: Double
     var peakHz: Double
+    /// E38 S46 (G179): the peak is the last point looked at, just below half the sample rate: the gain still rises there (a high
+    /// shelf), so the point's frequency says nothing about the sound.
+    var peakIsAtBandTop = false
     /// The lowest limiter ceiling on this output (dBFS): the user limiter when on, and the hard limit.
     var ceilingDB: Double
     /// The attenuation that keeps a full-scale input under the ceiling with the true-peak margin; 0 when none is needed.
@@ -145,12 +148,12 @@ enum HeadroomFollower {
     static func run(
         every interval: Duration = .milliseconds(500), read: () -> Input?, publish: ([OutputHeadroom]) -> Void
     ) async {
-        var last: Input?
-        publish([])
+        // The rows on screen stay until the first figures are in: a changed option starts this anew, and must not blank them (G176).
+        var last: Input??
         while !Task.isCancelled {
             let input = read()
-            if input != last {
-                last = input
+            if last != .some(input) {
+                last = .some(input)
                 var results: [OutputHeadroom] = []
                 if let input {
                     results = await HeadroomRecompute.run(
@@ -254,6 +257,7 @@ struct HeadroomModel {
         return (0..<laneCount).map { index in
             var out = estimate(lanes, index: index)
             out.hasOwnTrim = index >= lanes.count || !lanes[index].routed
+            out.peakIsAtBandTop = out.peakHz >= N60_HEADROOM_TOP_FRACTION * spec.sampleRate * (1 - 1e-6)
             return out
         }
     }

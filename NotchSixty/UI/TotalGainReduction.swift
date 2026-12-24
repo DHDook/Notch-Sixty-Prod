@@ -23,7 +23,7 @@ enum TotalGainReduction {
         return out
     }
 
-    /// Active processors that change level but publish no `gr.*` reading.
+    /// Active processors that change level but have no `gr.*` channel.
     static func uncountedNames(in d: DynamicsConfiguration) -> [String] {
         let candidates: [(ProductionDynamicsModule, String)] = [
             (.gainRider, "Gain rider"), (.denoiser, "Denoiser"), (.loudnessMatch, "Loudness Match"),
@@ -52,7 +52,7 @@ enum TotalGainReduction {
 
     static func note(_ result: Result) -> String? {
         guard !result.notCounted.isEmpty else { return nil }
-        return "Not counted (no gain-reduction reading): " + result.notCounted.joined(separator: ", ") + "."
+        return "Not counted in the total: " + result.notCounted.joined(separator: ", ") + "."
     }
 }
 
