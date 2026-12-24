@@ -464,7 +464,7 @@ final class PlaybackAdaptationPageTests: XCTestCase {
         let off = ProductionSection.sidebarGroups().flatMap(\.sections)
         XCTAssertFalse(off.contains(.playbackAdaptation))
         XCTAssertEqual(ProductionSection.playbackAdaptation.title, "Playback Adaptation")
-        XCTAssertFalse(FeatureFlag.everyday.defaultEnabled)
+        XCTAssertTrue(FeatureFlag.everyday.graduated)
         XCTAssertTrue(FeatureFlag.all.contains(.everyday))
     }
 
