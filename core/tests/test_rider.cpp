@@ -80,12 +80,13 @@ struct Rig {
         d.stageCount = 1;
         return &d;
     }
-    // The app's rebuild for such a change: the linear fade where the delays match (UnifiedGraphFadeLaw.linearAtEqualDelay).
+    // The app's rebuild for such a change: the linear fade where the delays match (UnifiedGraphFadeLaw.linearAtEqualDelay)
+    // and no CPU budget, which would let a busy machine refuse the change by the clock (UnifiedGraphHost.setFadeLaw).
     void publish(const Setup &s) {
         n60_rebuild_options o{};
         o.structSize = sizeof o;
         o.fadeMs = 20;
-        o.cpuBudgetPercent = 25;
+        o.cpuBudgetPercent = 0;
         o.reserved = 2;
         CHECK(n60_graph_set_rebuild_options(g, &o) == N60_STATUS_OK, "options at %.0f", rate);
         CHECK(n60_graph_publish(g, describe(s)) == N60_STATUS_OK, "publish at %.0f", rate);
@@ -357,6 +358,10 @@ void limiterOffLetsGoOverItsOwnTime() {
             float &peak = s.limiter ? on : off;
             r.until(from + 0.09, loud, [&](double t, float y) { if (t > from + 0.045) peak = std::fmax(peak, std::fabs(y)); });
         }
+        n60_rebuild_status st{};
+        st.structSize = sizeof st;
+        CHECK(n60_graph_get_rebuild_status(r.g, &st) == N60_STATUS_OK && st.completed == 20 && st.refused == 0 && st.cancelled == 0 && st.state == 0,
+              "%.0f Hz: %llu of 20 changes made, %llu refused", rate, static_cast<unsigned long long>(st.completed), static_cast<unsigned long long>(st.refused));
         CHECK(on > 0 && on <= float(lin(-10)) * 1.00001f, "%.0f Hz: %.5f over %.5f with the limiter back in", rate, on, lin(-10));
         CHECK(off <= 0.9 * lin(-0.3 * before), "%.0f Hz: %.5f with the limiter out, the rider held %.3f dB", rate, off, before);
         CHECK(r.read().riderNowDb > 0.3 * before, "%.0f Hz switching dropped the rider to %.3f from %.3f", rate, r.read().riderNowDb, before);

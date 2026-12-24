@@ -350,6 +350,13 @@ final class RiderReleaseTests: XCTestCase {
                 let off = try play(rig.host, rate: rate, seconds: 0.05, amplitude: 0.9)
                 XCTAssertLessThanOrEqual(off, 1, "step \(step) at \(rate)")
             }
+            // No change may be refused for time: that would leave the limiter off. The load reads 0 only without a CPU budget.
+            var status = n60_rebuild_status()
+            status.structSize = UInt32(MemoryLayout<n60_rebuild_status>.size)
+            XCTAssertEqual(n60_graph_get_rebuild_status(OpaquePointer(try XCTUnwrap(rig.host.rawGraph)), &status), N60_STATUS_OK)
+            XCTAssertGreaterThanOrEqual(status.completed, 7, "at \(rate)")
+            XCTAssertEqual(status.refused + status.cancelled, 0, "at \(rate)")
+            XCTAssertEqual(status.lastWarmupCpuPercent, 0, "at \(rate)")
         }
     }
 
