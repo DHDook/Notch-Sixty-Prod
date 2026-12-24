@@ -1933,8 +1933,8 @@ final class SetupChangeGapTests: XCTestCase {
         }
     }
 
-    /// The Dashboard's picker stays usable while a setup change has playback stopped.
-    func testADashboardRateChosenDuringASetupChangeEndsWithTheNewSetupPlayingAtThatRate() async throws {
+    /// E30 G35: the setup change has playback stopped and planned for the old rate, so it goes on as if nothing was chosen.
+    func testADashboardRateChosenDuringASetupChangeIsRefusedAndTheChangeGoesOn() async throws {
         let hardware = Volume()
         hardware.levels[70] = 0.4
         let app = try playingActive(on: hardware, recordsMutes: true)
@@ -1944,9 +1944,12 @@ final class SetupChangeGapTests: XCTestCase {
         app.engine.transport.setupChangeStart = { [weak engine = app.engine] stops in
             guard let engine else { return }
             XCTAssertTrue(hardware.isSilent(70))
-            try await engine.changeOutputDeviceRate(96_000, deviceID: 70, controller: rates)
+            do {
+                try await engine.changeOutputDeviceRate(96_000, deviceID: 70, controller: rates)
+                XCTFail("expected a refusal")
+            } catch { XCTAssertEqual(error as? OutputSampleRateError, .setupChanging) }
             ran = true
-            XCTAssertTrue(hardware.isSilent(70), "the rate change does not end the change's mute")
+            XCTAssertTrue(hardware.isSilent(70), "the refusal does not end the change's mute")
             guard engine.transport.userStops == stops else { return XCTFail("counted as a Stop") }
             try engine.start()
         }
@@ -1954,8 +1957,14 @@ final class SetupChangeGapTests: XCTestCase {
         XCTAssertEqual(result.outcome, .committed)
         XCTAssertTrue(ran)
         XCTAssertEqual(app.engine.lifecycleState, .running)
-        XCTAssertEqual(app.engine.selectedOutputDevice?.nominalSampleRate, 96_000)
+        XCTAssertEqual(app.engine.selectedOutputDevice?.nominalSampleRate, 48_000)
         XCTAssertEqual(hardware.levels[70], 0.4)
         assertSettled(app, "rate chosen in the gap")
+        try await app.engine.changeOutputDeviceRate(96_000, deviceID: 70, controller: rates)
+        for _ in 0..<200 where app.engine.lifecycleState != .running || hardware.isSilent(70) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(app.engine.selectedOutputDevice?.nominalSampleRate, 96_000, "and works again afterwards")
+        XCTAssertEqual(hardware.levels[70], 0.4)
     }
 }

@@ -28,7 +28,8 @@ extension AudioIOEngine {
 
     /// Writes `rate` to the output device once. Allowed while idle, running (also while processing is off and held) and
     /// failed, so a device above 384 kHz can be brought down after its refused start. Throws, leaving the device alone, for a
-    /// rate above the supported maximum, one another device of the setup lacks, or a busy engine; throws after the write when
+    /// rate above the supported maximum, one another device of the setup lacks, a busy engine, a speaker setup change that is
+    /// being applied (G35), or an output a measurement or test signal is using (G30); throws after the write when
     /// the device refused it. The session then fades back in, or is rebuilt if the device moved all the same. Never starts
     /// processing.
     ///
@@ -44,11 +45,16 @@ extension AudioIOEngine {
         if before == rate {
             // Nothing to write, but the session may play filters for another rate if a change was never reported.
             rebuildIfBuilt(forAnotherRateThan: rate, deviceID: deviceID, fadeOut: true)
-            return followStoppedDeviceRate(rate)
+            followStoppedDeviceRate(rate)
+            return
         }
         if let device = outputRateCompanions.first(where: { !$0.supports(sampleRate: rate) }) {
             throw OutputSampleRateError.companionLacksRate(rate, device: device.name)
         }
+        try refuseRateChangeDuringOtherWork()
+        // Held to the end, so no measurement starts on these devices meanwhile either.
+        let use = try OutputDeviceUse.shared.beginRateChange([deviceID] + outputRateCompanions.map(\.deviceID))
+        defer { use.release() }
         recovery.setUserRateChangeInFlight(true)
         defer { endUserRateChange() }
 
@@ -63,6 +69,7 @@ extension AudioIOEngine {
             guard lifecycle.state == .running, liveSession === silenced, selectedOutputDevice?.deviceID == deviceID else {
                 throw OutputSampleRateError.busy
             }
+            try refuseRateChangeDuringOtherWork()
         }
         guard !Task.isCancelled else { throw OutputSampleRateError.busy }
         do {
@@ -100,6 +107,13 @@ extension AudioIOEngine {
         rebuildIfBuilt(forAnotherRateThan: try? controller.nominalRate(deviceID: deviceID), deviceID: deviceID)
     }
 
+    /// A setup change that has playback stopped must find the rate it planned for (G35), and the engine's own test signals
+    /// (noise, sweeps, a moving-mic take) were made for the rate they play at (G30).
+    private func refuseRateChangeDuringOtherWork() throws {
+        if transport.setupChangeRunning { throw OutputSampleRateError.setupChanging }
+        if liveGenerator != nil { throw OutputSampleRateError.outputInUse }
+    }
+
     /// The session playing now was built with `deviceID` at `rate`.
     private func isBuilt(for rate: Double, deviceID: AudioDeviceID) -> Bool {
         recovery.builtRates[deviceID].map { abs($0 - rate) <= 0.5 } ?? false
@@ -118,18 +132,39 @@ extension AudioIOEngine {
     }
 
     /// The device list keeps the rate it was read at. While running the rebuild refreshes it; stopped or failed nothing did,
-    /// so the Dashboard kept the old rate. Reads the list again when the device is at another rate, and
-    /// clears a refusal for a rate above the maximum once the device has left it. Nothing starts.
-    func followStoppedDeviceRate(_ rate: Double?) {
+    /// so the Dashboard kept the old rate. Puts the device's new rate in the list at once and clears a refusal for a rate
+    /// above the maximum once the device has left it, then reads the list again off the main thread (G31) for what else
+    /// changed with the rate, such as the number of channels. Nothing starts.
+    @discardableResult
+    func followStoppedDeviceRate(_ rate: Double?) -> Task<Void, Never>? {
         guard lifecycle.state == .idle || lifecycle.state == .failed,
-              let rate, rate > 0, let known = selectedOutputDevice, known.nominalSampleRate != rate else { return }
-        guard (try? refreshOutputDevices()) != nil, let now = selectedOutputDevice,
-              now.nominalSampleRate <= RateCapacity.supportedMaximumSampleRate else { return }
+              let rate, rate > 0, let known = selectedOutputDevice, known.nominalSampleRate != rate else { return nil }
+        publishOutputDevices(outputDevices.map { $0.uid == known.uid ? $0.runningAt(rate) : $0 })
         let refusal = CoreAudioTransportError.sampleRateAboveSupportedMaximum(
             rate: known.nominalSampleRate, maximum: RateCapacity.supportedMaximumSampleRate).localizedDescription
-        guard lastErrorDescription == refusal else { return }
-        if lifecycle.state == .failed { stop(cause: .stop) }  // what Start does first after a failure
-        setLastError(nil)
+        if rate <= RateCapacity.supportedMaximumSampleRate, lastErrorDescription == refusal {
+            if lifecycle.state == .failed { stop(cause: .stop) }  // what Start does first after a failure
+            setLastError(nil)
+        }
+        guard let read = deviceCatalog.backgroundRead else {
+            _ = try? refreshOutputDevices()
+            return nil
+        }
+        let patched = outputDevices
+        recovery.stoppedRateRead += 1
+        let stamp = recovery.stoppedRateRead
+        return Task { [weak self] in
+            let result = await withCheckedContinuation { done in
+                Self.userRateChangeQueue.async { done.resume(returning: Result { try read() }) }
+            }
+            // Playing again, or a list published meanwhile: that one is newer than this read may be.
+            guard let self, lifecycle.state == .idle || lifecycle.state == .failed,
+                  recovery.stoppedRateRead == stamp, outputDevices == patched else { return }
+            switch result {
+            case .success(let devices): publishOutputDevices(devices)
+            case .failure(let error): setLastError(error.localizedDescription)
+            }
+        }
     }
 
     /// The session playing now. A rebuild makes another one, which starts unsilenced (or silent while processing is off).

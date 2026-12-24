@@ -120,6 +120,8 @@ final class MultichannelCalibrationTransport {
     private var originalSampleRates: [AudioDeviceID: Double] = [:]
     private var isStarted = false
     private var isClosed = false
+    /// E30 G30: held until the transport is closed, so no sample rate is chosen for these devices meanwhile.
+    private let deviceUse: OutputDeviceUse.Claim
 
     init(
         routePlan: LiveNChannelOutputRoutePlan,
@@ -174,6 +176,8 @@ final class MultichannelCalibrationTransport {
             ordered.append(output)
         }
         self.orderedOutputs = ordered
+        deviceUse = try OutputDeviceUse.shared.beginMeasurement(
+            ordered.map(\.deviceID) + [input.deviceID] + additionalSeats.map(\.device.deviceID))
 
         do {
             try prepareHardwareAndBridge()
@@ -775,6 +779,7 @@ final class MultichannelCalibrationTransport {
             N60TargetedRoomMeasurementBridgeDestroy(bridge)
             self.bridge = nil
         }
+        deviceUse.release()
     }
 
     private static func validateFloatPCM(

@@ -201,6 +201,257 @@ final class RoomCorrectionStrengthTests: XCTestCase {
         XCTAssertEqual(controller.designs.count, 1, "no stray designs are left behind")
     }
 
+    // MARK: Off, raises from 0 and restores (E30 G41 to G44), with seat presets on and off
+
+    /// Holds the verification of a design at `strength`, as a long filter does in the app.
+    private final class Gate: @unchecked Sendable {
+        private let lock = NSLock(), release = DispatchSemaphore(value: 0)
+        private var armed = false, entered = 0
+        nonisolated(unsafe) var failure: (any Error)?
+        var held: Int { lock.withLock { entered } }
+        func arm() { lock.withLock { armed = true } }
+        func open() { release.signal() }
+        func pass() throws {
+            let waits = lock.withLock { () -> Bool in
+                defer { armed = false }
+                if armed { entered += 1 }
+                return armed
+            }
+            if waits { _ = release.wait(timeout: .now() + 20) }
+            if waits, let failure { throw failure }
+        }
+    }
+
+    /// A controller whose first design plays; a verification waits at the gate when it is armed.
+    private func playing(presets: Bool, rate: Double = 48_000) async throws -> (RoomCorrectionProjectController, Gate, RoomCorrectionDesign) {
+        let controller = try makeController(rate: rate), gate = Gate(), profiles = controller.profiles
+        controller.seatPresetsEnabled = presets
+        controller.connectSeatPresetLookups()
+        // As in production: the stored design carries the context, so a check is never answered by an earlier report.
+        controller.measurementContextProvider = { MeasurementContext(stamp: profiles.currentCalibrationStamp()) }
+        // An accepting report: the real verifier has its own tests and takes seconds per design in a Debug build.
+        controller.verifyDesign = { design, _ in
+            try gate.pass()
+            return RoomCorrectionDesignVerificationReport(
+                designID: design.id, confidence: 1, rmsErrorBeforeDB: 3, rmsErrorAfterDB: 1, improvementDB: 2,
+                maximumAbsoluteErrorAfterDB: 2, worstPositionRegressionDB: 0, stereoMismatchBeforeDB: 0,
+                stereoMismatchAfterDB: 0, maximumUnscaledFilterGainDB: 0, maximumDeploymentFilterGainDB: 0,
+                maximumOutOfBandDeviationDB: 0, storedPredictionDisagreementDB: nil, positionReports: [],
+                blockingReasons: [], warnings: [])
+        }
+        let design = try await controller.generateDesignOffMain(parameters: parameters(rate: rate))
+        try await controller.deploySelectedDesignOffMain()
+        XCTAssertTrue(on(controller))
+        return (controller, gate, design)
+    }
+
+    private func on(_ controller: RoomCorrectionProjectController) -> Bool {
+        let engine = controller.profiles.engine.roomCorrectionConfiguration.enabled
+        XCTAssertEqual(engine, controller.profiles.selectedSystemProfile?.state.roomCorrection.enabled, "engine and profile agree")
+        return engine
+    }
+
+    private func until(_ what: String, line: UInt = #line, _ done: () -> Bool) async throws {
+        for _ in 0..<4_000 where !done() { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(done(), what, line: line)
+    }
+
+    private func snapshots(_ controller: RoomCorrectionProjectController, everyday: Bool = true) -> ConfigurationSnapshotService {
+        let service = ConfigurationSnapshotService(
+            engine: controller.profiles.engine, profiles: controller.profiles,
+            store: ConfigurationSnapshotStore(url: roots.last!.appendingPathComponent("snapshots.json")))
+        service.everydayEnabled = everyday
+        return service
+    }
+
+    func testTwoQuickRaisesFromZeroSwitchTheCorrectionOn() async throws {
+        for presets in [true, false] {
+            let (controller, gate, _) = try await playing(presets: presets)
+            try await controller.setCorrectionStrength(0)
+            XCTAssertFalse(on(controller))
+            gate.arm()
+            let first = Task { @MainActor in try await controller.setCorrectionStrength(0.4) }
+            try await until("the first is checked") { gate.held == 1 }
+            let second = Task { @MainActor in try await controller.setCorrectionStrength(0.8) }
+            try await until("the second asked") { controller.correctionStrength == 0.8 }
+            gate.open()
+            try await first.value
+            try await second.value
+            XCTAssertTrue(on(controller), "presets \(presets)")
+            XCTAssertEqual(controller.installedDesign?.parameters.strength, 0.8)
+            XCTAssertEqual(controller.correctionStrength, 0.8)
+            XCTAssertEqual(controller.designs.count, 1)
+            XCTAssertTrue(controller.strengthUnsettled.isEmpty)
+        }
+    }
+
+    /// Two quick raises that both fail go back to 0, not to the strength between them.
+    func testAFailedRaiseGoesBackToWhatPlaysAndTheNextOneWorks() async throws {
+        struct Broken: LocalizedError { var errorDescription: String? { "No room on the disk." } }
+        for (presets, starts) in [(true, [0.0]), (false, [0.0, 0.6])] {
+            for start in starts {
+                let label = "presets \(presets), from \(start)"
+                let (controller, gate, _) = try await playing(presets: presets)
+                try await controller.setCorrectionStrength(start)
+                let playing = controller.profiles.engine.roomCorrectionConfiguration
+                gate.failure = Broken()
+                gate.arm()
+                let first = Task { @MainActor in try await controller.setCorrectionStrength(0.4) }
+                try await until("checked, \(label)") { gate.held == 1 }
+                let second = Task { @MainActor in try await controller.setCorrectionStrength(0.8) }
+                try await until("the second asked, \(label)") { controller.correctionStrength == 0.8 }
+                gate.arm()
+                gate.open()
+                try? await first.value
+                XCTAssertEqual(controller.correctionStrength, 0.8, "the newer change still runs, \(label)")
+                gate.open()
+                do { try await second.value; XCTFail("expected an error, \(label)") } catch {
+                    XCTAssertEqual(error.localizedDescription, "No room on the disk.", label)
+                }
+                XCTAssertEqual(controller.correctionStrength, start, label)
+                XCTAssertEqual(controller.profiles.engine.roomCorrectionConfiguration, playing, label)
+                gate.failure = nil
+                try await controller.setCorrectionStrength(0.7)
+                XCTAssertTrue(on(controller), label)
+                XCTAssertEqual(controller.installedDesign?.parameters.strength, 0.7, label)
+                XCTAssertEqual(controller.designs.count, 1, label)
+            }
+        }
+    }
+
+    func testAnOffWinsOverAPageDeployStillBeingChecked() async throws {
+        let offs: [(String, @MainActor (RoomCorrectionProjectController) async throws -> Void)] = [
+            ("the switch", { try $0.profiles.setSelectedSystemRoomCorrectionEnabled(false) }),
+            ("strength 0", { try await $0.setCorrectionStrength(0) }),
+        ]
+        for presets in [true, false] {
+            for (name, off) in offs {
+                let label = "\(name), presets \(presets)"
+                let (controller, gate, first) = try await playing(presets: presets)
+                var other = parameters(rate: 48_000)
+                other.maximumBoostDB = 2
+                let next = try await controller.generateDesignOffMain(parameters: other)
+                gate.arm()
+                let deploy = Task { @MainActor in try await controller.deploySelectedDesignOffMain() }
+                try await until("checked, \(label)") { gate.held == 1 }
+                try await off(controller)
+                gate.open()
+                do { try await deploy.value; XCTFail("expected an error, \(label)") } catch {
+                    XCTAssertEqual(error as? RoomCorrectionProjectControllerError, .correctionChangedMeanwhile, label)
+                }
+                XCTAssertFalse(on(controller), label)
+                XCTAssertEqual(controller.installedDesign?.id, first.id, label)
+                // The user's next Deploy goes through.
+                XCTAssertEqual(controller.selectedDesign?.id, next.id)
+                try await controller.deploySelectedDesignOffMain()
+                XCTAssertTrue(on(controller), label)
+            }
+        }
+    }
+
+    /// A restore during a raise brings its own correction and strength; the raise installs nothing over it.
+    func testARestoreDuringARaiseWinsWhetherItSwitchesTheCorrectionOffOrOn() async throws {
+        for presets in [true, false] {
+            for restoresOn in [false, true] {
+                let label = "presets \(presets), restores on \(restoresOn)"
+                let (controller, gate, _) = try await playing(presets: presets)
+                let service = snapshots(controller)
+                if !restoresOn { try controller.profiles.setSelectedSystemRoomCorrectionEnabled(false) }
+                let saved = service.save(named: "Before")
+                try await controller.setCorrectionStrength(0)
+                let designs = controller.designs.map(\.id)
+                if !restoresOn { try controller.profiles.setSelectedSystemRoomCorrectionEnabled(true) }
+                try await controller.setCorrectionStrength(0)
+                gate.arm()
+                let raise = Task { @MainActor in try await controller.setCorrectionStrength(0.5) }
+                if restoresOn { try await until("checked, \(label)") { gate.held == 1 } } else {
+                    try await until("asked, \(label)") { controller.correctionStrength == 0.5 }
+                }
+                _ = try service.restore(saved.id)
+                gate.open()
+                try? await raise.value
+                XCTAssertEqual(on(controller), restoresOn, label)
+                XCTAssertEqual(controller.correctionStrength, 1, label)
+                XCTAssertEqual(controller.designs.map(\.id), designs, "no design is left behind, \(label)")
+                XCTAssertTrue(controller.strengthUnsettled.isEmpty, label)
+            }
+        }
+    }
+
+    /// Everyday on: parked at 0, or moved while the correction was off, the snapshot's strength comes back with its
+    /// correction, at every rate. Off: the strength is left alone, as before.
+    func testARestoreBringsTheStrengthBackAtEveryRate() async throws {
+        for rate in [44_100.0, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000] {
+            for everyday in rate == 48_000 ? [true, false] : [true] {
+                let label = "\(rate) Hz, everyday \(everyday)"
+                let (controller, _, design) = try await playing(presets: false, rate: rate)
+                let playing = controller.profiles.engine.roomCorrectionConfiguration
+                let service = snapshots(controller, everyday: everyday), saved = service.save(named: "Full")
+                XCTAssertEqual(saved.holdsSystemSettings, true)
+                try await controller.setCorrectionStrength(0)
+                let before = try service.restore(saved.id)
+                XCTAssertEqual(controller.profiles.engine.roomCorrectionConfiguration, playing, label)
+                XCTAssertEqual(controller.correctionStrength, everyday ? 1 : 0, label)
+                XCTAssertEqual(controller.installedDesign?.id, design.id, label)
+                guard everyday else { continue }
+                XCTAssertTrue(on(controller), label)
+                _ = try service.restore(before.id)
+                XCTAssertFalse(on(controller), label)
+                XCTAssertEqual(controller.correctionStrength, 0, label)
+            }
+        }
+    }
+
+    /// A snapshot from before the strength and arrangement were captured says nothing about them.
+    func testAnOlderSnapshotLeavesTheStrengthAlone() async throws {
+        let (controller, _, _) = try await playing(presets: true)
+        let service = snapshots(controller)
+        var old = service.capture(name: "Old")
+        old.holdsSystemSettings = nil
+        let data = try JSONEncoder().encode(old)
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("holdsSystemSettings"))
+        service.store.add(try JSONDecoder().decode(ConfigurationSnapshot.self, from: data))
+        try await controller.setCorrectionStrength(0)
+        _ = try service.restore(old.id)
+        XCTAssertEqual(controller.correctionStrength, 0)
+    }
+
+    // MARK: the control
+
+    func testTheSliderGoesBackWithTheReasonAndFollowsARestore() async throws {
+        struct Broken: LocalizedError { var errorDescription: String? { "No room on the disk." } }
+        final class Stored { var value = 0.0, asked: [Double] = [] }
+        let stored = Stored(), model = RoomCorrectionStrengthModel(delay: .milliseconds(1))
+        model.follow(0)
+        model.change(to: 0.5, stored: { stored.value }) { stored.asked.append($0); throw Broken() }
+        XCTAssertEqual(model.strength, 0.5, "it follows the hand")
+        model.follow(0.2)
+        XCTAssertEqual(model.strength, 0.5, "and nothing else until it is handed over")
+        await model.pending?.value
+        XCTAssertEqual(model.strength, 0)
+        XCTAssertEqual(model.errorText, "No room on the disk.")
+        model.change(to: 0.7, stored: { stored.value }) { stored.asked.append($0); stored.value = $0 }
+        XCTAssertNil(model.errorText)
+        await model.pending?.value
+        XCTAssertEqual(model.strength, 0.7)
+        model.follow(0.3)
+        XCTAssertEqual(model.strength, 0.3, "a restore moves the slider")
+        XCTAssertEqual(stored.asked, [0.5, 0.7])
+    }
+
+    func testAQuickDragHandsOverOnlyItsLastValue() async throws {
+        final class Asked { var all: [Double] = [] }
+        let asked = Asked(), model = RoomCorrectionStrengthModel(delay: .milliseconds(80))
+        for value in [0.9, 0.6, 0.4] { model.change(to: value, stored: { 0.4 }) { asked.all.append($0) } }
+        await model.pending?.value
+        XCTAssertEqual(asked.all, [0.4])
+        model.change(to: 0.2, stored: { 0.4 }) { asked.all.append($0) }
+        model.reset(to: 1)  // another Playback System
+        await model.pending?.value
+        XCTAssertEqual(asked.all, [0.4], "the change of the system that was left is not made on this one")
+        XCTAssertEqual(model.strength, 1)
+    }
+
     // MARK: text
 
     func testTheControlTextIsHonestAboutWhatIsScaled() {

@@ -956,6 +956,10 @@ final class ProductProfileController: ObservableObject {
     var systemSwitchRevision = 0
     /// E10 S11: counts each Off from the page, the remote or strength 0, so a strength raise that still runs stays off after it.
     var roomCorrectionOffCount = 0
+    /// E30 G44: counts snapshot restores, which bring their own correction and strength.
+    var correctionRestoreCount = 0
+    /// What a design that waits compares: an Off or a restore since it began wins.
+    var correctionChoice: [Int] { [roomCorrectionOffCount, correctionRestoreCount] }
     /// E10 S11: a snapshot's correction among the seat presets' stored designs, for the snapshot's system when it is being
     /// restored. Set by `ProductController`.
     var seatPresetSnapshotLookup: ((ConfigurationSnapshotCorrection, PlaybackSystemState?) -> SeatPresetSnapshotMatch?)?
@@ -2365,6 +2369,7 @@ final class ProductProfileController: ObservableObject {
               let index = systemProfiles.firstIndex(where: { $0.id == selectedSystemProfileID }) else {
             throw ProductProfileError.selectedSystemProfileRequired
         }
+        if !configuration.enabled { roomCorrectionOffCount += 1 }  // every Off: the switch, an undo, a revert (E30 G44)
         try engine.requireNoSetupChange()
         if let block = storedCrossoverBlock { throw block }  // E39 S6f (G53): as for the output device profile
         if let summary, summary.schemaVersion != RoomCorrectionCalibrationSummary.currentSchemaVersion {
@@ -2397,7 +2402,6 @@ final class ProductProfileController: ObservableObject {
         let restored = restoredSeatPresetCorrection
         var configuration = restored?.correction ?? systemProfiles[index].state.roomCorrection
         configuration.enabled = enabled
-        if !enabled { roomCorrectionOffCount += 1 }
         try replaceSelectedSystemRoomCorrection(
             configuration,
             calibrationSummary: restored?.summary ?? systemProfiles[index].state.roomCorrectionCalibration
@@ -2539,6 +2543,14 @@ final class ProductProfileController: ObservableObject {
         guard let index = selectedSystemProfileIndex, strength.isFinite else { return }
         let clamped = min(max(strength, 0), 1)
         systemProfiles[index].state.correctionStrength = clamped == 1 ? nil : clamped
+        persist()
+    }
+
+    /// E30 G43: `strength` again on system `systemID`, unless something else than `changed` is stored there by now.
+    func putBackCorrectionStrength(_ strength: Double, over changed: Double, systemID: UUID) {
+        guard let index = systemProfiles.firstIndex(where: { $0.id == systemID }),
+              systemProfiles[index].state.effectiveCorrectionStrength == changed else { return }
+        systemProfiles[index].state.correctionStrength = strength == 1 ? nil : strength
         persist()
     }
 

@@ -20,6 +20,8 @@ final class DashboardOutputRateTests: XCTestCase {
 
     private final class Catalog: OutputDeviceCataloging {
         var devices: [AudioOutputDevice]
+        /// E30 G31: set, the engine reads the list with this off the main thread, as the Core Audio catalog does.
+        var backgroundRead: (@Sendable () throws -> [AudioOutputDevice])?
         init(_ devices: [AudioOutputDevice]) { self.devices = devices }
         func outputDevices() throws -> [AudioOutputDevice] { devices }
     }
@@ -679,6 +681,362 @@ final class DashboardOutputRateTests: XCTestCase {
         XCTAssertEqual(rig.engine.transport.userStops, before)
     }
 
+    // MARK: A measurement or test signal is using the output (G30), a setup change is being applied (G35)
+
+    private static let refusedInUse = OutputSampleRateError.outputInUse.localizedDescription
+    private static let refusedSetup = OutputSampleRateError.setupChanging.localizedDescription
+
+    func testARateChangeIsRefusedWhileAMeasurementUsesTheOutputAtEveryRate() async throws {
+        for rate in Self.rates {
+            let start = rate == 48_000 ? 96_000.0 : 48_000
+            let (rig, builds) = try playing(start)
+            defer { finish(rig) }
+            let session = try XCTUnwrap(rig.engine.nChannelTransportSession)
+            let measuring = try OutputDeviceUse.shared.beginMeasurement([41, 900_001])
+            let refusal = await rig.change(rate)
+            XCTAssertEqual(refusal, Self.refusedInUse, "\(rate)")
+            XCTAssertTrue(refusal?.contains("was not changed") == true, "says what happened")
+            XCTAssertTrue(rig.device.writes.isEmpty, "\(rate)")
+            XCTAssertEqual(builds(), 1)
+            XCTAssertFalse(session.outputSilenced, "not even faded")
+            measuring.release()
+            measuring.release()  // twice is once
+            let after = await rig.change(rate)
+            XCTAssertNil(after, "\(rate)")
+            XCTAssertEqual(rig.device.writes, [rate])
+            await until("rebuilt") { builds() == 2 && rig.engine.lifecycleState == .running }
+        }
+    }
+
+    func testAMeasurementOnADeviceThatSharesTheRateRefusesItToo() async throws {
+        let rig = try makeRig(48_000, others: [Self.dac(48_000, id: 42, uid: "sub"), Self.dac(48_000, id: 43, uid: "unused")])
+        try rig.engine.replaceSpeakerRoutingConfiguration(SpeakerRoutingTemplate.twoWay.build(
+            mains: [.init(lane: 0, name: "Left", endpoints: [PhysicalOutputEndpoint(deviceUID: "dac", channelIndex: 0), PhysicalOutputEndpoint(deviceUID: "sub", channelIndex: 0)]),
+                    .init(lane: 1, name: "Right", endpoints: [PhysicalOutputEndpoint(deviceUID: "dac", channelIndex: 1), PhysicalOutputEndpoint(deviceUID: "sub", channelIndex: 1)])],
+            crossoverHz: [2_000])!)
+        let unused = try OutputDeviceUse.shared.beginMeasurement([43])
+        defer { unused.release() }
+        let sub = try OutputDeviceUse.shared.beginMeasurement([42])
+        let refusal = await rig.change(96_000)
+        XCTAssertEqual(refusal, Self.refusedInUse)
+        sub.release()
+        let after = await rig.change(96_000)
+        XCTAssertNil(after, "a device outside the setup does not matter")
+    }
+
+    /// The other way round: the measurement does not open, and both transports ask before they touch a device.
+    func testNoMeasurementStartsOnADeviceWhoseRateIsBeingChanged() async throws {
+        let rig = try makeRig(48_000)
+        let program = try Self.program(rate: 48_000)
+        let mic = AudioInputDevice(deviceID: 900_002, uid: "mic", name: "Mic", nominalSampleRate: 48_000, availableSampleRateRanges: Self.allTen)
+        func openRoom(_ output: AudioOutputDevice) throws {
+            try RoomCorrectionCalibrationTransport(
+                output: output, input: mic, inputChannelIndex: 0,
+                plan: RoomCorrectionMeasurementPlan(program: program, settlingSeconds: 0.01)).cancel()
+        }
+        func openLab(_ output: AudioOutputDevice) throws {
+            try MultichannelCalibrationTransport(
+                routePlan: Self.plan(output.uid), availableOutputs: [output], input: mic, inputChannelIndex: 0,
+                program: program, physicalOutputChannelIndex: 0).cancel()
+        }
+        var refusals: [OutputSampleRateError?] = []
+        rig.device.atWrite = {
+            for open in [openRoom, openLab] {
+                do { try open(Self.dac(48_000)); refusals.append(nil) } catch { refusals.append(error as? OutputSampleRateError) }
+            }
+        }
+        let failure = await rig.change(96_000)
+        XCTAssertNil(failure)
+        XCTAssertEqual(refusals, [.rateChanging, .rateChanging])
+        XCTAssertEqual(rig.device.writes, [96_000], "the change itself went on")
+
+        // A transport that could not open its (missing) device lets go of it again.
+        for open in [openRoom, openLab] {
+            XCTAssertThrowsError(try open(Self.dac(48_000, id: 900_003, uid: "gone"))) { XCTAssertNotEqual($0 as? OutputSampleRateError, .rateChanging) }
+            XCTAssertNoThrow(try OutputDeviceUse.shared.beginRateChange([900_002, 900_003]).release())
+        }
+    }
+
+    private static func program(rate: Double) throws -> RoomCorrectionSweepProgram {
+        try RoomCorrectionSweepGenerator().makeProgram(settings: RoomCorrectionSweepSettings(
+            sampleRate: rate, startFrequencyHz: 100, endFrequencyHz: 10_000, durationSeconds: 0.05, levelDBFS: -30,
+            leadInSeconds: 0.01, tailSeconds: 0.02, fadeSeconds: 0))
+    }
+
+    private static func plan(_ uid: String) -> LiveNChannelOutputRoutePlan {
+        LiveNChannelOutputRoutePlan(
+            programLayout: .stereo, orderedDeviceUIDs: [uid], referenceDeviceUID: uid, physicalChannelCount: 2,
+            programPhysicalChannels: [0, 1], subwooferPhysicalChannels: [], subwooferCount: 0, bassManagementEnabled: false,
+            speakerCalibrations: [:], subwooferCalibrations: [])
+    }
+
+    func testEveryClaimIsCountedAndLettingGoOfOneReleasesIt() throws {
+        let use = OutputDeviceUse()
+        let first = try use.beginMeasurement([1, 2])
+        var second: OutputDeviceUse.Claim? = try use.beginMeasurement([2, 3])
+        XCTAssertNotNil(second)
+        first.release()
+        XCTAssertNoThrow(try use.beginRateChange([1]).release())
+        XCTAssertThrowsError(try use.beginRateChange([1, 2])) { XCTAssertEqual($0 as? OutputSampleRateError, .outputInUse) }
+        second = nil
+        let change = try use.beginRateChange([2, 3])
+        XCTAssertThrowsError(try use.beginMeasurement([3])) { XCTAssertEqual($0 as? OutputSampleRateError, .rateChanging) }
+        XCTAssertNoThrow(try use.beginMeasurement([1]).release())
+        change.release()
+        XCTAssertNoThrow(try use.beginMeasurement([3]).release())
+    }
+
+    /// The test signal is the engine's own (noise, sweep, moving-microphone take). One that starts during the fade counts too.
+    func testARateChangeIsRefusedWhileTheTestSignalPlays() async throws {
+        let (rig, builds) = try playing()
+        defer { rig.engine.liveGenerator = nil; finish(rig) }
+        let tone = AudioIOEngine.LiveGenerator(settings: SignalGeneratorSettings(), selection: .allProgram(includeLFE: false))
+        rig.engine.liveGenerator = tone
+        let refusal = await rig.change(96_000)
+        XCTAssertEqual(refusal, Self.refusedInUse)
+        XCTAssertEqual(rig.engine.nChannelTransportSession?.outputSilenced, false)
+
+        rig.engine.liveGenerator = nil
+        let change = Task { await rig.change(96_000) }
+        await until("fading") { rig.engine.nChannelTransportSession?.outputSilenced == true }
+        rig.engine.liveGenerator = tone
+        let late = await change.value
+        XCTAssertEqual(late, Self.refusedInUse)
+        XCTAssertTrue(rig.device.writes.isEmpty)
+        XCTAssertEqual(builds(), 1)
+        XCTAssertEqual(rig.engine.nChannelTransportSession?.outputSilenced, false, "and it is heard again")
+        XCTAssertNoThrow(try OutputDeviceUse.shared.beginMeasurement([41]).release(), "nothing is left claimed")
+    }
+
+    func testARateChangeIsRefusedWhileASetupChangeIsApplied() async throws {
+        for plays in [true, false] {
+            let (rig, _) = try playing()
+            defer { rig.engine.transport.setupChangeRunning = false; finish(rig) }
+            if !plays { rig.engine.stop(cause: .stop) }  // the commit has stopped playback and will start it again
+            rig.engine.transport.setupChangeRunning = true
+            let refusal = await rig.change(96_000)
+            XCTAssertEqual(refusal, Self.refusedSetup, "playing: \(plays)")
+            rig.engine.transport.setupChangeRunning = false
+            guard plays else { continue }
+            let change = Task { await rig.change(96_000) }
+            await until("fading") { rig.engine.nChannelTransportSession?.outputSilenced == true }
+            rig.engine.transport.setupChangeRunning = true
+            let late = await change.value
+            XCTAssertEqual(late, Self.refusedSetup)
+            XCTAssertEqual(rig.engine.nChannelTransportSession?.outputSilenced, false)
+            XCTAssertTrue(rig.device.writes.isEmpty)
+        }
+    }
+
+    func testTheReasonOfARefusalIsShownInThePlaybackRow() async throws {
+        let (_, model, page) = try await hostRow(48_000)
+        let quiet = height(page)
+        let measuring = try OutputDeviceUse.shared.beginMeasurement([41])
+        model.choose(96_000)
+        await until(page, "said") { height(page) > quiet + 5 }
+        XCTAssertEqual(model.error, Self.refusedInUse)
+        XCTAssertEqual(model.current, 48_000, "the picker shows the device's rate")
+        measuring.release()
+        model.choose(96_000)
+        await until(page, "gone") { model.current == 96_000 && abs(height(page) - quiet) <= 1 }
+    }
+
+    // MARK: The device list after a stopped change (G31)
+
+    /// A list read on another thread, held until `gate` opens.
+    private final class SlowRead: @unchecked Sendable {
+        let gate = DispatchSemaphore(value: 0)
+        private let lock = NSLock()
+        private var reads: [Bool] = []
+        nonisolated(unsafe) var result: Result<[AudioOutputDevice], OutputSampleRateError>
+        init(_ devices: [AudioOutputDevice]) { result = .success(devices) }
+        /// For each read, whether it ran on the main thread.
+        var onMain: [Bool] { lock.withLock { reads } }
+        func read() throws -> [AudioOutputDevice] {
+            lock.withLock { reads.append(Thread.isMainThread) }
+            _ = gate.wait(timeout: .now() + 10)
+            return try result.get()
+        }
+    }
+
+    func testAfterAStoppedChangeTheListIsReadOffTheMainThreadAndTheRateShowsAtOnceAtEveryRate() async throws {
+        for rate in Self.rates {
+            let rig = try makeRig(rate == 48_000 ? 96_000 : 48_000)
+            let slow = SlowRead([Self.fourChannel(rate)])
+            rig.catalog.backgroundRead = { try slow.read() }
+            let failure = await rig.change(rate)
+            XCTAssertNil(failure)
+            XCTAssertEqual(rig.engine.selectedOutputDevice?.nominalSampleRate, rate, "before the read is back")
+            XCTAssertEqual(rig.engine.selectedOutputDevice?.outputChannelCount, 2)
+            await until("reading") { !slow.onMain.isEmpty }
+            XCTAssertEqual(slow.onMain, [false], "\(rate)")
+            slow.gate.signal()
+            await until("the channel count follows") { rig.engine.selectedOutputDevice?.outputChannelCount == 4 }
+            XCTAssertEqual(rig.engine.selectedOutputDevice?.nominalSampleRate, rate)
+        }
+    }
+
+    /// A read that comes back late is dropped when the list was published meanwhile, playback started, or a newer read runs.
+    func testAnOldReadNeverReplacesANewerListNorOneThatPlays() async throws {
+        let rig = try makeRig(48_000)
+        rig.catalog.devices = [Self.fourChannel(48_000)]
+        _ = try rig.engine.refreshOutputDevices()
+        _ = try routed(rig)
+        defer { finish(rig) }
+        for starts in [false, true] {
+            let slow = SlowRead([])  // an empty list would take the output away
+            rig.catalog.backgroundRead = { try slow.read() }
+            rig.device.change(to: starts ? 192_000 : 96_000)
+            let read = try XCTUnwrap(rig.engine.followStoppedDeviceRate(starts ? 192_000 : 96_000))
+            if starts { try rig.engine.start() } else {
+                rig.catalog.devices.append(Self.dac(48_000, id: 42, uid: "new"))
+                _ = try rig.engine.refreshOutputDevices()
+            }
+            slow.gate.signal()
+            await read.value
+            XCTAssertEqual(rig.engine.outputDevices.map(\.uid), ["dac", "new"], "starts: \(starts)")
+        }
+        XCTAssertEqual(rig.engine.recovery.builtRates[41], 192_000, "it started at the new rate")
+    }
+
+    func testTwoQuickStoppedChangesKeepTheNewestListAndAFailedReadIsSaid() async throws {
+        let rig = try makeRig(48_000)
+        let first = SlowRead([Self.dac(96_000, id: 41, uid: "stale")]), second = SlowRead([Self.fourChannel(192_000)])
+        rig.catalog.backgroundRead = { try first.read() }
+        let one = try XCTUnwrap(rig.engine.followStoppedDeviceRate(96_000))
+        rig.catalog.backgroundRead = { try second.read() }
+        let two = try XCTUnwrap(rig.engine.followStoppedDeviceRate(192_000))
+        XCTAssertNil(rig.engine.followStoppedDeviceRate(192_000), "already there")
+        first.gate.signal()
+        second.gate.signal()
+        await one.value
+        await two.value
+        XCTAssertEqual(rig.engine.outputDevices, [Self.fourChannel(192_000)])
+
+        let failing = SlowRead([])
+        failing.result = .failure(.busy)
+        failing.gate.signal()
+        rig.catalog.backgroundRead = { try failing.read() }
+        await rig.engine.followStoppedDeviceRate(44_100)?.value
+        XCTAssertEqual(rig.engine.lastErrorDescription, OutputSampleRateError.busy.localizedDescription)
+        XCTAssertEqual(rig.engine.selectedOutputDevice?.nominalSampleRate, 44_100, "the rate that is known stays")
+    }
+
+    func testTheCoreAudioCatalogCanBeReadInTheBackground() async throws {
+        let read = try XCTUnwrap(CoreAudioOutputDeviceCatalog().backgroundRead)
+        let there = await Task.detached { (try? read())?.map(\.uid) }.value
+        XCTAssertEqual(there, (try? CoreAudioOutputDeviceCatalog().outputDevices())?.map(\.uid))
+    }
+
+    // MARK: Undo (G29)
+
+    /// The model as the row sets it up, on a window's undo manager.
+    private func undoable(_ rig: Rig) -> (OutputSampleRatePickerModel, UndoManager) {
+        let model = OutputSampleRatePickerModel(controller: rig.device), undo = UndoManager()
+        undo.groupsByEvent = false
+        model.route = rig.engine.userRateRoute
+        model.bind(deviceID: 41)
+        model.attachUndo(undo)
+        return (model, undo)
+    }
+
+    private func choose(_ rate: Double, _ model: OutputSampleRatePickerModel) async {
+        model.choose(rate)
+        await until("chosen \(rate)") { !model.isSetting }
+    }
+
+    func testAChosenRateIsUndoneAndRedoneThroughTheEngineAtEveryRate() async throws {
+        for rate in Self.rates {
+            let start = rate == 48_000 ? 96_000.0 : 48_000
+            let rig = try makeRig(start)
+            let (model, undo) = undoable(rig)
+            XCTAssertFalse(undo.canUndo)
+            await choose(rate, model)
+            XCTAssertEqual(undo.undoActionName, "Sample Rate")
+            undo.undo()
+            await model.history.settle()
+            XCTAssertEqual(model.current, start)
+            XCTAssertEqual(rig.engine.selectedOutputDevice?.nominalSampleRate, start, "\(rate)")
+            XCTAssertTrue(undo.canRedo)
+            undo.redo()
+            await model.history.settle()
+            XCTAssertEqual(rig.device.writes, [rate, start, rate])
+            XCTAssertEqual(rig.engine.selectedOutputDevice?.nominalSampleRate, rate)
+            XCTAssertTrue(undo.canUndo)
+            XCTAssertEqual(rig.engine.lifecycleState, .idle, "an undo starts nothing")
+        }
+    }
+
+    func testAnUndoWhilePlayingFadesAndRebuildsAsAChoiceDoes() async throws {
+        let (rig, builds) = try playing()
+        defer { finish(rig) }
+        let (model, undo) = undoable(rig)
+        await choose(96_000, model)
+        await until("rebuilt") { builds() == 2 && rig.engine.lifecycleState == .running }
+        let playing = try XCTUnwrap(rig.engine.nChannelTransportSession)
+        var silentAtWrite = false
+        rig.device.atWrite = { silentAtWrite = playing.outputSilenced }
+        undo.undo()
+        await model.history.settle()
+        await until("rebuilt back") { builds() == 3 && rig.engine.lifecycleState == .running }
+        XCTAssertTrue(silentAtWrite)
+        XCTAssertEqual(rig.engine.recovery.builtRates[41], 48_000)
+        XCTAssertEqual(rig.engine.nChannelTransportSession?.outputSilenced, false)
+        XCTAssertTrue(undo.canRedo)
+    }
+
+    func testOnlyAChoiceMadeHereIsAStep() async throws {
+        // A refused one is none.
+        let rig = try makeRig(48_000)
+        let (model, undo) = undoable(rig)
+        rig.device.refuse = true
+        await choose(96_000, model)
+        XCTAssertFalse(undo.canUndo)
+        // Nor is one from a rate that could not be chosen again.
+        rig.device.refuse = false
+        rig.device.change(to: 768_000)
+        await until("followed") { model.current == 768_000 }
+        await choose(384_000, model)
+        XCTAssertEqual(rig.device.writes.last, 384_000)
+        XCTAssertFalse(undo.canUndo, "768 kHz is not supported")
+        // A change made elsewhere ends the history: the step would go back to a rate the device left long ago.
+        await choose(96_000, model)
+        XCTAssertTrue(undo.canUndo)
+        rig.device.change(to: 44_100)
+        await until("followed") { model.current == 44_100 }
+        XCTAssertFalse(undo.canUndo)
+        // So does another output.
+        await choose(96_000, model)
+        XCTAssertTrue(undo.canUndo)
+        model.bind(deviceID: 42)
+        XCTAssertFalse(undo.canUndo)
+    }
+
+    func testARefusedUndoSaysWhyAndLeavesTheRate() async throws {
+        let rig = try makeRig(48_000)
+        let (model, undo) = undoable(rig)
+        await choose(96_000, model)
+        let measuring = try OutputDeviceUse.shared.beginMeasurement([41])
+        defer { measuring.release() }
+        undo.undo()
+        await model.history.settle()
+        XCTAssertEqual(rig.device.writes, [96_000])
+        XCTAssertEqual(model.current, 96_000)
+        XCTAssertEqual(model.error, Self.refusedInUse, "the row says it")
+        XCTAssertFalse(undo.canUndo)
+        XCTAssertFalse(undo.canRedo)
+    }
+
+    func testWithTheFlagOffARateIsNoUndoStep() async throws {
+        let rig = try makeRig(48_000), undo = UndoManager()
+        let model = OutputSampleRatePickerModel(controller: rig.device)
+        model.bind(deviceID: 41)
+        model.attachUndo(undo)
+        await choose(96_000, model)
+        XCTAssertEqual(rig.device.writes, [96_000])
+        XCTAssertFalse(undo.canUndo)
+    }
+
     // MARK: The Dashboard, hosted
 
     // SwiftUI draws the pickers and the glass buttons itself, so the harness sees no AppKit control to click (E38 S27). The
@@ -748,17 +1106,40 @@ final class DashboardOutputRateTests: XCTestCase {
 
     func testTheRefusedStartIsExplainedOnceOnTheDashboard() throws {
         let rig = try makeRig(768_000), product = ProductController(audioEngine: rig.engine)
+        let model = OutputSampleRatePickerModel(controller: rig.device)
+        model.bind(deviceID: 41)
         XCTAssertThrowsError(try rig.engine.start())
-        func lastError() -> String? {
+        func lastError(_ rateModel: OutputSampleRatePickerModel?) -> String? {
             DashboardInputs.make(engine: rig.engine, profiles: product.profiles, history: SessionEventHistory(store: nil),
-                                 telemetry: DashboardTelemetry(), failsafeMessage: nil, usesDecibels: true).lastError
+                                 telemetry: DashboardTelemetry(), rateModel: rateModel, failsafeMessage: nil, usesDecibels: true).lastError
         }
+        func lastError() -> String? { lastError(model) }
         XCTAssertNil(lastError(), "the Playback row says it")
+        XCTAssertNotNil(lastError(nil), "no row, so the list says it")
         flags.setEnabled(false, for: .everyday)
         XCTAssertNotNil(lastError(), "flag off: as before")
         flags.setEnabled(true, for: .everyday)
         rig.engine.forceFailedState(OutputSampleRateError.busy)
         XCTAssertEqual(lastError(), OutputSampleRateError.busy.localizedDescription, "any other failure stays")
+    }
+
+    /// G40: the row's warning goes by the device, the list by the engine; the refused start is always said in one of the two.
+    func testARefusedStartIsSaidInExactlyOnePlaceWhateverTheRowReads() throws {
+        for high in [705_600.0, 768_000] {
+            for row in Self.rates + [705_600, 768_000] {
+                let rig = try makeRig(high), product = ProductController(audioEngine: rig.engine)
+                XCTAssertThrowsError(try rig.engine.start())
+                // The device has moved since, and only the row's model knows.
+                let model = OutputSampleRatePickerModel(controller: FakeOutputSampleRateController(rate: row, offered: Self.rates))
+                model.bind(deviceID: 41)
+                let warning = OutputRateChoiceModel.make(engine: rig.engine, rateModel: model)?.warning
+                let error = DashboardInputs.make(
+                    engine: rig.engine, profiles: product.profiles, history: SessionEventHistory(store: nil), telemetry: DashboardTelemetry(),
+                    rateModel: model, failsafeMessage: nil, usesDecibels: true).lastError
+                XCTAssertNotEqual(warning == nil, error == nil, "\(high) with the row at \(row): \(warning ?? "-") | \(error ?? "-")")
+                XCTAssertEqual(warning != nil, row > 384_000)
+            }
+        }
     }
 
     func testASlowRateChangeIsSaidAfterAMoment() async throws {

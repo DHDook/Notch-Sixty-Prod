@@ -76,6 +76,8 @@ final class RoomCorrectionCalibrationTransport {
     private var inputSampleRateWasChanged = false
     private var isStarted = false
     private var isClosed = false
+    /// E30 G30: held until the transport is closed, so no sample rate is chosen for these devices meanwhile.
+    private let deviceUse: OutputDeviceUse.Claim
 
     init(
         output: AudioOutputDevice,
@@ -92,6 +94,8 @@ final class RoomCorrectionCalibrationTransport {
             input: input,
             sampleRate: plan.program.sampleRate
         )
+
+        deviceUse = try OutputDeviceUse.shared.beginMeasurement([output.deviceID, input.deviceID])
 
         do {
             try prepareHardwareAndBridge()
@@ -397,6 +401,7 @@ final class RoomCorrectionCalibrationTransport {
             N60RoomMeasurementBridgeDestroy(bridge)
             self.bridge = nil
         }
+        deviceUse.release()
     }
 
     private static func validateFloatPCM(
