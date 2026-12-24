@@ -161,6 +161,15 @@ final class E39PlayedLevelsTests: XCTestCase {
         XCTAssertEqual(swapped.map(\.powerLimit?.levelDB), [-25, -25])
         let moved = try ways(now, nil, [speaker(.program, 0, [(ep("b", 0), 0, 0)])])
         XCTAssertEqual(moved[0].limiter?.ceilingDB, -3)
+        // The lowest ceiling, and the true-peak guard of the other one.
+        var guarded = now
+        if var routing = guarded.routing.value ?? nil {
+            routing.speakers[0].ways[0].limiter?.truePeakGuard = true
+            guarded.routing = .captured(routing)
+        }
+        let merged = try ways(guarded, nil, [speaker(.program, 0, [(ep("a", 1), 0, 0)])])[0].limiter
+        XCTAssertEqual(merged?.ceilingDB, -8)
+        XCTAssertEqual(merged?.truePeakGuard, true)
         // Off now, on again: the protection from before the run.
         let back = try ways(setup([two]), now, [one, two])
         XCTAssertEqual(back[0].limiter?.ceilingDB, -3)
@@ -182,7 +191,13 @@ final class E39PlayedLevelsTests: XCTestCase {
         XCTAssertThrowsError(try levels.keeping(in: nil, on: "a")) {
             XCTAssertTrue($0.localizedDescription.contains("Output 1 of DAC plays with its own limiter"), $0.localizedDescription)
         }
-        XCTAssertNoThrow(try levels.keeping(in: nil, on: "b"), "another device: that output does not play on")
+        XCTAssertThrowsError(try levels.keeping(in: nil, on: "b"), "on another device as well: the speaker plays on")
+        // Not playing now, but it was protected before the run.
+        let later = PlayedLevels(now: setup([speaker(.program, 1, [(ep("a", 1), 0, 0)])]), before: now, deviceNames: ["a": "DAC"])
+        XCTAssertThrowsError(try later.keeping(in: nil, on: "a")) {
+            XCTAssertTrue($0.localizedDescription.contains("Output 1 of DAC played with its own limiter"), $0.localizedDescription)
+            XCTAssertTrue($0.localizedDescription.contains("Cancel the setup"), $0.localizedDescription)
+        }
     }
 
     // MARK: A routing alone (G111)

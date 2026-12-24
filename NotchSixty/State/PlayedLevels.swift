@@ -12,7 +12,7 @@ import Foundation
 ///
 /// The limiter and the power limit that protect a driver go the same way, the strictest one winning (E39 S6h, G110). A
 /// speaker with one output that stays where it is keeps that whole way: its filters, EQ and FIR as well. A device profile
-/// and a stereo pair hold no limiter, so an output that would go on playing without its own is refused.
+/// and a stereo pair hold no limiter, so a speaker or an output that would go on playing without its own is refused.
 ///
 /// Control plane only: values are copied and compared, nothing is computed from audio.
 struct PlayedLevels {
@@ -129,21 +129,24 @@ struct PlayedLevels {
         return Kept(level: level, idle: quietest?.level.trimDB == level.trimDB && !playing.contains(level.trimDB) ? quietest : nil)
     }
 
-    /// The strictest protection of everything `kept` compares, and of the new way itself.
+    /// The outputs whose protection the speaker `source` takes to `endpoint`: the same one, else those of the speaker and of
+    /// the output, now and before the run.
+    private func compared(_ source: Source, at endpoint: PhysicalOutputEndpoint) -> (now: [Output], before: [Output]) {
+        if let same = now.first(where: { $0.source == source && $0.endpoint == endpoint }) { return ([same], []) }
+        return (now.filter { $0.source == source || $0.endpoint == endpoint },
+                idle(source, endpoint) + before.filter { $0.source == source && $0.endpoint == endpoint })
+    }
+
+    /// The strictest protection of everything `compared` names, and of the new way itself: the lowest ceiling, with the
+    /// true-peak guard when any of them has it.
     private func protection(
         _ source: Source, _ way: RoutedWay
     ) -> (limiter: RoutingLimiter?, power: RoutingPowerLimit?, isDeclined: Bool?) {
-        let endpoint = way.endpoint
-        let ways: [RoutedWay]
-        if let same = now.first(where: { $0.source == source && $0.endpoint == endpoint }) {
-            ways = [way] + [same.way].compactMap { $0 }
-        } else {
-            ways = [way] + (now.filter { $0.source == source || $0.endpoint == endpoint } + idle(source, endpoint)
-                + before.filter { $0.source == source && $0.endpoint == endpoint }).compactMap(\.way)
-        }
-        let limiter = ways.compactMap(\.limiter).min {
-            ($0.ceilingDB, $0.truePeakGuard ? 0 : 1) < ($1.ceilingDB, $1.truePeakGuard ? 0 : 1)
-        }
+        let others = compared(source, at: way.endpoint)
+        let ways = [way] + (others.now + others.before).compactMap(\.way)
+        let limiters = ways.compactMap(\.limiter)
+        var limiter = limiters.min { $0.ceilingDB < $1.ceilingDB }
+        if limiters.contains(where: \.truePeakGuard) { limiter?.truePeakGuard = true }
         let limits = ways.compactMap(\.powerLimit)
         var power = limits.min { $0.levelDB < $1.levelDB }
         if let shortest = limits.map(\.timeConstantMilliseconds).min() { power?.timeConstantMilliseconds = shortest }
@@ -186,7 +189,7 @@ struct PlayedLevels {
                 kept(.speaker(main.role), at: main.destination, compiled: Level(
                     trimDB: own.trimDB, delayMilliseconds: own.delayMilliseconds, polarityInverted: own.polarityInverted)),
                 SemanticSpeakerCalibration.trimRangeDB, SemanticSpeakerCalibration.delayRangeMilliseconds, main.role.displayName,
-                main.destination)
+                .speaker(main.role), main.destination)
             own.trimDB = level.trimDB
             own.delayMilliseconds = level.delayMilliseconds
             own.polarityInverted = level.polarityInverted
@@ -199,7 +202,7 @@ struct PlayedLevels {
                 kept(.sub(Int(sub.index)), at: sub.destination, compiled: Level(
                     trimDB: own.gainDB, delayMilliseconds: own.delayMilliseconds, polarityInverted: own.polarityInverted)),
                 PhysicalSubwooferCalibration.gainRangeDB, PhysicalSubwooferCalibration.delayRangeMilliseconds,
-                "Subwoofer \(sub.index + 1)", sub.destination)
+                "Subwoofer \(sub.index + 1)", .sub(Int(sub.index)), sub.destination)
             own.gainDB = level.trimDB
             own.delayMilliseconds = level.delayMilliseconds
             own.polarityInverted = level.polarityInverted
@@ -215,7 +218,8 @@ struct PlayedLevels {
             let level = try fitting(
                 kept(.speaker(role), at: endpoint, compiled: Level(
                     trimDB: own.trimDB, delayMilliseconds: own.delayMs, polarityInverted: own.polarityInverted)),
-                SpeakerFeedCalibration.trimRangeDB, SpeakerFeedCalibration.delayRangeMs, role.displayName, endpoint)
+                SpeakerFeedCalibration.trimRangeDB, SpeakerFeedCalibration.delayRangeMs, role.displayName, .speaker(role),
+                endpoint)
             return SpeakerFeedCalibration(
                 trimDB: level.trimDB, delayMs: level.delayMilliseconds, polarityInverted: level.polarityInverted)
         }
@@ -225,17 +229,23 @@ struct PlayedLevels {
     }
 
     /// The forms hold different ranges. A boost that does not fit is reduced; raising a cut or shortening one delay would
-    /// change the sound for the worse, so it is refused. So is an output that would lose its limiter or its power limit.
+    /// change the sound for the worse, so it is refused. So is a speaker or an output that would lose its limiter or its
+    /// power limit, on another device as well.
     private func fitting(
-        _ kept: Kept, _ trims: ClosedRange<Double>, _ delays: ClosedRange<Double>, _ name: String,
+        _ kept: Kept, _ trims: ClosedRange<Double>, _ delays: ClosedRange<Double>, _ name: String, _ source: Source,
         _ endpoint: PhysicalOutputEndpoint
     ) throws -> Level {
         var level = kept.level
-        if let way = now.first(where: { $0.endpoint == endpoint && ($0.way?.limiter != nil || $0.way?.powerLimit != nil) })?.way {
-            throw SystemSetupFlowModel.SystemSetupApplyError(
-                "\(outputName(endpoint)) plays with its own \(way.limiter != nil ? "limiter" : "power limit"), which the chosen "
-                    + "speakers cannot hold, so nothing was changed. If its driver does not need it, switch it off in the "
-                    + "routing matrix on the Speakers page first.")
+        func protected(_ output: Output) -> Bool { output.way?.limiter != nil || output.way?.powerLimit != nil }
+        let others = compared(source, at: endpoint)
+        if let output = (others.now + others.before).first(where: protected) {
+            let held = "its own \(output.way?.limiter != nil ? "limiter" : "power limit"), which the chosen speakers cannot hold, "
+                + "so nothing was changed. "
+            throw SystemSetupFlowModel.SystemSetupApplyError(others.now.contains(where: protected)
+                ? "\(outputName(output.endpoint)) plays with \(held)If its driver does not need it, switch it off in the "
+                    + "routing matrix on the Speakers page first."
+                : "\(outputName(output.endpoint)) played with \(held)Cancel the setup to get it back. If its driver does not "
+                    + "need it, switch it off in the routing matrix on the Speakers page and start again.")
         }
         guard level.trimDB >= trims.lowerBound, delays.contains(level.delayMilliseconds) else {
             let held = "a level of \(level.trimDB.formatted()) dB and a delay of \(level.delayMilliseconds.formatted()) ms"

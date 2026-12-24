@@ -465,6 +465,19 @@ final class E39SetupChangePagesTests: XCTestCase {
                 let question = try XCTUnwrap(try app.profiles.chooseOutput("third"))
                 XCTAssertEqual(question.title, "Leave the group and play on The third?")
                 XCTAssertEqual(app.setup, before, "nothing changes before the answer")
+                XCTAssertEqual(question.message.contains("subwoofer"), start == .arrangedGroup)
+                if start == .activeGroup {
+                    // Q15: the new device has no crossover, so the tweeters would get everything.
+                    let stored = app.stored
+                    XCTAssertThrowsError(try app.profiles.leaveOutputGroup(playingOn: "third")) {
+                        guard case SpeakerSetupRefusal.crossoverLost = $0 else { return XCTFail("\($0)") }
+                    }
+                    XCTAssertEqual(app.setup, before)
+                    XCTAssertEqual(app.stored, stored)
+                    XCTAssertEqual(app.playing, playing)
+                    XCTAssertEqual(starts(), 0)
+                    continue
+                }
 
                 try app.profiles.leaveOutputGroup(playingOn: "third")
                 await finished(app)
@@ -499,6 +512,74 @@ final class E39SetupChangePagesTests: XCTestCase {
         let trims = profile?.enabled == true ? profile?.speakerAssignments.map { $0.calibration?.trimDB ?? 0 }
             : [feeds.stereoAlignment?.left.trimDB ?? 0, feeds.stereoAlignment?.right.trimDB ?? 0]
         XCTAssertEqual(trims, [-3, -5])
+        XCTAssertNil(arranged.engine.speakerRoutingConfiguration, "nothing to protect: a plain pair")
+
+        // The same with a limiter on one speaker: the new device gets a routing, because only that can hold it.
+        for playing in [false, true] {
+            let app = try await self.app(.arrangedGroup, playing: playing)
+            installStart(app)
+            try await protect(app, speaker: 0)
+            try app.profiles.leaveOutputGroup(playingOn: "third")
+            await finished(app)
+            let ways = try XCTUnwrap(app.stored?.speakerRouting).speakers.flatMap(\.ways)
+            XCTAssertEqual(ways, app.engine.speakerRoutingConfiguration?.speakers.flatMap(\.ways))
+            XCTAssertEqual(ways.map(\.endpoint), [Self.ep("third", 0), Self.ep("third", 1)])
+            XCTAssertEqual(ways.map(\.trimDB), [-3, -5])
+            XCTAssertEqual(ways.map(\.limiter), [Self.guardLimiter, nil])
+            XCTAssertEqual(ways.map(\.powerLimit), [Self.guardPower, nil])
+            XCTAssertNil(app.stored?.storedOutputGroup)
+            XCTAssertEqual(app.engine.bassManagementConfiguration.enabled, false)
+            XCTAssertEqual(app.playing, playing)
+        }
+    }
+
+    private func protect(_ app: App, speaker: Int) async throws {
+        var routing = try XCTUnwrap(app.engine.speakerRoutingConfiguration)
+        routing.speakers[speaker].ways[0].limiter = Self.guardLimiter
+        routing.speakers[speaker].ways[0].powerLimit = Self.guardPower
+        var state = SpeakerSetupState()
+        state.routing = .captured(routing)
+        let done = await app.profiles.commit(state)
+        XCTAssertEqual(done.outcome, .committed)
+    }
+
+    /// Speakers that need a device profile cannot hold a limiter, so a protected one is refused on a new device as well.
+    func testSpeakersThatCannotHoldALimiterAreRefusedOnANewDevice() async throws {
+        let app = try await app(.arrangedGroup)
+        try await protect(app, speaker: 1)
+        let base = app.profiles.captureSystemState()
+        let wanted = SystemSetupArrangementPlanner.arrangement(
+            deviceUID: "third", detectedChannelCount: 8, channelsInUse: 3,
+            choices: SystemSetupSpeakerChoices(bass: .dspToSubOutputs, subwooferCount: 1), keeping: nil)
+        XCTAssertThrowsError(try SpeakerSetupTargets.speakers(
+            wanted, base: base, topologyPreset: .current(from: base), chosenOutput: "third", engine: app.engine,
+            profiles: app.profiles)) {
+                XCTAssertTrue($0.localizedDescription.contains("Output 2 of The dac plays with its own limiter"), "\($0)")
+            }
+    }
+
+    /// Another page moves the leader and the undo puts it back: the next speaker edit still belongs to the whole group.
+    func testAnEditAfterAnUndoOfTheLeaderKeepsTheGroup() async throws {
+        for refreshed in [true, false] {
+            let app = try await app(.arrangedGroup, playing: false)
+            let editor = SpeakersArrangementEditorModel(engine: app.engine, profiles: app.profiles)
+            let before = SpeakersPageEditState.current(engine: app.engine, profiles: app.profiles)
+            try app.profiles.makeGroupLeader("other")
+            editor.setupChanged(app.profiles.setupChangeStatus)
+            XCTAssertEqual(editor.arrangement?.outputs.group.leaderUID, "other")
+            let revision = app.profiles.setupChangeStatus.revision
+            try await SpeakersPageEditState.commit(before, engine: app.engine, profiles: app.profiles)
+            XCTAssertEqual(app.profiles.setupChangeStatus, SetupChangeStatus(revision: revision + 1))
+            if refreshed {
+                editor.setupChanged(app.profiles.setupChangeStatus)
+                XCTAssertEqual(editor.arrangement, app.stored?.systemArrangement)
+            }
+            editor.chooseSubwooferCount(2)
+            XCTAssertNil(editor.message)
+            XCTAssertEqual(app.engine.activeOutputGroup?.deviceUIDs, ["dac", "other"])
+            XCTAssertEqual(app.stored?.storedOutputGroup?.leaderUID, "dac")
+            XCTAssertEqual(app.stored?.systemArrangement?.subwooferCount, 2)
+        }
     }
 
     func testALeaveWhoseStartFailsKeepsTheGroupPlaying() async throws {
@@ -597,7 +678,7 @@ final class E39SetupChangePagesTests: XCTestCase {
     // MARK: Sample formats and screen fit
 
     func testEachDeviceOfTheGroupHasItsOwnFormatMenuAndThePageFits() async throws {
-        flags.setEnabled(true, for: .autoDither)
+        try requireGraduated(.autoDither)
         let app = try await app(.activeGroup, playing: false)
         let model = page(app)
         for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {

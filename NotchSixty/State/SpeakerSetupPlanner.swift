@@ -318,6 +318,13 @@ enum SpeakerSetupPlanner {
         return "\(speaker.name) \(way.name)"
     }
 
+    /// The first driver of the program speakers that plays through a filter, one with a high-pass before the others.
+    static func filteredDriver(in routing: SpeakerRoutingConfiguration) -> String? {
+        let drivers = routing.speakers.filter { $0.source.kind == .program }.flatMap { speaker in speaker.ways.map { (speaker, $0) } }
+        let driver = drivers.first { $0.1.effectiveHighPassHz != nil } ?? drivers.first { isFiltered($0.1) }
+        return driver.map { driverName($0.0, $0.1) }
+    }
+
     /// Every output behind a high-pass now must still be behind a high-pass in the target (an EQ high-pass counts), and
     /// every output behind only a low-pass must still be filtered, or the output must be unused. An output without an
     /// owning way is plain when a matrix entry feeds it, when a device profile assignment names it, or, with no

@@ -70,7 +70,8 @@ enum SpeakerSetupTargets {
     }
 
     /// The routing one device keeps: the one that plays, or, when a group is left, the one from before it. A routing with an
-    /// output on another device cannot stay; the setup change then refuses when a driver would lose its filters (G37).
+    /// output on another device cannot stay. The setup change then refuses when an output that plays on would lose its filters
+    /// (G37); `leaveOutputGroup` refuses for every speaker, also on another device (Q15).
     private static func keptRouting(
         on uid: String, live: SpeakerRoutingConfiguration?, earlier: SpeakerRoutingConfiguration?, leavesGroup: Bool,
         arrangement: SystemArrangement
@@ -78,36 +79,44 @@ enum SpeakerSetupTargets {
         func fits(_ routing: SpeakerRoutingConfiguration) -> Bool {
             !routing.enabled || endpoints(of: routing).allSatisfy { $0.deviceUID == uid }
         }
-        var candidates = [live]
-        if leavesGroup {
-            candidates = [earlier]
-            // Without a crossover the group's own routing is only how a group plays; one device does not need it.
-            if live?.speakers.contains(where: { $0.ways.count > 1 }) == true {
-                candidates.append(live)
-            } else if let live {
-                candidates.append(protectedRouting(on: uid, live: live, arrangement: arrangement))
-            }
-        }
+        // Without a crossover the group's own routing is only how a group plays; one device does not need it.
+        let hasCrossover = live?.speakers.contains { $0.ways.count > 1 } == true
+        var candidates = leavesGroup ? [earlier] : [live]
+        if leavesGroup, hasCrossover { candidates.append(live) }
+        if !hasCrossover, let live { candidates.append(protectedRouting(on: uid, live: live, arrangement: arrangement)) }
         guard var kept = candidates.compactMap({ $0 }).first(where: fits) else { return nil }
         if kept.outputGroup != nil { kept.outputGroup = nil }
         return kept
     }
 
-    /// The group's routing without the speakers on the devices that are left, when one of the others has a limiter or a power
-    /// limit: only a routing can hold those (E39 S6h, G110). nil when it is not the chosen speakers.
+    /// A routing for the speakers that play on after a group or on another device, when one of them has a limiter or a power limit: only a routing
+    /// can hold those (E39 S6h, G110). It is the group's own without the devices that are left, or else a plain pair on the
+    /// chosen device, which `PlayedLevels` gives the levels and the protection. nil when neither is the chosen speakers; a
+    /// form that cannot hold the protection is then refused there.
     private static func protectedRouting(
         on uid: String, live: SpeakerRoutingConfiguration, arrangement: SystemArrangement
     ) -> SpeakerRoutingConfiguration? {
+        func isProtected(_ speakers: [RoutedSpeaker]) -> Bool {
+            speakers.contains { $0.ways.contains { $0.limiter != nil || $0.powerLimit != nil } }
+        }
         guard live.enabled else { return nil }
         var routing = live
         routing.speakers = live.speakers.filter { $0.ways.allSatisfy { $0.endpoint.deviceUID == uid } }
-        let ways = routing.speakers.flatMap(\.ways)
         let mains = Set(routing.speakers.filter { $0.source.kind == .program }.map(\.source.index)).count
-        guard ways.contains(where: { $0.limiter != nil || $0.powerLimit != nil }),
-              mains == arrangement.layout.roles.filter({ $0 != .lowFrequencyEffects }).count,
-              SpeakerSetupState.subLaneCount(routing)
-                == SystemSetupArrangementPlanner.choices(from: arrangement).subwooferCount else { return nil }
-        return routing
+        if isProtected(routing.speakers), mains == arrangement.layout.roles.filter({ $0 != .lowFrequencyEffects }).count,
+           SpeakerSetupState.subLaneCount(routing)
+            == SystemSetupArrangementPlanner.choices(from: arrangement).subwooferCount { return routing }
+        guard arrangement.layout == .stereo, arrangement.bass == .fullRange, arrangement.outputs.channelsInUse == 2,
+              isProtected(live.speakers.filter { $0.source.kind == .program }) else { return nil }
+        return pair(on: uid)
+    }
+
+    /// Left and right, full range, on the first two channels of a device.
+    static func pair(on uid: String) -> SpeakerRoutingConfiguration {
+        SpeakerRoutingConfiguration(enabled: true, speakers: ["Left", "Right"].enumerated().map { index, name in
+            RoutedSpeaker(name: name, source: .program(index), ways: [RoutedWay(
+                name: name, endpoint: PhysicalOutputEndpoint(deviceUID: uid, channelIndex: UInt32(index)))])
+        })
     }
 
     private static func endpoints(of routing: SpeakerRoutingConfiguration) -> [PhysicalOutputEndpoint] {

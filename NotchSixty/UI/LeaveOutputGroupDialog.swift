@@ -30,7 +30,7 @@ private struct LeaveOutputGroupDialog: ViewModifier {
                         } catch { self.error = error.localizedDescription }
                     }
                     Button("Cancel", role: .cancel) {}
-                } message: { _ in Text(OutputGroupLeave.message) }
+                } message: { choice in Text(choice.message) }
                 .onReceive(profiles.$setupChangeStatus.dropFirst()) { status in
                     if let failure = status.failure { error = failure }
                 }

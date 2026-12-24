@@ -209,7 +209,10 @@ final class SpeakersArrangementEditorModel: ObservableObject, SpeakerArrangement
 
     /// Rebuilds the arrangement from the choices and writes it. A refusal puts everything back and says why.
     private func rebuildAndApply() {
-        let previousArrangement = arrangement
+        // E39 S6h: from the stored arrangement, so an edit never brings back a group another page or an undo has changed.
+        let asOneChange = FeatureFlags().isEnabled(.multiDAC)
+        let stored = asOneChange ? profiles.selectedSystemProfile?.state.systemArrangement : nil
+        let previousArrangement = stored ?? arrangement
         let previousChoices = SystemSetupArrangementPlanner.choices(
             from: previousArrangement ?? SystemSetupArrangementPlanner.arrangement(
                 deviceUID: "", detectedChannelCount: detectedChannelCount, channelsInUse: 2,
@@ -226,12 +229,11 @@ final class SpeakersArrangementEditorModel: ObservableObject, SpeakerArrangement
             deviceUID: uid, detectedChannelCount: detectedChannelCount,
             channelsInUse: previousArrangement?.outputs.channelsInUse ?? 2,
             choices: speakerChoices, keeping: previousArrangement,
-            group: FeatureFlags().isEnabled(.multiDAC) ? previousArrangement?.outputs.group : nil)
+            group: asOneChange ? previousArrangement?.outputs.group : nil)
         let hadConfiguration = SpeakerFeedTable.hadConfiguration(
             arrangement: profiles.selectedSystemProfile?.state.systemArrangement, bass: base.bassManagement)
         // E39 S6h: one checked change, so a refusal leaves nothing to put back. It never asks about a crossover: an edit here
         // that would leave a driver without one is refused, and only the routing editor can take it away (G105).
-        let asOneChange = FeatureFlags().isEnabled(.multiDAC)
         if !asOneChange { profiles.stampBeforeManualChange(hadConfiguration: hadConfiguration) }
         do {
             if asOneChange {
@@ -261,7 +263,8 @@ final class SpeakersArrangementEditorModel: ObservableObject, SpeakerArrangement
 
     /// E39 S6h: a setup change of any page has ended; one that was undone brings the earlier speakers back here as well.
     func setupChanged(_ status: SetupChangeStatus) {
-        guard status.failure != nil || profiles.selectedSystemProfile?.state.systemArrangement != arrangement else { return }
+        guard status.failure != nil || profiles.selectedSystemProfile?.state.systemArrangement != arrangement
+                || SystemSetupTopologyPreset.current(from: profiles.captureSystemState()) != topologyPreset else { return }
         reload()
         refreshCrossoverSuggestion()
         if let failure = status.failure { message = failure }

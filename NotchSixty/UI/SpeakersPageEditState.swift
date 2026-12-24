@@ -106,6 +106,8 @@ struct SpeakersPageEditState: Equatable, Sendable {
             return try apply(target, engine: engine, profiles: profiles)
         }
         let result = await profiles.commit(try setup(target, over: live, engine: engine), intent: .restore)
+        // The editors on the page read the setup again; the history itself shows a failure.
+        profiles.setupChangeStatus = SetupChangeStatus(revision: profiles.setupChangeStatus.revision + 1)
         if let failure = result.failure { throw SetupChangeFailedError(reason: failure) }
     }
 

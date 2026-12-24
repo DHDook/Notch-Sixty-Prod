@@ -13,8 +13,13 @@ struct OutputGroupLeave: Equatable, Identifiable {
     var id: String { deviceUID }
 
     var title: String { "Leave the group and play on \(deviceName)?" }
-    static let message = "The other devices of the group stop playing. The speakers keep their levels. If music is playing, it"
-        + " fades out and starts again on that device."
+    /// The group has subwoofer outputs; one device chosen here plays left and right only.
+    var losesSubwoofer = false
+    var message: String {
+        "The other devices of the group stop playing. "
+            + (losesSubwoofer ? "The subwoofer stops too, and the left and right speakers play the full range. " : "")
+            + "The speakers keep their levels. If music is playing, it fades out and starts again on that device."
+    }
 }
 
 enum OutputGroupChoiceError: LocalizedError, Equatable {
@@ -38,14 +43,21 @@ extension ProductProfileController {
         }
         guard let uid else { throw OutputGroupChoiceError.noOutput }
         guard group.member(uid) == nil else { return nil }
-        return OutputGroupLeave(deviceUID: uid, deviceName: engine.outputDevices.first { $0.uid == uid }?.name ?? uid)
+        return OutputGroupLeave(
+            deviceUID: uid, deviceName: engine.outputDevices.first { $0.uid == uid }?.name ?? uid,
+            losesSubwoofer: SpeakerSetupState.subLaneCount(engine.speakerRoutingConfiguration) > 0)
     }
 
-    /// The confirmed choice: the same speakers on one device, with the levels they play with now.
+    /// The confirmed choice: the same speakers on one device, with the levels they play with now. Refused when a speaker plays
+    /// through a crossover or a high-pass: the pair on the new device has none, whatever is connected there (Q15).
     func leaveOutputGroup(playingOn uid: String) throws {
         guard engine.activeOutputGroup != nil else { return try engine.selectOutput(uid: uid) }
         guard let device = engine.outputDevices.first(where: { $0.uid == uid }) else {
             throw SpeakerSetupRefusal.deviceNotConnected(uid)
+        }
+        if let routing = engine.speakerRoutingConfiguration, routing.enabled,
+           let driver = SpeakerSetupPlanner.filteredDriver(in: routing) {
+            throw SpeakerSetupRefusal.crossoverLost(speaker: driver)
         }
         guard let stored = selectedSystemProfile?.state.systemArrangement else {
             return try changeSetup(try stereoPair(on: uid))
@@ -64,10 +76,7 @@ extension ProductProfileController {
     private func stereoPair(on uid: String) throws -> SpeakerSetupState {
         let live = SpeakerSetupState.capture(engine: engine, profiles: self)
         let names = Dictionary(engine.outputDevices.map { ($0.uid, $0.name) }, uniquingKeysWith: { first, _ in first })
-        let plain = SpeakerRoutingConfiguration(enabled: true, speakers: ["Left", "Right"].enumerated().map { index, name in
-            RoutedSpeaker(name: name, source: .program(index), ways: [RoutedWay(
-                name: name, endpoint: PhysicalOutputEndpoint(deviceUID: uid, channelIndex: UInt32(index)))])
-        })
+        let plain = SpeakerSetupTargets.pair(on: uid)
         let routing = try PlayedLevels(now: live, before: nil, deviceNames: names).keeping(in: plain, .stereo)
         var target = SpeakerSetupState()
         target.group = .captured(nil)
