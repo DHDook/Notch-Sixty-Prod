@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 /// leaves that step; Cancel restores the bass-management snapshot exactly.
 @MainActor
 final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
-    @Published private(set) var flow = SystemSetupFlow()
+    @Published var flow = SystemSetupFlow()
     @Published var topologyPreset = SystemSetupTopologyPreset(topology: .stereo)
     /// E38 S9: set from `e38.crossover-phase-modes`; tests switch it directly. The wizard writes the choice with the
     /// rest of the topology when the Speakers step is left.
@@ -27,7 +27,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         return CrossoverPhaseNotice.message
     }
     /// E25 S3: the Speakers step's choices (layout, subs, bass handling); the arrangement is rebuilt from them.
-    @Published private(set) var speakerChoices = SystemSetupSpeakerChoices()
+    @Published var speakerChoices = SystemSetupSpeakerChoices()
     @Published private(set) var level = SystemSetupLevelPlan()
     @Published var message: String?
     @Published private(set) var alignment: SystemSetupAlignment?
@@ -86,8 +86,22 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     private(set) var startingSystem: StartingSystem?
     private(set) var runRevision = 0
     private(set) var awayCount = 0
+    /// E39 S6g (`+SetupChange`): the speaker setup from before the run, and whether it is what plays now. Saved with the
+    /// session before the run's first write; nil with `e39.multi-dac` off and in sessions saved before S6g.
+    var earlierSetup: SystemSetupEarlierSetup?
+    /// Why everything waits while playback starts again with a changed setup; nil otherwise.
+    @Published var setupChangeText: String?
+    var setupChangeTask: Task<Void, Never>?
+    /// The speakers or the output were chosen anew and Next on Speakers has not applied them yet.
+    var speakersPending = false
+    /// Cancel or Close is putting the earlier settings back; the window closes when it is done.
+    @Published var isLeaving = false
+    /// The alert after leaving is about something else than settings that could not be put back.
+    @Published var earlierSettingsAreBack = false
+    /// G87/G97: the speakers would lower a tweeter's high-pass by more than an octave; the view asks.
+    @Published var pendingLowering: HighPassLowering?
     /// Nil before `begin` and after Close: a closed run is still `running` on disk, but a selection must not go on with it.
-    private var selectedSystemWatch: AnyCancellable?
+    var selectedSystemWatch: AnyCancellable?
 
     let engine: AudioIOEngine
     let profiles: ProductProfileController
@@ -105,19 +119,19 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     let roomProjects: RoomCorrectionProjectController
     private var settingsBeforeBass: MeasurementCalibrationSnapshot?
     /// E39 S6b: what Alignment changed, for Revert on an output group.
-    private var settingsBeforeAlignment: MeasurementCalibrationSnapshot?
+    var settingsBeforeAlignment: MeasurementCalibrationSnapshot?
     /// E39 S6b: the group devices a trial was made on, kept until the speakers are applied and the trial is ended.
-    private var trialDevices: Set<String>?
+    var trialDevices: Set<String>?
     /// E24 S3c: what Bass Apply replaced (the room configuration and its summary), the room-only lane design that
     /// Correction produced, and the bass design's grids; the installed `lanes` is always their composition.
     private var roomBeforeBass: (configuration: RoomCorrectionConfiguration, summary: RoomCorrectionCalibrationSummary?)?
     private(set) var roomOnlyInstall: RoomCorrectionLaneInstall?
     /// E38 S3: why the last lane design did not use the moving-mic source as asked (stale, or mixed-phase refused).
     private(set) var laneSourceNotice: String?
-    private var bassLanePlan: RoomCorrectionBassApplyPlan?
+    var bassLanePlan: RoomCorrectionBassApplyPlan?
     private let verifier: SystemSetupPostApplyMeasuring
     private let seats: SystemSetupSeatMeasuring
-    private let sessions: SystemSetupSessionStore
+    let sessions: SystemSetupSessionStore
     private var verificationTask: Task<Void, Never>?
     private let abxPlayer: RoomCorrectionABXPlaying
     private let abxDirectory: URL
@@ -226,7 +240,11 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
 
     /// Opens a finished step from the list.
     func open(_ target: SystemSetupStep) {
-        guard !isReapplying, !isVerifying else { return }
+        guard !isReapplying, !isVerifying, !isChangingSetup else { return }
+        if speakersPending, target.index > SystemSetupStep.topology.index {
+            message = "The speakers have changed. Press Next on the Speakers step first, so that they are in use."
+            return
+        }
         do { try flow.reopen(target); message = nil; persistSession() } catch let refusal as SystemSetupRefusal {
             message = refusal.reason
         } catch { message = error.localizedDescription }
@@ -235,6 +253,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     /// Why Next (or Save) is disabled, shown beside the button; nil when it can be pressed.
     var nextBlockedReason: String? {
         if let reason = anotherSystemReason { return reason }
+        if let setupChangeText { return setupChangeText }
         if isReapplying { return "Putting your trial settings back." }
         if isVerifying { return "Checking the result." }
         if isMeasuring { return "Measuring." }
@@ -249,28 +268,47 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     static let builtSteps: Set<SystemSetupStep> = Set(SystemSetupStep.allCases)
 
     /// The run's own system: Save selects the new one before the session is dropped.
-    private var ownSystemID: UUID? { startingSystem == nil ? profiles.selectedSystemProfileID : startingSystem?.id }
-    private var sessionKey: String { ownSystemID?.uuidString ?? "default" }
+    var ownSystemID: UUID? { startingSystem == nil ? profiles.selectedSystemProfileID : startingSystem?.id }
+    var sessionKey: String { ownSystemID?.uuidString ?? "default" }
 
     func persistSession() {
+        try? saveSession()
+    }
+
+    func saveSession() throws {
         guard flow.phase == .running else { return }
-        try? sessions.save(SystemSetupSession(playbackSystemKey: sessionKey, updatedAt: Date(), flow: flow))
+        try sessions.save(SystemSetupSession(playbackSystemKey: sessionKey, updatedAt: Date(), flow: flow, before: earlierSetup))
     }
 
     /// Resumes the saved session for this playback system at its last completed step. A different output
     /// device or rate drops the measurement steps; measurements the controller no longer holds do the same.
     private func resumeSession(preset wanted: SystemSetupPreset) -> Bool {
-        guard var saved = sessions.load(key: sessionKey)?.flow, saved.phase == .running, saved.preset == wanted else { return false }
+        guard let session = sessions.load(key: sessionKey), session.flow.phase == .running,
+              session.flow.preset == wanted else { return false }
+        if outputGroupsEnabled { resumeAsSetupChange(session); return true }
+        var saved = session.flow
+        earlierSetup = session.before
         let device = engine.selectedOutputDevice
         saved.outputConfigurationChanged(outputUID: device?.uid, sampleRate: device?.nominalSampleRate)
+        resumeSpeakerChoices(&saved, device: device)
+        flow = saved
+        restoreKeptMeasurements()
+        finishResume()
+        return true
+    }
+
+    /// The Speakers step's choices of a saved run.
+    func resumeSpeakerChoices(_ saved: inout SystemSetupFlow, device: AudioOutputDevice?) {
         topologyPreset = SystemSetupTopologyPreset.current(from: saved.snapshot ?? profiles.captureSystemState())
         if let topology = saved.choices.topology { topologyPreset.topology = topology }
         if let hz = saved.choices.crossoverHz { topologyPreset.crossoverHz = hz }
         if let slope = saved.choices.crossoverSlope { topologyPreset.slope = slope }
         if let phase = saved.choices.crossoverPhase { topologyPreset.phase = phase }
-        resumeArrangement(&saved)
-        flow = saved
-        restoreKeptMeasurements()
+        resumeArrangement(&saved, device: device)
+    }
+
+    /// The rest of a resume, once the speakers of the run are in use again.
+    func finishResume() {
         calibration.prepareForUse()
         flow.resumed(measurementsAvailable: !calibration.measurements.isEmpty)
         if flow.choices.measurementIDs.isEmpty { flow.choices.trialToReapply = nil }
@@ -286,21 +324,20 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             message = "Resumed where you left off. Putting your trial settings back."
             continueTrial()
         }
-        return true
     }
 
-    private var keptCampaigns: MultichannelCalibrationCampaignStore {
+    var keptCampaigns: MultichannelCalibrationCampaignStore {
         MultichannelCalibrationCampaignStore(rootDirectory: sessions.directory.appendingPathComponent("KeptCampaigns", isDirectory: true))
     }
 
-    private func discardKeptMeasurements() {
+    func discardKeptMeasurements() {
         guard let systemID = ownSystemID else { return }
         try? FileManager.default.removeItem(at: keptCampaigns.url(for: systemID))
     }
 
     /// A session closed to continue later left its settings restored, which dropped the routing the measurements were
     /// taken with. Put that routing back, then the measurements that were kept aside.
-    private func restoreKeptMeasurements() {
+    func restoreKeptMeasurements() {
         guard flow.choices.keptMeasurements == true else { return }
         flow.choices.keptMeasurements = nil
         guard let systemID = ownSystemID,
@@ -309,7 +346,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             return
         }
         do {
-            if flow.step.index > SystemSetupStep.topology.index { try applyArrangement() }
+            if !outputGroupsEnabled, flow.step.index > SystemSetupStep.topology.index { try applyArrangement() }
             try calibration.restoreKeptCampaign(archive)
         } catch {
             flow.choices.trialToReapply = nil
@@ -317,7 +354,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         }
     }
 
-    private func restoreCorrectionChoices(_ choices: SystemSetupChoices) {
+    func restoreCorrectionChoices(_ choices: SystemSetupChoices) {
         if let id = choices.correctionModeID, let mode = SystemSetupCorrectionMode(rawValue: id) { correctionMode = mode }
         correctionKind = choices.correctionKind ?? .levelAndTiming
         if effectiveCorrectionKind == .timingOnly { correctionMode = .music }
@@ -376,7 +413,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     }
 
     /// The stages that are on, and those a resumed trial had not put back yet.
-    private func noteTrialToReapply() {
+    func noteTrialToReapply() {
         let waiting = flow.choices.trialToReapply ?? []
         let stages = SystemSetupDesignStage.inOrder.filter { isApplied($0) || waiting.contains($0) }
         flow.choices.trialToReapply = stages.isEmpty ? nil : stages
@@ -402,7 +439,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         }
     }
 
-    private func continueTrial() {
+    func continueTrial() {
         guard flow.choices.trialToReapply != nil, !isReapplying else { return }
         reapplyTask = Task { await reapplyTrial() }
     }
@@ -423,10 +460,27 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         summary = nil
         comparingBefore = false
         restoreFailure = nil
+        earlierSettingsAreBack = false
+        earlierSetup = nil
+        pendingLowering = nil
+        speakersPending = false
         let wanted: SystemSetupPreset = entry == .fresh ? preset : .full
+        if outputGroupsEnabled, engine.transport.setupChangeRunning {
+            message = SpeakerSetupRefusal.changeRunning.localizedDescription
+            return
+        }
         if resumeSession(preset: wanted) { return }
+        if outputGroupsEnabled { return setAsideAsSetupChange { self.startRun(preset: wanted, entry: entry, setAside: $0) } }
         let setAside = setAsideSavedSession()
         if setAside != nil { flow = SystemSetupFlow() }
+        startRun(preset: wanted, entry: entry, setAside: setAside)
+    }
+
+    private func startRun(preset wanted: SystemSetupPreset, entry: SystemSetupEntry, setAside: String?) {
+        if outputGroupsEnabled {
+            earlierSetup = SystemSetupEarlierSetup(
+                setup: SpeakerSetupState.capture(engine: engine, profiles: profiles), inEffect: true)
+        }
         let snapshot = profiles.captureSystemState()
         var initial = SystemSetupChoices()
         initial.outputUID = engine.selectedOutputDevice?.uid
@@ -442,6 +496,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
                 choices: SystemSetupSpeakerChoices())
         initial.arrangement = migrated
         speakerChoices = SystemSetupArrangementPlanner.choices(from: migrated)
+        if outputGroupsEnabled { startOnGroupLeader(&initial) }
         do {
             try flow.start(snapshot: snapshot, choices: initial, preset: wanted)
             message = setAside
@@ -480,8 +535,13 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
                 return
             }
             // The arrangement the measurements were taken with is the one the system has now.
+            if outputGroupsEnabled { return try applySpeakersForShortcut { try self.openShortcutStep(entry) } }
             try applyArrangement()
         }
+        try openShortcutStep(entry)
+    }
+
+    private func openShortcutStep(_ entry: SystemSetupEntry) throws {
         syncMeasurementChoices()
         if entry == .changeSound {
             let wanted = flow.choices.seatNames.count
@@ -492,25 +552,26 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             // The sweep level is not needed again: no sweep runs.
             if flow.choices.sweepLevelDBFS == nil { flow.choices.sweepLevelDBFS = level.levelDB }
         }
+        if outputGroupsEnabled { try saveBeforeFirstWrite() }  // the steps from here on write settings
         try flow.startAt(entry.startStep)
         persistSession()
     }
 
     // MARK: Outputs and Speakers (E25 S3)
 
-    var detectedChannelCount: Int { Int(engine.selectedOutputDevice?.outputChannelCount ?? 0) }
+    var detectedChannelCount: Int { Int(chosenOutputDevice?.outputChannelCount ?? 0) }
     var arrangement: SystemArrangement? { flow.choices.arrangement }
 
     /// A schema-1 session has no arrangement: derive it from the topology.
-    private func resumeArrangement(_ saved: inout SystemSetupFlow) {
+    func resumeArrangement(_ saved: inout SystemSetupFlow, device: AudioOutputDevice?) {
         guard saved.choices.arrangement == nil else {
             if let a = saved.choices.arrangement { speakerChoices = SystemSetupArrangementPlanner.choices(from: a) }
             return
         }
         let topology = saved.choices.topology ?? .stereo
         let migrated = SystemSetupArrangementPlanner.migrate(
-            topology: topology, deviceUID: engine.selectedOutputDevice?.uid ?? saved.choices.outputUID ?? "",
-            detectedChannelCount: detectedChannelCount)
+            topology: topology, deviceUID: device?.uid ?? saved.choices.outputUID ?? "",
+            detectedChannelCount: Int(device?.outputChannelCount ?? 0))
         saved.choices.arrangement = migrated.arrangement
         speakerChoices = SystemSetupArrangementPlanner.choices(from: migrated.arrangement)
         if migrated.resumeAtSpeakers, let note = migrated.note { saved.resumeAtSpeakers(note: note) }
@@ -523,7 +584,8 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             if let previous { speakerChoices = SystemSetupArrangementPlanner.choices(from: previous) }
             return
         }
-        let uid = engine.selectedOutputDevice?.uid ?? flow.choices.outputUID ?? ""
+        speakersPending = outputGroupsEnabled
+        let uid = chosenOutputDevice?.uid ?? flow.choices.outputUID ?? ""
         flow.choices.arrangement = SystemSetupArrangementPlanner.arrangement(
             deviceUID: uid, detectedChannelCount: detectedChannelCount,
             channelsInUse: channelsInUse ?? previous?.outputs.channelsInUse ?? 2,
@@ -587,17 +649,13 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     }
 
     /// The devices of the output group playing now; empty for one device.
-    private var groupDeviceUIDs: Set<String> { Set(engine.activeOutputGroup?.deviceUIDs ?? []) }
+    var groupDeviceUIDs: Set<String> { Set(engine.activeOutputGroup?.deviceUIDs ?? []) }
 
     /// E39 S6b (G29): the speakers of a group were just written anew, or a group was joined or left, so a trial on the
     /// old ones is over. The applier already wrote bass management, the profile and the routing: their snapshots belong
     /// to speakers that are gone and are dropped, never restored. Only room correction is left to put back. A correction
     /// stays when it was made for the same devices and lanes, without the bass step's grids.
     private func endGroupTrial(sameDevices: Bool) throws {
-        settingsBeforeBass = nil
-        settingsBeforeAlignment = nil
-        bassManagementBeforeMono = nil
-        flow.choices.alignmentApplied = false
         let fits = roomOnlyInstall.map { room in
             guard let layout = (try? laneLayout()) ?? nil else { return false }
             return layout.shape.laneCount == room.programLaneCount && layout.subs == room.subwooferCount
@@ -611,6 +669,15 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             try profiles.replaceSelectedSystemRoomCorrection(
                 snapshot.roomCorrection, calibrationSummary: snapshot.roomCorrectionCalibration)
         }
+        clearGroupTrial(keepsCorrection: keepsCorrection)
+    }
+
+    /// Forgets a group trial whose settings are gone from the engine.
+    func clearGroupTrial(keepsCorrection: Bool) {
+        settingsBeforeBass = nil
+        settingsBeforeAlignment = nil
+        bassManagementBeforeMono = nil
+        flow.choices.alignmentApplied = false
         bassLanePlan = nil
         roomBeforeBass = nil
         flow.choices.bassApplied = false
@@ -653,8 +720,13 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     func chooseOutput(uid: String) {
         do {
             try requireOwnSystem()
-            try engine.selectOutput(uid: uid)
-            let device = engine.selectedOutputDevice
+            let device: AudioOutputDevice?
+            if outputGroupsEnabled {
+                device = try connectedOutput(uid) // a choice only: the engine follows at Next on Speakers
+            } else {
+                try engine.selectOutput(uid: uid)
+                device = engine.selectedOutputDevice
+            }
             flow.outputConfigurationChanged(outputUID: device?.uid, sampleRate: device?.nominalSampleRate)
             moveGroupLeader(to: device)
             if speakerChoices.bass == .dspToSubOutputs, Int(device?.outputChannelCount ?? 0) < 3, !outputGroupIsMulti {
@@ -2039,18 +2111,15 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     }
 
     func next() {
+        guard !isChangingSetup else { return }
         do {
             try requireOwnSystem()
             // The arrangement (with its crossover) is applied when Speakers is left, so Levels by ear plays through it.
-            if flow.step == .topology { try applyArrangement() }
-            if flow.step == .levels { stopNoise() }
-            try flow.next()
-            message = nil
-            if flow.step == .verify { prepareVerify() }
-            if flow.step == .save, flow.choices.profileName.isEmpty {
-                flow.choices.profileName = SystemSetupSaveNaming.defaultName(outputName: engine.selectedOutputDevice?.name)
+            if flow.step == .topology {
+                if outputGroupsEnabled { return applySpeakersAndContinue() }
+                try applyArrangement()
             }
-            persistSession()
+            try advance()
         } catch let refusal as SystemSetupRefusal {
             message = refusal.reason
         } catch {
@@ -2058,7 +2127,22 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         }
     }
 
-    func back() { try? flow.back(); persistSession() }
+    func advance() throws {
+        if flow.step == .levels { stopNoise() }
+        try flow.next()
+        message = nil
+        if flow.step == .verify { prepareVerify() }
+        if flow.step == .save, flow.choices.profileName.isEmpty {
+            flow.choices.profileName = SystemSetupSaveNaming.defaultName(outputName: engine.selectedOutputDevice?.name)
+        }
+        persistSession()
+    }
+
+    func back() {
+        guard !isChangingSetup else { return }
+        try? flow.back()
+        persistSession()
+    }
 
     /// Turns a simple run into the full flow in place (same choices).
     func openFullSetup() {
@@ -2074,6 +2158,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     }
 
     func skip() {
+        guard !isChangingSetup else { return }
         if flow.step == .levels { stopNoise() }
         do {
             try flow.skip()
@@ -2096,7 +2181,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     }
 
     /// Cancel and Close: what is still being worked out writes nothing any more.
-    private func endRun() {
+    func endRun() {
         runRevision += 1
         isReapplying = false
         stopEverythingRunning()
@@ -2135,6 +2220,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
 
     /// Cancel: restores the settings from before the flow and discards the session and its measurements.
     func cancel() {
+        if outputGroupsEnabled { return cancelAsSetupChange() }
         endRun()
         sessions.delete(key: sessionKey)
         discardKeptMeasurements()
@@ -2147,9 +2233,17 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     /// session and the measurements. The trial stages are noted so resuming applies them again.
     func closeForLater() {
         guard flow.phase == .running, let snapshot = flow.snapshot else { cancel(); return }
+        if outputGroupsEnabled { return closeAsSetupChange() }
         endRun()
         selectedSystemWatch = nil
         endComparison()
+        keepForResume()
+        persistSession()
+        restoreFailure = restore(snapshot)
+    }
+
+    /// What a resumed run needs beside its choices: the trial, the sound and the measurements.
+    func keepForResume() {
         noteTrialToReapply()
         flow.choices.correctionModeID = correctionMode.rawValue
         flow.choices.correctionTargetID = correctionTarget.id
@@ -2161,8 +2255,6 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
                 flow.choices.keptMeasurements = nil
             }
         }
-        persistSession()
-        restoreFailure = restore(snapshot)
     }
 
     struct SystemSetupApplyError: LocalizedError {

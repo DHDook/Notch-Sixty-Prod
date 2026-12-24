@@ -332,6 +332,9 @@ struct SystemSetupFlow: Codable, Equatable, Sendable {
         step = target
     }
 
+    /// E39 S6g: a run resumed after its settings were put back starts from the system as it is now.
+    mutating func rebase(on snapshot: PlaybackSystemState) { self.snapshot = snapshot }
+
     /// E12 S29: "Close and continue later" took the trial settings off. What applying them set is earned again when
     /// the session resumes; Save and Verify wait for that.
     mutating func trialSuspended() {
@@ -475,12 +478,24 @@ struct SystemSetupSession: Codable, Equatable, Sendable {
     var playbackSystemKey: String
     var updatedAt: Date
     var flow: SystemSetupFlow
+    /// E39 S6g: the speaker setup from before the run. Absent with `e39.multi-dac` off and in sessions saved before S6g,
+    /// which have only the flow's own snapshot; such a session does not know its earlier wiring (G43).
+    var before: SystemSetupEarlierSetup?
 
-    init(playbackSystemKey: String, updatedAt: Date, flow: SystemSetupFlow) {
+    init(playbackSystemKey: String, updatedAt: Date, flow: SystemSetupFlow, before: SystemSetupEarlierSetup? = nil) {
+        self.before = before
         self.playbackSystemKey = playbackSystemKey
         self.updatedAt = updatedAt
         self.flow = flow
     }
+}
+
+/// E39 S6g: what a run puts back when it is cancelled, closed or set aside.
+struct SystemSetupEarlierSetup: Codable, Equatable, Sendable {
+    var setup: SpeakerSetupState
+    /// The system has this setup now: the run has written nothing yet, or has put it back. Then there is nothing to put
+    /// back, and what the user has changed since stays. Saved as false before the first write.
+    var inEffect: Bool
 }
 
 struct SystemSetupSessionStore: Sendable {

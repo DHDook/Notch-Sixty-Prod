@@ -52,7 +52,7 @@ enum SpeakerSetupRefusal: Error, Equatable, Sendable, LocalizedError {
         case .crossoverLost(let speaker):
             return "\(speaker) would play without its crossover. Change that speaker's wiring first."
         case .highPassLowered(let lowering):
-            return lowering.message + " It was not changed: confirm it in the routing editor on the Speakers & Room page."
+            return lowering.message + " It was not changed. To do it anyway, make the change on the Speakers & Room page and confirm it there."
         case .deviceNotConnected(let device):
             return "\(device) is not connected, so the setup cannot use it. Connect it or remove it from the setup."
         case .tooFewChannels(let device, let needed, let available):

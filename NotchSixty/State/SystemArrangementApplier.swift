@@ -11,9 +11,34 @@ enum SystemArrangementApplier {
     static func apply(
         _ arrangement: SystemArrangement, base: PlaybackSystemState, topologyPreset: SystemSetupTopologyPreset,
         profiles: ProductProfileController, engine: AudioIOEngine,
-        allowsOutputGroups: Bool? = nil
+        allowsOutputGroups: Bool? = nil, lowerHighPass: HighPassConsent = .ask
     ) throws {
-        let allowsOutputGroups = allowsOutputGroups ?? FeatureFlags().isEnabled(.multiDAC)
+        let (compiled, target) = try target(
+            for: arrangement, base: base, topologyPreset: topologyPreset,
+            allowsOutputGroups: allowsOutputGroups ?? FeatureFlags().isEnabled(.multiDAC))
+        // E39 S6g (G97): asked before the first write, so an unanswered question leaves everything as it was.
+        let routing = groupRouting(compiled, arrangement: arrangement, previous: base.systemArrangement)
+        if case .captured(let routing) = routing { try profiles.requireHighPassKept(by: routing, consent: lowerHighPass) }
+        // Clearing the profile first keeps each validation true whichever way the bass switch moves. It also refuses before
+        // anything is stored while the system's crossover is not loaded (E39 S6d, G68).
+        try profiles.replaceSelectedSystemOutputDeviceProfile(nil)
+        try profiles.replaceSelectedSystemBassManagement(target.bassManagement)
+        if let profile = compiled.outputDeviceProfile {
+            try profiles.replaceSelectedSystemOutputDeviceProfile(profile)
+        }
+        try profiles.replaceSelectedSystemArrangement(arrangement)
+        try engine.applyStereoAlignment(compiled.stereoAlignment)
+        if case .captured(let routing) = routing {
+            try profiles.replaceSelectedSystemSpeakerRouting(routing, lowerHighPass: lowerHighPass)
+        }
+    }
+
+    /// What `arrangement` compiles to and the system state with it, without writing anything. `apply` and the setup
+    /// wizard's own setup change (E39 S6g) both start from it.
+    static func target(
+        for arrangement: SystemArrangement, base: PlaybackSystemState, topologyPreset: SystemSetupTopologyPreset,
+        allowsOutputGroups: Bool
+    ) throws -> (compiled: CompiledArrangement, state: PlaybackSystemState) {
         let compiled: CompiledArrangement
         switch SystemArrangementCompiler.compile(
             arrangement, preserving: base.outputDeviceProfile, allowsOutputGroups: allowsOutputGroups) {
@@ -30,32 +55,18 @@ enum SystemArrangementApplier {
             topologyPreset.phase.write(to: &target.bassManagement)
         }
         target = compiled.apply(to: target)
-        // Clearing the profile first keeps each validation true whichever way the bass switch moves. It also refuses before
-        // anything is stored while the system's crossover is not loaded (E39 S6d, G68).
-        try profiles.replaceSelectedSystemOutputDeviceProfile(nil)
-        try profiles.replaceSelectedSystemBassManagement(target.bassManagement)
-        if let profile = compiled.outputDeviceProfile {
-            try profiles.replaceSelectedSystemOutputDeviceProfile(profile)
-        }
-        try profiles.replaceSelectedSystemArrangement(arrangement)
-        try engine.applyStereoAlignment(compiled.stereoAlignment)
-        try applyGroupRouting(
-            compiled, arrangement: arrangement, previous: base.systemArrangement, profiles: profiles)
+        return (compiled, target)
     }
 
     /// E39 S4 (G3): an output of more than one device plays as a routed session, so the compiled routing goes to the
     /// engine here, after bass management was written with the switch the routing needs (on when it reads sub lanes), so
     /// the engine's "bass management must be on" refusal cannot fire. Leaving a group clears the routing the group
     /// compiled. A single-device arrangement never touches the routing, exactly as before E39.
-    private static func applyGroupRouting(
-        _ compiled: CompiledArrangement, arrangement: SystemArrangement, previous: SystemArrangement?,
-        profiles: ProductProfileController
-    ) throws {
-        if !arrangement.outputs.group.isSingleDevice {
-            try profiles.replaceSelectedSystemSpeakerRouting(compiled.speakerRouting)
-        } else if previous?.outputs.group.isSingleDevice == false {
-            try profiles.replaceSelectedSystemSpeakerRouting(nil)
-        }
+    private static func groupRouting(
+        _ compiled: CompiledArrangement, arrangement: SystemArrangement, previous: SystemArrangement?
+    ) -> SetupPart<SpeakerRoutingConfiguration?> {
+        if !arrangement.outputs.group.isSingleDevice { return .captured(compiled.speakerRouting) }
+        return previous?.outputs.group.isSingleDevice == false ? .captured(nil) : .notCaptured
     }
 
     /// The arrangement with `edit` applied to its stereo alignment, validated by the compiler, stored and sent to the
