@@ -235,11 +235,13 @@ typedef struct n60_headroom_injected_result {
  * (the lane's own programme with its direct path), [1 + t] = |E_st|. A lane whose own programme is not source s's feed uses
  * 1 for its programme and |E_ss| for the feed (n60_headroom_evaluate_injected does that when own_feed is -1). The first row is
  * the direct path alone (1, 0, ...). Rows that another row reaches or passes in every column are left out, because they
- * cannot set the highest gain. `out_max_hz` is half the low rate (1,378 to 1,500 Hz). Writes at most N60_HEADROOM_MIMO_MAX_ROWS rows. Returns N60_HEADROOM_OK, or
+ * cannot set the highest gain. From 1,000 Hz (where n60_headroom_mimo_term stops) to `out_max_hz`, half the low rate (1,378 to
+ * 1,500 Hz), one row holds the largest weight of each column, so a filter that rises there is never read too low; it is left out
+ * when another row covers it. Writes at most N60_HEADROOM_MIMO_MAX_ROWS rows. Returns N60_HEADROOM_OK, or
  * N60_HEADROOM_ERR_ARGUMENT for a null pointer, a bad source, rate or layout, or `capacity_values` below
  * N60_HEADROOM_MIMO_MAX_ROWS * (S + 1).
  */
-#define N60_HEADROOM_MIMO_MAX_ROWS 3982u /* 5 Hz to 1,000 Hz in 0.25 Hz steps, plus the direct row */
+#define N60_HEADROOM_MIMO_MAX_ROWS 3982u /* 5 Hz to 1,000 Hz in 0.25 Hz steps, plus the direct row; the row above 1,000 Hz is merged into the last one when there is no room */
 int n60_headroom_mimo_weights(double sample_rate, const float *params, uint32_t param_count, uint32_t source,
                               double *weights, uint32_t capacity_values, uint32_t *out_rows, double *out_max_hz);
 

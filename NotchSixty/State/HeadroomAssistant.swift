@@ -42,6 +42,8 @@ struct HeadroomAssistantEvidence: Equatable, Sendable {
     var maximumPreRiderTruePeakDBTP: Double?
     var maximumMeasuredInputTruePeakDBTP: Double?
     var maximumOutputTruePeakDBTP: Double?
+    /// E38 S44 (G169): the output whose peak set the figure (0 left, 1 right); nil before anything played.
+    var loudestOutput: Int?
     var maximumLimiterGainReductionDB = 0.0
     var maximumSustainedLimiterGainReductionDB = 0.0
     var maximumGainRiderAttenuationDB = 0.0
@@ -129,6 +131,22 @@ struct HeadroomAssistantEvidence: Equatable, Sendable {
                 ? cumulativeSafetyClampSamples
                     - initialSafetyClampSamples
                 : cumulativeSafetyClampSamples
+    }
+
+    /// E38 S44 (G169): the highest reading of every output so far. Dynamic Gain Rider is refused while observing, and the
+    /// graph does not report a sustained reduction (G172), so neither is added.
+    mutating func ingest(_ observed: LimiterPeakObservation, elapsedSeconds: Double) {
+        ingest(
+            inputTruePeakLinear: observed.inputTruePeakLinear,
+            outputTruePeakLinear: observed.outputTruePeakLinear,
+            limiterGainReductionDB: observed.gainReductionDB,
+            sustainedLimiterGainReductionDB: 0,
+            gainRiderAttenuationDB: 0,
+            truePeakGuardActive: observed.guardActive,
+            cumulativeSafetyClampSamples: observed.safetyClampEvents,
+            initialSafetyClampSamples: 0,
+            elapsedSeconds: elapsedSeconds)
+        loudestOutput = observed.loudestOutput ?? loudestOutput
     }
 
     private static func decibels(_ linear: Float) -> Double? {
@@ -286,7 +304,11 @@ enum HeadroomAssistantPhase: String, Equatable, Sendable {
 
 enum HeadroomAssistantError: Error, LocalizedError, Equatable {
     case processingRequired
+    case multichannelSession
+    case headphoneSession
+    case gainRiderActive
     case authoritativeTruePeakUnavailable
+    case processingChanged
     case abComparisonActive
     case stateChanged
     case noApplicableRecommendation
@@ -297,8 +319,16 @@ enum HeadroomAssistantError: Error, LocalizedError, Equatable {
         switch self {
         case .processingRequired:
             return "Start processing before beginning a Measured headroom observation."
+        case .multichannelSession:
+            return "Measured headroom covers stereo sessions only, and this one has more outputs, a subwoofer or an active crossover. Use Output headroom on the Dynamics page instead."
+        case .headphoneSession:
+            return "Measured headroom covers stereo speaker sessions only. It cannot measure a session that renders for headphones."
+        case .gainRiderActive:
+            return "Dynamic Gain Rider lowers the level ahead of the limiter by an amount that cannot be read back, so the advice could come out too small. With it off on the Dynamics page, stop and start processing, then observe."
         case .authoritativeTruePeakUnavailable:
-            return "Authoritative true-peak telemetry is unavailable. Enable the limiter True Peak Guard and start a new observation."
+            return "Authoritative true-peak telemetry is unavailable. Enable the limiter's True Peak Guard on the Dynamics page and start a new observation."
+        case .processingChanged:
+            return "The running signal path was rebuilt during the observation, so a peak may have been missed. Start a new observation."
         case .abComparisonActive:
             return "Exit the active A/B audition and restore its baseline before using Measured headroom."
         case .stateChanged:
@@ -321,7 +351,6 @@ final class HeadroomAssistantController: ObservableObject {
     private var observationTask: Task<Void, Never>?
     private var boundary: HeadroomAssistantBoundary?
     private var startedAt: Date?
-    private var initialSafetyClampSamples: UInt64 = 0
     private var startingHeadroomAttenuationDB = 0.0
     private var appliedHeadroomAttenuationDB: Double?
 
@@ -378,9 +407,16 @@ final class HeadroomAssistantController: ObservableObject {
         guard engine.lifecycleState == .running else {
             throw HeadroomAssistantError.processingRequired
         }
-        guard let diagnostics =
-                engine.diagnosticsSnapshot().renderKernelDiagnostics,
-              diagnostics.truePeakGuardActive else {
+        if let refusal = Self.refusal(
+            session: engine.measuredHeadroomSession,
+            gainRiderEnabled: engine.gainRiderAffectsLimiterPeaks) {
+            throw refusal
+        }
+        // The meters take what the core gathered so far; then the observation starts from nothing.
+        pollMeters()
+        guard engine.beginLimiterPeakObservation(),
+              engine.limiterPeakObservation()?.guardActive == true else {
+            engine.endLimiterPeakObservation()
             throw HeadroomAssistantError
                 .authoritativeTruePeakUnavailable
         }
@@ -388,8 +424,6 @@ final class HeadroomAssistantController: ObservableObject {
         observationTask?.cancel()
         boundary = HeadroomAssistantBoundary(profiles: profiles)
         startedAt = now
-        initialSafetyClampSamples =
-            diagnostics.limiterSafetyClampSamples
         startingHeadroomAttenuationDB =
             engine.gainConfiguration.headroomAttenuationDB
         appliedHeadroomAttenuationDB = nil
@@ -419,8 +453,7 @@ final class HeadroomAssistantController: ObservableObject {
     func stopObservation(now: Date = Date()) {
         guard phase == .observing else { return }
         sample(now: now)
-        observationTask?.cancel()
-        observationTask = nil
+        endObservation()
         if phase == .observing {
             phase = .review
             refreshRecommendation()
@@ -428,8 +461,7 @@ final class HeadroomAssistantController: ObservableObject {
     }
 
     func cancelObservation() {
-        observationTask?.cancel()
-        observationTask = nil
+        endObservation()
         boundary = nil
         startedAt = nil
         appliedHeadroomAttenuationDB = nil
@@ -460,8 +492,7 @@ final class HeadroomAssistantController: ObservableObject {
         )
         appliedHeadroomAttenuationDB =
             recommendation.recommendedHeadroomAttenuationDB
-        observationTask?.cancel()
-        observationTask = nil
+        endObservation()
         phase = .applied
         lastErrorDescription = nil
     }
@@ -515,10 +546,20 @@ final class HeadroomAssistantController: ObservableObject {
             stopForProcessingEnd(now: now)
             return
         }
-        guard let diagnostics =
-                engine.diagnosticsSnapshot()
-                    .renderKernelDiagnostics,
-              diagnostics.truePeakGuardActive else {
+        if let refusal = Self.refusal(
+            session: engine.measuredHeadroomSession,
+            gainRiderEnabled: engine.gainRiderAffectsLimiterPeaks) {
+            invalidate(refusal)
+            return
+        }
+        // The meters' own read counts too (`LimiterPeakObservation`), so asking them first keeps their peaks whole.
+        pollMeters()
+        // A session started anew has no record; a new graph in the same session has marked it.
+        guard let observed = engine.limiterPeakObservation(), !observed.graphReplaced else {
+            invalidate(HeadroomAssistantError.processingChanged)
+            return
+        }
+        guard observed.guardActive else {
             invalidate(
                 HeadroomAssistantError
                     .authoritativeTruePeakUnavailable
@@ -526,27 +567,28 @@ final class HeadroomAssistantController: ObservableObject {
             return
         }
 
-        evidence.ingest(
-            inputTruePeakLinear:
-                diagnostics.inputTruePeakLinear,
-            outputTruePeakLinear:
-                diagnostics.outputTruePeakLinear,
-            limiterGainReductionDB:
-                diagnostics.limiterGainReductionDB,
-            sustainedLimiterGainReductionDB:
-                diagnostics.sustainedLimiterGainReductionDB,
-            gainRiderAttenuationDB:
-                diagnostics.gainRiderAttenuationDB,
-            truePeakGuardActive:
-                diagnostics.truePeakGuardActive,
-            cumulativeSafetyClampSamples:
-                diagnostics.limiterSafetyClampSamples,
-            initialSafetyClampSamples:
-                initialSafetyClampSamples,
-            elapsedSeconds:
-                max(now.timeIntervalSince(startedAt), 0)
-        )
+        evidence.ingest(observed, elapsedSeconds: max(now.timeIntervalSince(startedAt), 0))
         refreshRecommendation()
+    }
+
+    /// Sessions and settings it cannot measure honestly; nil means it can. nil session = none yet, left to the peak check.
+    static func refusal(session: MeasuredHeadroomSession?, gainRiderEnabled: Bool) -> HeadroomAssistantError? {
+        switch session {
+        case .multichannel: return .multichannelSession
+        case .headphones: return .headphoneSession
+        case .stereo, nil: return gainRiderEnabled ? .gainRiderActive : nil
+        }
+    }
+
+    private func pollMeters() {
+        ProductionMeterHub.shared(for: engine).pollOnce()
+    }
+
+    /// The one place an observation's reading ends.
+    private func endObservation() {
+        observationTask?.cancel()
+        observationTask = nil
+        engine.endLimiterPeakObservation()
     }
 
     private func stopForProcessingEnd(now: Date) {
@@ -556,8 +598,7 @@ final class HeadroomAssistantController: ObservableObject {
                 max(now.timeIntervalSince(startedAt), 0)
             )
         }
-        observationTask?.cancel()
-        observationTask = nil
+        endObservation()
         phase = .review
         refreshRecommendation()
     }
@@ -586,8 +627,7 @@ final class HeadroomAssistantController: ObservableObject {
     }
 
     private func invalidate(_ error: HeadroomAssistantError) {
-        observationTask?.cancel()
-        observationTask = nil
+        endObservation()
         phase = .invalidated
         recommendation = nil
         lastErrorDescription = error.localizedDescription

@@ -1589,7 +1589,7 @@ struct ProductionOutputProtectionSection: View {
                 .padding(.vertical, DesignSpacing.xs.pt)
             }
             .task { await poll() }
-            .task(id: HeadroomKey(settings: settings, running: engine.lifecycleState == .running)) { await refreshHeadroom() }
+            .task(id: HeadroomKey(settings: settings, running: engine.lifecycleState == .running)) { await followHeadroom() }
         }
     }
 
@@ -1625,27 +1625,29 @@ struct ProductionOutputProtectionSection: View {
                 set: { value in var next = settings; next.headroomStrict = value; apply(next) }
             ))
             .font(DesignType.caption.font)
-            Text("Apply trims each output just enough that a full-scale input stays under its ceiling, using the EQ, room correction, crossover and bass management in the graph. A trim never boosts. Outputs the estimate cannot cover are skipped.")
+            Text("Apply trims each output just enough that a full-scale input stays under its ceiling, using the EQ, room correction, crossover and bass management in the graph. A trim never boosts. It skips an output it cannot fully count, one that carries no programme now, and one that also plays other outputs' room correction; the row says why.")
                 .font(DesignType.caption.font)
                 .foregroundStyle(.secondary)
         }
     }
 
     @MainActor
-    private func refreshHeadroom() async {
-        guard engine.lifecycleState == .running, let snapshot = engine.headroomSpecSnapshot() else {
-            headroom = [:]
-            return
-        }
-        var trims: [Int: Double] = [:]
-        for (index, lane) in settings.lanes { trims[index] = lane.trimDB }
-        let results = await HeadroomRecompute.run(spec: snapshot.spec, laneCount: snapshot.lanes, strict: settings.headroomStrict, trimsDB: trims)
-        guard !Task.isCancelled else { return }
-        headroom = Dictionary(uniqueKeysWithValues: results.map { ($0.lane, $0) })
+    private func followHeadroom() async {
+        let settings = settings
+        await HeadroomFollower.run(read: {
+            guard engine.lifecycleState == .running, let snapshot = engine.headroomSpecSnapshot() else { return nil }
+            return HeadroomFollower.Input(
+                spec: snapshot.spec, laneCount: snapshot.lanes, strict: settings.headroomStrict,
+                trimsDB: settings.lanes.mapValues(\.trimDB))
+        }, publish: { results in
+            headroom = Dictionary(uniqueKeysWithValues: results.map { ($0.lane, $0) })
+        })
     }
 
-    static func headroomText(_ result: OutputHeadroom) -> String {
-        if !result.isComplete { return "headroom: estimate incomplete (\(result.incomplete.joined(separator: ", ")))" }
+    nonisolated static func headroomText(_ result: OutputHeadroom) -> String {
+        if !result.isComplete {
+            return "headroom: estimate incomplete (\(result.incomplete.joined(separator: ", ")))" + (result.hasOwnTrim ? "  ·  Apply skips it" : "")
+        }
         var text = result.isSilent ? "no signal reaches this output now"
             : String(format: "peak gain %+.1f dB at %.0f Hz", result.peakGainDB, result.peakHz)
         if result.neededDB > 0.05 { text += String(format: "  ·  needs %.1f dB", result.neededDB) }
@@ -1653,6 +1655,8 @@ struct ProductionOutputProtectionSection: View {
         if result.programmeIsSilent && !result.isSilent { text += "  ·  no programme here now, only an added correction" }
         if result.limiterPredicted { text += "  ·  limiter will engage" }
         if result.injectionOverCeiling { text += "  ·  Quiet Zone's own signal is too loud for a trim to make room" }
+        // A crossover output says it once for the whole card (`ProductionRoutedWayLimitersCard`).
+        if result.hasOwnTrim, !result.isSilent, let reason = result.applySkipReason { text += "  ·  Apply skips it: \(reason)" }
         return text
     }
 

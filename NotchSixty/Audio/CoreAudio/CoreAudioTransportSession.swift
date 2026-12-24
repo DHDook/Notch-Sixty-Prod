@@ -1115,7 +1115,8 @@ final class CoreAudioTransportSession {
             configuration.ancActuators = UnifiedGraphAncActuators(
                 actuators: [.init(targetLane: 0), .init(targetLane: 1)], authorised: wantAuthorised, captureFrames: frames,
                 hostFed: true, rearmRevision: ancHostState.rearmRevision, stereoDirect: true,
-                externalLatencyFrames: UInt32(clamping: max(audioUnitRack?.latencyFrames ?? 0, 0)))
+                externalLatencyFrames: UInt32(clamping: max(audioUnitRack?.latencyFrames ?? 0, 0)),
+                feedHasInnerRack: audioUnitRack != nil)
         }
         guard var spec = try? configuration.makeSpec() else { return refuse(.specRejected) }
         var earDelayFrames: [UInt32] = [0, 0]

@@ -171,7 +171,7 @@ enum ProductionUserGuideCatalog {
                     [
                         "Switch Processing on only after routing and system state look correct. Processing never starts merely because Notch Sixty launches or because Launch at Login is enabled.",
                         "Use familiar program material at a conservative level. Confirm that the expected device is producing sound and that Dashboard or Meters activity follows the program. Global Bypass provides a fast processed-versus-unprocessed check without discarding configuration.",
-                        "After basic playback is stable, Meters → Dynamics can show true-peak and gain-structure evidence. Measured headroom (on that page) is optional: use a representative loud passage, not a quiet excerpt, and treat its result as an advisory reserve recommendation rather than a guarantee about every possible recording. The Equalizer page's EQ headroom counts only the EQ; Output headroom on the Dynamics page (Limiter) is the fullest estimate, per output."
+                        "After basic playback is stable, Meters → Dynamics can show true-peak and gain-structure evidence. Measured headroom (on that page) is optional: use a representative loud passage, not a quiet excerpt, and treat its result as an advisory reserve recommendation rather than a guarantee about every possible recording. The Equalizer page's EQ headroom counts only the EQ; Output headroom on the Dynamics page (Limiter) is the fullest estimate, per output, crossover outputs included. Measured headroom reads both outputs of a stereo session; it does not cover multichannel, crossover or headphone sessions, and needs Dynamic Gain Rider off."
                     ]
                 ),
                 section(
@@ -343,7 +343,7 @@ enum ProductionUserGuideCatalog {
             title: "Meters",
             summary: "Peak/RMS, true peak, spectrum, phase correlation, crest factor and other production analysis.",
             systemImage: "chart.xyaxis.line",
-            keywords: ["meters", "RMS", "peak", "true peak", "RTA", "spectrum", "phase correlation", "crest factor", "signal path", "latency", "headroom", "bit-exact", "snapshot", "undo", "redo"],
+            keywords: ["meters", "RMS", "peak", "true peak", "RTA", "spectrum", "phase correlation", "crest factor", "signal path", "latency", "headroom", "ceiling margin", "bit-exact", "snapshot", "undo", "redo"],
             sections: [
                 section(
                     "interpret",
@@ -357,7 +357,7 @@ enum ProductionUserGuideCatalog {
                     "signal-path",
                     "Signal path, snapshots and undo",
                     [
-                        "The Signal path page lists every stage the sound passes, in order, with its latency, gain and headroom, the total delay Notch Sixty adds, and whether the output is bit-exact. Peak margin is how far the loudest peak stayed below full scale since the chain last changed.",
+                        "The Signal path page lists every stage the sound passes, in order, with its latency, gain and ceiling margin (how far the worst-case level at that point stays under the output's ceiling), the total delay Notch Sixty adds, and whether the output is bit-exact. Peak margin is how far the loudest peak stayed below full scale since the chain last changed.",
                         "A snapshot on that page keeps the current sound and speaker setup. Restoring one saves the current setup first, so you can go back. Blind Listening can compare snapshots.",
                         "Undo and Redo in the Edit menu step through changes on the page that is open. If a step cannot be put back, the page says why and keeps the current value."
                     ]

@@ -12,12 +12,20 @@ enum HeadroomNaming {
     /// Dynamics page, Outputs card: `HeadroomModel` over the published graph.
     static let output = "Output headroom"
     static let outputLine = "Worst case at each output for a full-scale input, counting EQ, room correction, crossover, "
-        + "bass management, gains and software volume. An output it cannot fully count, such as one with an Audio Unit "
-        + "rack or a live Quiet Zone feed, reads incomplete. The device's own volume is not counted."
+        + "bass management, gains, software volume and what Quiet Zone or a room treatment adds. An output it cannot "
+        + "fully count, such as one behind an Audio Unit rack, reads incomplete. The device's own volume is not counted."
     /// Meters page: `HeadroomAssistantController`, from the true peak at the program limiter (stereo sessions).
     static let measured = "Measured headroom"
     static let measuredLine = "Observe a loud passage: reads the true peak reaching the limiter and advises on Headroom "
-        + "Attenuation. Only what plays is counted (stereo sessions; left output only with Independent per output on)."
+        + "Attenuation. Counts both outputs, and only what plays. Stereo speaker sessions only."
+    /// The output an observation's highest peak came from.
+    static func outputName(_ lane: Int?) -> String {
+        switch lane {
+        case 0: return "Left"
+        case 1: return "Right"
+        default: return "—"
+        }
+    }
     static let outputLink = "See Output headroom"
 }
 
@@ -41,14 +49,14 @@ extension View {
 }
 
 /// The link from another headroom figure to the Output headroom one. Shown only while the Dynamics page has that card
-/// (no card with output protection off, or on a routed or headphone program session).
+/// (no card with output protection off, or on a headphone program session).
 struct OutputHeadroomLink: View {
     var engine: AudioIOEngine
     var identifier: String
     @Environment(\.openOutputHeadroom) private var open
 
     var body: some View {
-        if let open, !engine.outputProtectionLanes.isEmpty {
+        if let open, !engine.outputProtectionLanes.isEmpty || engine.showsRoutedOutputHeadroom {
             Button(HeadroomNaming.outputLink) { open() }
                 .buttonStyle(.link)
                 .fixedSize()

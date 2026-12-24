@@ -252,7 +252,7 @@ final class OutputHeadroomModelTests: XCTestCase {
         }
     }
 
-    func testRoutedOutputDoesNotCountTheSourceLanesTrimAtEveryRate() throws {
+    func testRoutedOutputCountsTheSourceLanesTrimAsPlayedAtEveryRate() throws {
         for rate in Self.rates {
             var s = OutputProtectionSettings()
             s.set(.init(trimDB: -6), at: 1)
@@ -263,11 +263,11 @@ final class OutputHeadroomModelTests: XCTestCase {
             insert(UnifiedGraphStageSpec(kind: N60_STAGE_ROUTE.rawValue, stageId: 9_005, laneA: 0, laneMask: 1, params: route), into: &spec)
             let results = analyse(spec, lanes: 2, trims: [1: -6])
             XCTAssertTrue(results[0].isComplete, "rate \(rate)")
-            XCTAssertEqual(results[0].peakGainDB, 6.02, accuracy: 0.1, "rate \(rate)")
+            XCTAssertEqual(results[0].peakGainDB, 0.02, accuracy: 0.1, "rate \(rate)")
             let host = try UnifiedGraphHost(spec: spec)
             let peaks = try render(host, rate: rate, hz: 1000, amp: 0.1, lanes: 2)
-            // The source lane carries its -6 dB trim into the destination: the rendered gain is the model's plus the trim.
-            XCTAssertEqual(db(peaks[0]) - db(0.1), results[0].peakGainDB - 6, accuracy: 0.2, "rate \(rate)")
+            // The source lane carries its -6 dB trim into the destination, and the figure says what plays (E38 S42).
+            XCTAssertEqual(db(peaks[0]) - db(0.1), results[0].peakGainDB, accuracy: 0.1, "rate \(rate)")
         }
     }
 

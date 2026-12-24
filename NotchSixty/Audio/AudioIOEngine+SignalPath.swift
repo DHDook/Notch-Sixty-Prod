@@ -147,7 +147,7 @@ extension AudioIOEngine {
             lipSync: lipSyncGather(sampleRate: spec.sampleRate, entries: entries))
     }
 
-    private var signalPathRack: SignalPathRack? {
+    var signalPathRack: SignalPathRack? {
         stagedAudioUnitRack.map { SignalPathRack(latencyFrames: max($0.latencyFrames, 0), channelCount: $0.format.channelCount) }
     }
 

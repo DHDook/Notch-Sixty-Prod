@@ -102,7 +102,9 @@ final class UnifiedGraphHost: @unchecked Sendable {
     let instanceID = GraphHostInstanceID.next()
     private let lock = NSLock()
     private var graph: OpaquePointer?
-    private(set) var spec: UnifiedGraphSpec
+    private var limiterObservation: LimiterPeakObservation?  // E38 S44: under `lock`
+    private(set) var spec: UnifiedGraphSpec { didSet { if spec.runsGainRider { gainRiderRan = true } } }
+    private var gainRiderRan: Bool  // E38 S44: under `lock`
     /// E33 S10: the input-over detector's live state, kept here so a spec applied later never switches it back.
     private var inputOverDetect = false
     private var inputOverGeneration: Float = 0
@@ -114,6 +116,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
 
     init(spec: UnifiedGraphSpec) throws {
         self.spec = spec
+        gainRiderRan = spec.runsGainRider
         var built: OpaquePointer?
         let status = spec.withDescription { n60_graph_build($0, &built) }
         guard status == N60_STATUS_OK, let built else {
@@ -1150,6 +1153,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
     private func didPublishLocked(_ newSpec: UnifiedGraphSpec) -> UnifiedGraphApplyResult {
         spec = newSpec
         graphChanges &+= 1
+        limiterObservation?.graphReplaced = true
         // E28 S7b: a new snapshot starts with listen off; the session's listener is posted again.
         postedListen.removeAll()
         do { _ = try postListenLocked(force: true) } catch { listenRepostFailed = true }  // surfaced by `takeListenRepostFailure` (G37)
@@ -1284,7 +1288,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
             diagnostics.multibandBand5GainReductionDB = band.grMaxDb.4
             diagnostics.multibandBandCount = band.bandCount
         }
-        if let prot = dynamicsReading(graph, stageId: N60_LSTAGE_PROTECTION) {
+        if let prot = linkedLimiterReading(graph) {
             diagnostics.limiterGainReductionDB = prot.grMaxDb
             diagnostics.inputTruePeakLinear = prot.inTruePeak
             diagnostics.outputTruePeakLinear = prot.outTruePeak
@@ -1299,7 +1303,58 @@ final class UnifiedGraphHost: @unchecked Sendable {
         var out = n60_dynamics_readback()
         out.structSize = UInt32(MemoryLayout<n60_dynamics_readback>.size)
         guard n60_graph_read_dynamics(graph, stageId, lane, &out) == N60_STATUS_OK else { return nil }
+        if LimiterPeakObservation.isProgramLimiter(stageId: stageId, lane: lane) { limiterObservation?.add(out, lane: lane) }
         return out
+    }
+
+    /// E38 S44 (G169): the linked program limiter over left and right. The gain reduction is shared, but each lane has its own
+    /// true peaks, so the higher one is reported. Caller holds `lock`.
+    private func linkedLimiterReading(_ graph: OpaquePointer) -> n60_dynamics_readback? {
+        guard var out = dynamicsReading(graph, stageId: N60_LSTAGE_PROTECTION) else { return nil }
+        if let right = dynamicsReading(graph, stageId: N60_LSTAGE_PROTECTION, lane: 1) {
+            out.inTruePeak = max(out.inTruePeak, right.inTruePeak)
+            out.outTruePeak = max(out.outTruePeak, right.outTruePeak)
+        }
+        return out
+    }
+
+    /// Reads the program limiter of both outputs, which also adds the values to a running observation. Caller holds `lock`.
+    private func readProgramLimiters() {
+        guard let graph else { return }
+        for lane in UInt32(0)..<2 {
+            // One of the two exists: the linked group's stage, or the output's own with Independent per output on.
+            _ = dynamicsReading(graph, stageId: N60_LSTAGE_PROTECTION, lane: lane)
+                ?? dynamicsReading(graph, stageId: UnifiedGraphOutputProtection.userLaneStageBase + lane, lane: lane)
+        }
+    }
+
+    /// E38 S44 (G169): starts an observation. What the core gathered before now is read off first, so it does not count.
+    /// Up to one look-ahead (a few milliseconds) of earlier programme still counts. Control plane; the realtime thread is not involved.
+    func beginLimiterObservation() {
+        lock.lock(); defer { lock.unlock() }
+        limiterObservation = nil
+        readProgramLimiters()
+        limiterObservation = LimiterPeakObservation()
+    }
+
+    /// The running observation with everything up to now; nil when none runs.
+    func updatedLimiterObservation() -> LimiterPeakObservation? {
+        lock.lock(); defer { lock.unlock() }
+        guard limiterObservation != nil else { return nil }
+        readProgramLimiters()
+        return limiterObservation
+    }
+
+    /// E38 S44: Dynamic Gain Rider was on at some time on this graph. What it holds is carried from snapshot to snapshot and
+    /// lets go over up to half a minute after it is turned off, so a peak read after that can still be too low.
+    var hasRunGainRider: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return gainRiderRan
+    }
+
+    func endLimiterObservation() {
+        lock.lock(); defer { lock.unlock() }
+        limiterObservation = nil
     }
 
     /// E14 S3: the UPMIX stage's readback (state, strength in use, latency); nil when the live graph has no such stage.
@@ -1456,7 +1511,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         guard let graph else { return nil }
         let comp = dynamicsReading(graph, stageId: UnifiedGraphConfiguration.compressorStageId)
-        let prot = dynamicsReading(graph, stageId: N60_LSTAGE_PROTECTION)
+        let prot = linkedLimiterReading(graph)
         guard comp != nil || prot != nil else { return nil }
         return UnifiedGraphDynamicsReading(
             compressorGainReductionDB: comp?.grMaxDb ?? 0,
