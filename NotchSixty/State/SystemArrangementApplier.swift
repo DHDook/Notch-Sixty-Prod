@@ -11,14 +11,15 @@ enum SystemArrangementApplier {
     static func apply(
         _ arrangement: SystemArrangement, base: PlaybackSystemState, topologyPreset: SystemSetupTopologyPreset,
         profiles: ProductProfileController, engine: AudioIOEngine,
-        allowsOutputGroups: Bool? = nil, lowerHighPass: HighPassConsent = .ask
+        allowsOutputGroups: Bool? = nil
     ) throws {
         let (compiled, target) = try target(
             for: arrangement, base: base, topologyPreset: topologyPreset,
             allowsOutputGroups: allowsOutputGroups ?? FeatureFlags().isEnabled(.multiDAC))
-        // E39 S6g (G97): asked before the first write, so an unanswered question leaves everything as it was.
+        // E39 S6g (G97): refused before the first write. An arrangement never lowers a kept high-pass, it only removes one,
+        // and that is confirmed in the routing editor alone.
         let routing = groupRouting(compiled, arrangement: arrangement, previous: base.systemArrangement)
-        if case .captured(let routing) = routing { try profiles.requireHighPassKept(by: routing, consent: lowerHighPass) }
+        if case .captured(let routing) = routing { try profiles.requireHighPassKept(by: routing, consent: .ask) }
         // Clearing the profile first keeps each validation true whichever way the bass switch moves. It also refuses before
         // anything is stored while the system's crossover is not loaded (E39 S6d, G68).
         try profiles.replaceSelectedSystemOutputDeviceProfile(nil)
@@ -29,7 +30,7 @@ enum SystemArrangementApplier {
         try profiles.replaceSelectedSystemArrangement(arrangement)
         try engine.applyStereoAlignment(compiled.stereoAlignment)
         if case .captured(let routing) = routing {
-            try profiles.replaceSelectedSystemSpeakerRouting(routing, lowerHighPass: lowerHighPass)
+            try profiles.replaceSelectedSystemSpeakerRouting(routing)
         }
     }
 

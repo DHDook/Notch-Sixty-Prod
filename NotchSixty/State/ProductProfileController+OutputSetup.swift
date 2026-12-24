@@ -62,8 +62,7 @@ extension ProductProfileController {
             let base = captureSystemState()
             try SystemArrangementApplier.apply(
                 arrangement, base: base, topologyPreset: SystemSetupTopologyPreset.current(from: base),
-                profiles: self, engine: engine, allowsOutputGroups: true,
-                lowerHighPass: lowerHighPass)
+                profiles: self, engine: engine, allowsOutputGroups: true)
             return
         }
         // E39 S6g (G97): asked before the first write; confirmed, the same document is written again with the consent.

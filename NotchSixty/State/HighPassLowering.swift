@@ -15,6 +15,9 @@ struct HighPassLowering: Equatable, Sendable {
     /// The other tweeters the same change lowers by more than an octave: one answer covers them all, so all are named.
     var others: [HighPassLowering] = []
 
+    /// A tweeter would play with no high-pass at all. Only the routing editor lets the user confirm that.
+    var removesHighPass: Bool { toHz == nil || others.contains { $0.toHz == nil } }
+
     var message: String {
         others.isEmpty ? own : own + " Also lowered: " + others.map {
             "\($0.driver), from \(Self.text($0.fromHz)) to \($0.toHz.map(Self.text) ?? "none")"

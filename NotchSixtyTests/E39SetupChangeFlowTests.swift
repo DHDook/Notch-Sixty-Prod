@@ -1,0 +1,1002 @@
+import CoreAudio
+import XCTest
+@testable import NotchSixty
+
+/// E39 S6g: Full setup changes the speakers as one complete change. The production flow model, engine, profile controller
+/// and files; only the devices and the routed session's Core Audio are fakes. A failure is injected at every write of Next
+/// and Cancel, and the files are copied at every write and started again, as after a force-quit: the end is the whole
+/// earlier or the whole new setup, and Cancel then always leads back to the earlier one.
+@MainActor
+final class E39SetupChangeFlowTests: XCTestCase {
+    private nonisolated static let rates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]
+    private static let newCrossoverHz = 110.0
+    private let flags = FeatureFlags()
+    private var root: URL!
+    private var engines: [AudioIOEngine] = []
+
+    override func setUp() async throws {
+        flags.setEnabled(true, for: .multiDAC)
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("NotchSixty-E39S6g-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() async throws {
+        for engine in engines {
+            engine.transport.setupWriteObserverForTesting = nil
+            engine.endProcessingOffHold()
+            engine.stop()
+            engine.transport.routedSessionFactoryForTesting = nil
+            engine.transport.buildTransportInterceptorForTesting = nil
+        }
+        engines = []
+        flags.resetOverrides()
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    // MARK: Fakes
+
+    private final class Catalog: OutputDeviceCataloging {
+        var devices: [AudioOutputDevice]
+        init(_ devices: [AudioOutputDevice]) { self.devices = devices }
+        func outputDevices() throws -> [AudioOutputDevice] { devices }
+    }
+
+    private final class Monitor: AudioHardwareEvents {
+        var onDeviceListChanged: (() -> Void)?
+        var onSelectedOutputSampleRateChanged: (() -> Void)?
+        var onWillSleep: (() -> Void)?
+        var onDidWake: (() -> Void)?
+        func start() throws {}
+        func monitorSampleRate(of deviceID: AudioDeviceID?) throws {}
+        func monitorMemberSampleRates(of deviceIDs: [AudioDeviceID]) throws {}
+        func removeSelectedOutputSampleRateMonitor() {}
+        func stop() {}
+    }
+
+    private final class Volume: MasterVolumeDeviceControlling {
+        var onExternalChange: (() -> Void)?
+        func inspect(deviceID: AudioDeviceID) throws -> MasterVolumeDeviceSnapshot {
+            MasterVolumeDeviceSnapshot(
+                capabilities: MasterVolumeDeviceCapabilities(
+                    volumeReadable: true, volumeWritable: true, muteReadable: true, muteWritable: true),
+                level: 0.7, muted: false)
+        }
+        func setVolume(_ level: Double, deviceID: AudioDeviceID) throws {}
+        func setMuted(_ muted: Bool, deviceID: AudioDeviceID) throws {}
+        func monitor(deviceID: AudioDeviceID?) throws {}
+        func stopMonitoring() {}
+    }
+
+    private final class Rates: OutputSampleRateControlling, @unchecked Sendable {
+        let catalog: Catalog
+        init(_ catalog: Catalog) { self.catalog = catalog }
+        func availableRates(deviceID: AudioDeviceID) throws -> [Double] { [] }
+        func nominalRate(deviceID: AudioDeviceID) throws -> Double {
+            catalog.devices.first { $0.deviceID == deviceID }?.nominalSampleRate ?? 0
+        }
+        func setNominalRate(_ rate: Double, deviceID: AudioDeviceID) throws {}
+        func observeNominalRate(deviceID: AudioDeviceID, handler: @escaping @Sendable () -> Void) -> OutputSampleRateObservation? { nil }
+    }
+
+    private final class Buffers: OutputBufferSizeControlling {
+        var frames: [AudioDeviceID: UInt32] = [:]
+        func bufferFrameSizeRange(deviceID: AudioDeviceID) throws -> ClosedRange<UInt32> { 14...4_096 }
+        func bufferFrameSize(deviceID: AudioDeviceID) throws -> UInt32 { frames[deviceID] ?? 480 }
+        func setBufferFrameSize(_ value: UInt32, deviceID: AudioDeviceID) throws { frames[deviceID] = value }
+    }
+
+    private struct UnroutedBuild: Error {}
+    private struct Injected: LocalizedError { var errorDescription: String? { "injected" } }
+
+    /// The routing of every session that was built.
+    private final class Builds { var routings: [SpeakerRoutingConfiguration?] = [] }
+
+    /// One launch of the app with its setup window.
+    private struct App {
+        let engine: AudioIOEngine
+        let profiles: ProductProfileController
+        let builds: Builds
+        let model: SystemSetupFlowModel
+        let directory: URL
+        var sessionFiles: [String] {
+            let files = (try? FileManager.default.contentsOfDirectory(atPath: directory.appendingPathComponent("sessions").path)) ?? []
+            return files.filter { $0.hasPrefix("session-") }
+        }
+    }
+
+    private func launch(_ directory: URL? = nil, rate: Double = 48_000, devices: [String] = ["dac", "other", "third"]) throws -> App {
+        let directory = directory ?? root.appendingPathComponent("app")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let ranges = [AudioSampleRateRange(minimum: 44_100, maximum: 384_000)]
+        let catalog = Catalog(devices.enumerated().map { index, uid in
+            AudioOutputDevice(
+                deviceID: UInt32(70 + index), uid: uid, name: uid, nominalSampleRate: rate,
+                availableSampleRateRanges: ranges, outputChannelCount: 8)
+        })
+        let engine = AudioIOEngine(
+            deviceCatalog: catalog, initialRouteConfiguration: AudioRouteConfiguration(selectedOutputUID: devices[0]),
+            eventMonitor: Monitor(), masterVolumeController: Volume(), outputBufferSizeController: Buffers())
+        engines.append(engine)
+        _ = try engine.refreshOutputDevices()
+        let builds = Builds()
+        let driver = FakeSatelliteDriver()
+        driver.devices = catalog.devices
+        driver.buffer = 480
+        engine.recovery.groupRateController = Rates(catalog)
+        engine.transport.buildTransportInterceptorForTesting = { [weak engine] _ in
+            let routing = engine?.speakerRoutingConfiguration
+            builds.routings.append(routing)
+            if routing?.enabled != true { throw UnroutedBuild() }
+        }
+        engine.transport.routedSessionFactoryForTesting = { request in
+            let descriptions = [kAudioChannelLabel_Left, kAudioChannelLabel_Right].map {
+                AudioChannelDescription(mChannelLabel: $0, mChannelFlags: [], mCoordinates: (0, 0, 0))
+            }
+            var inputMap = N60ProgramInputMap()
+            _ = descriptions.withUnsafeBufferPointer {
+                N60ProgramInputMapCompile(
+                    $0.baseAddress!, UInt32($0.count), request.renderGraph.value.programLayout, &inputMap)
+            }
+            return try CoreAudioNChannelTransportSession(
+                testingSelectedOutput: request.output, routePlan: request.routePlan, renderGraph: request.renderGraph.value,
+                inputMap: inputMap, sampleRate: request.output.nominalSampleRate,
+                unifiedGraphConfiguration: request.configuration, satelliteDriver: driver)
+        }
+        let profiles = ProductProfileController(engine: engine, storageURL: directory.appendingPathComponent("profiles.json"))
+        profiles.restoreSelectedLayers()
+        XCTAssertNil(profiles.lastErrorDescription)
+        XCTAssertNil(profiles.storedCrossoverBlock)
+        return App(engine: engine, profiles: profiles, builds: builds, model: window(engine, profiles, directory), directory: directory)
+    }
+
+    private func window(_ engine: AudioIOEngine, _ profiles: ProductProfileController, _ directory: URL) -> SystemSetupFlowModel {
+        let microphone = RoomCorrectionCalibrationController(
+            engine: engine, inputCatalog: OfflineInputCatalog(devices: []), permissionClient: OfflinePermission(status: .authorized))
+        let calibration = MultichannelCalibrationController(
+            engine: engine, profiles: profiles, microphone: microphone,
+            store: MultichannelCalibrationCampaignStore(rootDirectory: directory.appendingPathComponent("campaigns")))
+        return SystemSetupFlowModel(
+            engine: engine, profiles: profiles, microphone: microphone, calibration: calibration,
+            sessions: SystemSetupSessionStore(directory: directory.appendingPathComponent("sessions")),
+            roomProjectsDirectory: directory.appendingPathComponent("RoomCorrection"),
+            abxDirectory: directory.appendingPathComponent("ABX"), abxSwitchHold: 0)
+    }
+
+    // MARK: Setups
+
+    private static func ep(_ uid: String, _ channel: UInt32) -> PhysicalOutputEndpoint {
+        PhysicalOutputEndpoint(deviceUID: uid, channelIndex: channel)
+    }
+
+    private static func twoWay(tweetersOn uid: String = "dac", crossover: Double = 2_000) -> SpeakerRoutingConfiguration {
+        var routing = SpeakerRoutingTemplate.twoWay.build(
+            mains: [.init(lane: 0, name: "Left", endpoints: [ep("dac", 0), ep("dac", 1)]),
+                    .init(lane: 1, name: "Right", endpoints: [ep("dac", 2), ep("dac", 3)])],
+            crossoverHz: [crossover])!
+        for s in routing.speakers.indices {
+            for w in routing.speakers[s].ways.indices where routing.speakers[s].ways[w].highPass != nil {
+                routing.speakers[s].ways[w].endpoint.deviceUID = uid
+            }
+        }
+        return routing
+    }
+
+    private static func group(_ uids: [String]) -> OutputGroup {
+        OutputGroup(
+            members: uids.map { OutputGroupMember(deviceUID: $0, detectedChannelCount: 8, channelsInUse: 2) }, leaderUID: uids[0])
+    }
+
+    /// Left and right on the first device, a subwoofer on the second (a group) or on the first.
+    private static func arrangement(_ uids: [String]) -> SystemArrangement {
+        var made = SystemArrangement(
+            outputs: SystemOutputs(deviceUID: uids[0], detectedChannelCount: 8, channelsInUse: 3),
+            speakers: [ArrangedSpeaker(role: .frontLeft, feed: .direct(ep(uids[0], 0))),
+                       ArrangedSpeaker(role: .frontRight, feed: .direct(ep(uids[0], 1)))])
+        if uids.count > 1 { made.outputs = SystemOutputs(group: group(uids)) }
+        made.bass = .dspToSubOutputs
+        made.subwooferCount = 1
+        made.subOutputs = [uids.count > 1 ? ep(uids[1], 0) : ep(uids[0], 2)]
+        return made
+    }
+
+    private enum Start: CaseIterable {
+        /// One device with a subwoofer: an output device profile, no speaker routing.
+        case stereoSub
+        /// Two devices, with trims and delays someone measured.
+        case tunedGroup
+        /// One device with a two-way crossover.
+        case twoWay
+    }
+
+    private static let starts: [Start] = [.stereoSub, .tunedGroup]
+
+    private func prepare(_ start: Start, _ app: App) async throws {
+        switch start {
+        case .stereoSub, .tunedGroup:
+            let base = app.profiles.captureSystemState()
+            var preset = SystemSetupTopologyPreset.current(from: base)
+            preset.crossoverHz = 95
+            try SystemArrangementApplier.apply(
+                Self.arrangement(start == .stereoSub ? ["dac"] : ["dac", "other"]), base: base, topologyPreset: preset,
+                profiles: app.profiles, engine: app.engine)
+            guard start == .tunedGroup else { return }
+            var routing = try XCTUnwrap(app.engine.speakerRoutingConfiguration)
+            routing.speakers[1].ways[0].trimDB = -2.5
+            routing.speakers[1].ways[0].delayMilliseconds = 1.25
+            routing.speakers[2].ways[0].trimDB = -7
+            let tuned = await app.profiles.commit({ var state = SpeakerSetupState(); state.routing = .captured(routing); return state }())
+            XCTAssertEqual(tuned.outcome, .committed)
+        case .twoWay:
+            try app.profiles.replaceSelectedSystemSpeakerRouting(Self.twoWay())
+        }
+    }
+
+    private enum Choice: CaseIterable {
+        /// Two devices, the subwoofer on the second one's channel 4.
+        case group
+        /// The other device leads and plays the speakers.
+        case otherLeader
+        /// Only the first device, with a subwoofer.
+        case oneDevice
+    }
+
+    /// A group's routing is compiled anew at each Next, with new ids for its speakers; everything else is compared.
+    private static func wiring(_ routing: SpeakerRoutingConfiguration?) -> SpeakerRoutingConfiguration? {
+        var routing = routing
+        let none = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
+        for s in (routing?.speakers ?? []).indices {
+            routing?.speakers[s].id = none
+            for w in (routing?.speakers[s].ways ?? []).indices { routing?.speakers[s].ways[w].id = none }
+        }
+        return routing
+    }
+
+    private static func sameButIDs(_ setup: SpeakerSetupState) -> SpeakerSetupState {
+        var setup = setup
+        setup.routing = .captured(wiring(setup.routing.value ?? nil))
+        return setup
+    }
+
+    /// The setup in use and the one in the file, as the user would find them.
+    private struct Seen: Equatable {
+        var setup: SpeakerSetupState
+        var stored: PlaybackSystemState?
+        var published: OutputGroup?
+    }
+
+    private func seen(_ app: App) -> Seen {
+        Seen(setup: .capture(engine: app.engine, profiles: app.profiles), stored: app.profiles.selectedSystemProfile?.state,
+             published: app.engine.activeOutputGroup)
+    }
+
+    /// The Output and Speakers steps up to the last Next. Nothing of it may change the setup.
+    private func choose(_ choice: Choice, _ app: App, _ label: String) {
+        let model = app.model, before = seen(app)
+        model.begin(preset: .full)
+        XCTAssertEqual(model.step, .output, "\(label): \(model.message ?? "")")
+        model.chooseOutput(uid: "dac")
+        let others = (model.outputGroup?.deviceUIDs ?? []).filter { $0 != "dac" }
+        if choice == .oneDevice {
+            others.forEach { model.removeOutputDevice(uid: $0) }
+            model.chooseChannelCount(3)
+        } else {
+            if others.isEmpty { model.addOutputDevice(uid: "other") }
+            if choice == .otherLeader { model.setOutputLeader(uid: "other") }
+        }
+        model.next()
+        XCTAssertEqual(model.step, .topology, "\(label): \(model.message ?? "")")
+        model.chooseBass(.dspToSubOutputs)
+        if choice == .group { model.chooseSubOutput(index: 0, endpoint: Self.ep("other", 4)) }
+        model.topologyPreset.crossoverHz = Self.newCrossoverHz
+        XCTAssertEqual(seen(app), before, "\(label): a choice changes nothing")
+    }
+
+    private func assertChosen(_ choice: Choice, _ app: App, _ label: String) {
+        let now = seen(app), leader = choice == .otherLeader ? "other" : "dac"
+        XCTAssertEqual(now.setup.selectedOutputUID.value ?? nil, leader, label)
+        XCTAssertEqual(now.stored?.associatedOutputUID, leader, label)
+        XCTAssertEqual(now.setup.bass.value?.frequencyHz, Self.newCrossoverHz, label)
+        XCTAssertEqual(now.stored?.bassManagement, now.setup.bass.value, label)
+        XCTAssertEqual(now.stored?.speakerRouting, now.setup.routing.value ?? nil, label)
+        XCTAssertEqual(now.stored?.systemArrangement, now.setup.arrangement.value ?? nil, label)
+        if choice == .oneDevice {
+            XCTAssertNil(now.published, "\(label): the engine has left the group")
+            XCTAssertNil(now.setup.routing.value ?? nil, label)
+            XCTAssertNotNil(now.setup.outputDeviceProfile.value ?? nil, label)
+        } else {
+            XCTAssertEqual(now.published?.leaderUID, leader, label)
+            XCTAssertEqual(now.published.map { Set($0.deviceUIDs) }, ["dac", "other"], label)
+            XCTAssertEqual(SpeakerSetupState.subLaneCount(now.setup.routing.value ?? nil), 1, label)
+        }
+    }
+
+    private func wait(_ label: String, seconds: Double = 30, line: UInt = #line, until done: () -> Bool) async {
+        let end = Date().addingTimeInterval(seconds)
+        while !done(), Date() < end { try? await Task.sleep(for: .milliseconds(2)) }
+        XCTAssertTrue(done(), "\(label): not reached in \(seconds) s", line: line)
+    }
+
+    private func settled(_ app: App, _ label: String) async {
+        await wait("\(label): settled") { !app.model.isChangingSetup && !app.model.isLeaving }
+    }
+
+    private func reset() throws { try? FileManager.default.removeItem(at: root.appendingPathComponent("app")) }
+
+    // MARK: Next and Cancel, stopped
+
+    func testNextUsesTheWholeNewSetupAndCancelPutsTheWholeEarlierOneBackAtEveryRate() async throws {
+        for rate in Self.rates {
+            for start in Self.starts {
+                for choice in Choice.allCases {
+                    try reset()
+                    let label = "\(rate) Hz, \(start) to \(choice)"
+                    let app = try launch(rate: rate)
+                    try await prepare(start, app)
+                    let before = seen(app)
+                    choose(choice, app, label)
+                    app.model.next()
+                    XCTAssertEqual(app.model.step, .microphone, "\(label): \(app.model.message ?? "")")
+                    assertChosen(choice, app, label)
+                    let after = seen(app)
+                    XCTAssertEqual(seen(try launch(rate: rate)), after, "\(label): a relaunch has the new setup")
+
+                    app.model.cancel()
+                    XCTAssertFalse(app.model.isLeaving, "\(label): nothing plays, so it is done at once")
+                    XCTAssertNil(app.model.restoreFailure, label)
+                    XCTAssertEqual(seen(app).setup, before.setup, label)
+                    XCTAssertEqual(seen(app).published, before.published, label)
+                    XCTAssertEqual(seen(app).stored, before.stored, "\(label): also the stored setup")
+                    XCTAssertEqual(app.sessionFiles, [], label)
+                    XCTAssertEqual(seen(try launch(rate: rate)).setup, before.setup, label)
+                }
+            }
+        }
+    }
+
+    func testCancelBeforeTheSpeakersAreInUseWritesNothing() async throws {
+        let app = try launch()
+        try await prepare(.tunedGroup, app)
+        choose(.oneDevice, app, "early cancel")
+        var steps: [String] = []
+        app.engine.transport.setupWriteObserverForTesting = { steps.append($0) }
+        app.model.cancel()
+        XCTAssertEqual(steps, [])
+        XCTAssertNil(app.model.restoreFailure)
+        XCTAssertEqual(app.sessionFiles, [])
+    }
+
+    // MARK: Failures
+
+    /// How many writes `work` makes, for a loop that fails each in turn.
+    private func writes(_ app: App, _ work: () -> Void) -> Int {
+        var count = 0
+        app.engine.transport.setupWriteObserverForTesting = { _ in count += 1 }
+        work()
+        app.engine.transport.setupWriteObserverForTesting = nil
+        return count
+    }
+
+    private func failing(_ index: Int, _ app: App, _ work: () -> Void) -> String {
+        var step = 0, name = ""
+        app.engine.transport.setupWriteObserverForTesting = { current in
+            defer { step += 1 }
+            if step == index { name = current; throw Injected() }
+        }
+        work()
+        app.engine.transport.setupWriteObserverForTesting = nil
+        return name
+    }
+
+    /// G33, G37: Next that fails anywhere leaves the earlier setup, stays on Speakers with the reason, and can be pressed again.
+    func testANextThatFailsAtAnyWriteLeavesTheEarlierSetupAndCanBeRetried() async throws {
+        for start in Self.starts {
+            for choice in Choice.allCases {
+                var index = 0, count = 1
+                while index < count {
+                    try reset()
+                    let app = try launch()
+                    try await prepare(start, app)
+                    let before = seen(app)
+                    if index == 0 {
+                        choose(choice, app, "\(start) to \(choice)")
+                        count = writes(app) { app.model.next() }
+                        XCTAssertGreaterThan(count, 5)
+                        app.model.cancel()
+                        XCTAssertEqual(seen(app), before)
+                    }
+                    choose(choice, app, "\(start) to \(choice)")
+                    let name = failing(index, app) { app.model.next() }
+                    let label = "\(start) to \(choice), failing at \(name)"
+                    XCTAssertEqual(app.model.step, .topology, label)
+                    XCTAssertEqual(app.model.message, "injected", label)
+                    XCTAssertEqual(seen(app), before, label)
+                    XCTAssertEqual(seen(try launch()).setup, before.setup, label)
+                    app.model.open(.microphone)
+                    XCTAssertEqual(app.model.step, .topology, "\(label): no later step before the speakers are in use")
+                    app.model.next()
+                    XCTAssertEqual(app.model.step, .microphone, "\(label): \(app.model.message ?? "")")
+                    assertChosen(choice, app, label)
+                    app.model.cancel()
+                    XCTAssertEqual(seen(app), before, label)
+                    index += 1
+                }
+            }
+        }
+    }
+
+    /// A Cancel that fails keeps the session with the earlier setup in it; the next window can cancel again.
+    func testACancelThatFailsAtAnyWriteCanBeCancelledAgain() async throws {
+        var blocked = 0
+        for (start, choice) in [(Start.stereoSub, Choice.group), (.tunedGroup, .oneDevice), (.tunedGroup, .otherLeader)] {
+            var index = 0, count = 1
+            while index < count {
+                try reset()
+                let app = try launch()
+                try await prepare(start, app)
+                let before = seen(app)
+                choose(choice, app, "\(start) to \(choice)")
+                app.model.next()
+                if index == 0 {
+                    count = writes(app) { app.model.cancel() }
+                    XCTAssertEqual(seen(app), before)
+                    choose(choice, app, "\(start) to \(choice)")
+                    app.model.next()
+                }
+                let name = failing(index, app) { app.model.cancel() }
+                let label = "\(start) to \(choice), Cancel failing at \(name)"
+                if app.model.restoreFailure == nil {
+                    // The restore writes every part, whatever failed before it; a later write made this one good.
+                    XCTAssertEqual(seen(app), before, label)
+                    index += 1
+                    continue
+                }
+                XCTAssertTrue(app.model.restoreFailure?.contains("This setup was kept") == true, "\(label): \(app.model.restoreFailure ?? "")")
+                XCTAssertFalse(app.model.earlierSettingsAreBack, label)
+                XCTAssertFalse(app.model.isRunning, label)
+                XCTAssertEqual(app.sessionFiles.count, 1, label)
+                let again = window(app.engine, app.profiles, app.directory)
+                if app.profiles.storedCrossoverBlock != nil {
+                    blocked += 1
+                    XCTAssertTrue(app.model.restoreFailure?.contains("load the Playback System again") == true, label)
+                    XCTAssertThrowsError(try app.engine.start(), "\(label): nothing plays with a part missing")
+                    again.begin(preset: .full)
+                    XCTAssertFalse(again.isRunning, label)
+                    XCTAssertEqual(app.sessionFiles.count, 1, label)
+                    XCTAssertNil(app.profiles.loadStoredCrossoverAgain(), label)
+                }
+                again.begin(preset: .full)
+                XCTAssertTrue(again.isRunning, "\(label): \(again.message ?? "")")
+                again.cancel()
+                XCTAssertNil(again.restoreFailure, label)
+                XCTAssertEqual(seen(app), before, label)
+                XCTAssertEqual(app.sessionFiles, [], label)
+                index += 1
+            }
+        }
+        XCTAssertGreaterThan(blocked, 0, "the case with audio held off was seen")
+    }
+
+    // MARK: Force-quit
+
+    /// Copies the app's files at every write of `work`, and after it.
+    private func copies(_ app: App, _ work: () -> Void) throws -> [(name: String, directory: URL)] {
+        var made: [(name: String, directory: URL)] = []
+        func copy(_ name: String) {
+            let to = root.appendingPathComponent("crash-\(UUID().uuidString)")
+            do { try FileManager.default.copyItem(at: app.directory, to: to) } catch { XCTFail("\(error)") }
+            made.append((name, to))
+        }
+        app.engine.transport.setupWriteObserverForTesting = { copy($0) }
+        work()
+        app.engine.transport.setupWriteObserverForTesting = nil
+        copy("the end")
+        return made
+    }
+
+    /// G30, G38: the relaunch has the whole earlier or the whole new setup; Cancel in it gives the earlier one.
+    func testAForceQuitAtAnyPointOfNextOrCancelLeavesTheOldOrTheNewSetup() async throws {
+        for start in Self.starts {
+            for choice in Choice.allCases {
+                try reset()
+                let app = try launch()
+                try await prepare(start, app)
+                let before = seen(app)
+                choose(choice, app, "\(start) to \(choice)")
+                let next = try copies(app) { app.model.next() }
+                let after = seen(app)
+                XCTAssertNotEqual(after.setup, before.setup)
+                let cancel = try copies(app) { app.model.cancel() }
+                for (leaving, points) in [(false, next), (true, cancel)] {
+                    var ends = Set<Bool>()
+                    for (index, point) in points.enumerated() {
+                        let label = "\(start) to \(choice), \(leaving ? "Cancel" : "Next") cut off before \(point.name)"
+                        let relaunched = try launch(point.directory)
+                        let found = seen(relaunched).setup
+                        XCTAssertTrue(found == before.setup || found == after.setup, "\(label): a mix")
+                        ends.insert(found == before.setup)
+                        let last = index == points.count - 1
+                        if leaving, last { XCTAssertEqual(relaunched.sessionFiles, [], label); continue }
+                        XCTAssertEqual(relaunched.sessionFiles.count, 1, "\(label): the session was saved first")
+                        relaunched.model.begin(preset: .full)
+                        XCTAssertTrue(relaunched.model.isRunning, label)
+                        relaunched.model.cancel()
+                        XCTAssertNil(relaunched.model.restoreFailure, label)
+                        XCTAssertEqual(seen(relaunched).setup, before.setup, label)
+                        XCTAssertEqual(seen(relaunched).stored, before.stored, label)
+                    }
+                    XCTAssertEqual(ends, [true, false], "both ends were seen")
+                    points.forEach { try? FileManager.default.removeItem(at: $0.directory) }
+                }
+            }
+        }
+    }
+
+    func testNothingIsChangedWhenTheEarlierSetupCannotBeSaved() async throws {
+        let app = try launch()
+        try await prepare(.tunedGroup, app)
+        let before = seen(app)
+        choose(.oneDevice, app, "no session")
+        let sessions = app.directory.appendingPathComponent("sessions")
+        try? FileManager.default.removeItem(at: sessions)
+        try Data().write(to: sessions)  // a file where the folder belongs
+        app.model.next()
+        XCTAssertEqual(app.model.step, .topology)
+        XCTAssertTrue(app.model.message?.contains("could not be saved") == true, app.model.message ?? "")
+        XCTAssertEqual(seen(app), before)
+    }
+
+    // MARK: Close, resume, set aside
+
+    func testCloseGivesTheEarlierSetupBackAndResumeTheChosenOne() async throws {
+        for start in Self.starts {
+            for choice in Choice.allCases {
+                try reset()
+                let label = "\(start) to \(choice)"
+                let app = try launch()
+                try await prepare(start, app)
+                let before = seen(app)
+                choose(choice, app, label)
+                app.model.next()
+                let after = seen(app)
+                app.model.closeForLater()
+                XCTAssertNil(app.model.restoreFailure, label)
+                XCTAssertEqual(seen(app), before, label)
+                XCTAssertEqual(app.sessionFiles.count, 1, label)
+
+                let later = try launch()
+                XCTAssertEqual(seen(later).setup, before.setup, label)
+                later.model.begin(preset: .full)
+                XCTAssertEqual(later.model.step, .microphone, "\(label): \(later.model.message ?? "")")
+                XCTAssertEqual(later.model.outputGroup?.leaderUID, choice == .otherLeader ? "other" : "dac", "\(label): G32")
+                XCTAssertEqual(Self.sameButIDs(seen(later).setup), Self.sameButIDs(after.setup), label)
+                later.model.cancel()
+                XCTAssertEqual(seen(later).setup, before.setup, label)
+                XCTAssertEqual(seen(later).stored, before.stored, label)
+            }
+        }
+    }
+
+    /// Changes made between Close and the resume are the user's: Cancel returns to them.
+    func testCancelAfterAResumeKeepsWhatWasChangedInBetween() async throws {
+        let app = try launch()
+        try await prepare(.tunedGroup, app)
+        choose(.oneDevice, app, "in between")
+        app.model.next()
+        app.model.closeForLater()
+        var routing = try XCTUnwrap(app.engine.speakerRoutingConfiguration)
+        routing.speakers[0].ways[0].trimDB = -4
+        try app.profiles.replaceSelectedSystemSpeakerRouting(routing)
+        let changed = seen(app)
+        let again = window(app.engine, app.profiles, app.directory)
+        again.begin(preset: .full)
+        XCTAssertEqual(again.step, .microphone, again.message ?? "")
+        XCTAssertNil(app.engine.speakerRoutingConfiguration)
+        again.cancel()
+        XCTAssertEqual(seen(app), changed)
+    }
+
+    /// The chosen second device is gone at the resume: the run goes back to Speakers and the setup stays as it is.
+    func testAResumeThatCannotUseItsSpeakersGoesBackToTheSpeakersStep() async throws {
+        let app = try launch()
+        try await prepare(.stereoSub, app)
+        let before = seen(app)
+        choose(.group, app, "missing device")
+        app.model.next()
+        app.model.closeForLater()
+        let later = try launch(devices: ["dac"])
+        later.model.begin(preset: .full)
+        XCTAssertTrue(later.model.isRunning)
+        XCTAssertLessThanOrEqual(later.model.step.index, SystemSetupStep.topology.index)
+        XCTAssertNotNil(later.model.message)
+        XCTAssertEqual(seen(later).setup, before.setup)
+        later.model.open(.microphone)
+        XCTAssertLessThanOrEqual(later.model.step.index, SystemSetupStep.topology.index)
+        later.model.cancel()
+        XCTAssertEqual(seen(later).setup, before.setup)
+    }
+
+    func testASetAsideRunPutsItsSetupBackBeforeTheOtherSetupStarts() async throws {
+        for fails in [false, true] {
+            try reset()
+            let first = try launch()
+            try await prepare(.tunedGroup, first)
+            let before = seen(first)
+            choose(.oneDevice, first, "set aside")
+            first.model.next()
+            let chosen = seen(first)
+
+            let app = try launch()  // the first window was never closed
+            XCTAssertEqual(seen(app).setup, chosen.setup)
+            if fails {
+                app.engine.transport.setupWriteObserverForTesting = { step in if step == "profile file" { throw Injected() } }
+                app.model.begin(preset: .simple)
+                app.engine.transport.setupWriteObserverForTesting = nil
+                XCTAssertFalse(app.model.isRunning, "a new run would replace the only record of the earlier setup")
+                XCTAssertNotNil(app.model.restoreFailure)
+                XCTAssertEqual(app.sessionFiles.count, 1)
+            }
+            app.model.begin(preset: .simple)
+            XCTAssertTrue(app.model.isRunning, app.model.message ?? "")
+            XCTAssertTrue(app.model.message?.contains("was set aside") == true, app.model.message ?? "")
+            XCTAssertEqual(seen(app).setup, before.setup)
+            XCTAssertEqual(seen(app).stored, before.stored)
+            app.model.cancel()
+            XCTAssertEqual(seen(app).setup, before.setup)
+        }
+    }
+
+    // MARK: Sessions of an earlier version
+
+    /// G43: the committed file is a run saved by S6f part 3 on its Levels step. It does not know the wiring it started
+    /// with, so Cancel leaves the wiring as it is, puts the rest back and says so.
+    func testASessionOfAnEarlierVersionLeavesTheWiringAlone() async throws {
+        let app = try launch()
+        try await prepare(.tunedGroup, app)
+        let wiring = seen(app)
+        let id = try XCTUnwrap(app.profiles.selectedSystemProfileID)
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/E39/setup-session-before-s6g.json")
+        let old = try String(contentsOf: source, encoding: .utf8).replacingOccurrences(of: "PLAYBACK-SYSTEM", with: id.uuidString)
+        XCTAssertFalse(old.contains("\"before\""))
+        let sessions = app.directory.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        try Data(old.utf8).write(to: sessions.appendingPathComponent("session-\(id.uuidString).json"))
+        app.model.begin(preset: .full)
+        XCTAssertTrue(app.model.isRunning, app.model.message ?? "")
+        app.model.cancel()
+        XCTAssertTrue(app.model.restoreFailure?.contains("Wiring was left as it is now") == true, app.model.restoreFailure ?? "")
+        XCTAssertTrue(app.model.earlierSettingsAreBack)
+        let now = seen(app)
+        XCTAssertEqual(now.setup.routing, wiring.setup.routing)
+        XCTAssertEqual(now.setup.group, wiring.setup.group)
+        XCTAssertEqual(now.setup.selectedOutputUID, wiring.setup.selectedOutputUID)
+        XCTAssertEqual(now.setup.bass.value?.frequencyHz, 87, "the crossover frequency from before that run")
+        XCTAssertEqual(now.setup.bass.value?.enabled, true, "the switch the wiring's subwoofer needs")
+        XCTAssertEqual(app.sessionFiles, [])
+        XCTAssertEqual(seen(try launch()).setup, now.setup)
+    }
+
+    // MARK: Playing
+
+    /// Starts as the product does, failing the numbered starts.
+    private func installStart(_ app: App, failing: Set<Int> = [], held: @escaping () async -> Void = {}) -> () -> Int {
+        final class Count { var starts = 0 }
+        let count = Count()
+        app.engine.transport.setupChangeStart = { [weak engine = app.engine] stops in
+            count.starts += 1
+            if failing.contains(count.starts) { throw Injected() }
+            await held()
+            guard let engine, engine.transport.userStops == stops else { return }
+            try engine.start()
+        }
+        return { count.starts }
+    }
+
+    /// Every write of a change that stops playback happens while nothing plays, and every session is built with a whole
+    /// crossover: a routing that gives the subwoofer output its low-pass.
+    private func watchForUnfilteredOutput(_ app: App, _ label: String) {
+        app.engine.transport.setupWriteObserverForTesting = { [weak engine = app.engine] step in
+            XCTAssertNotEqual(engine?.lifecycleState, .running, "\(label): \(step) while playing")
+        }
+    }
+
+    private func assertBuildsAreFiltered(_ app: App, from first: Int, _ label: String) {
+        for routing in app.builds.routings.dropFirst(first) {
+            let subs = routing?.speakers.filter { $0.source.kind == .sub } ?? []
+            XCTAssertEqual(subs.count, 1, "\(label): a session without the subwoofer's lane")
+        }
+    }
+
+    func testAChangeWhilePlayingStopsOnceAndCancelPlaysTheEarlierSetupAgain() async throws {
+        for rate in Self.rates {
+            for choice in [Choice.group, .otherLeader] {
+                try reset()
+                let label = "\(rate) Hz, \(choice)"
+                let app = try launch(rate: rate)
+                try await prepare(.tunedGroup, app)
+                let before = seen(app)
+                try app.engine.start()
+                let starts = installStart(app)
+                let built = app.builds.routings.count
+                choose(choice, app, label)
+                XCTAssertEqual(app.engine.lifecycleState, .running, label)
+                // The same devices with the same leader take the new wiring live, in one published graph; another leader is a
+                // new set of outputs and needs a stop.
+                let stops = choice == .otherLeader
+                if stops { watchForUnfilteredOutput(app, label) }
+                app.model.next()
+                guard stops else {
+                    XCTAssertFalse(app.model.isChangingSetup, label)
+                    XCTAssertEqual(app.model.step, .microphone, "\(label): \(app.model.message ?? "")")
+                    assertChosen(choice, app, label)
+                    app.model.cancel()
+                    XCTAssertNil(app.model.restoreFailure, label)
+                    XCTAssertEqual(seen(app), before, label)
+                    XCTAssertEqual(app.engine.lifecycleState, .running, label)
+                    XCTAssertEqual(starts(), 0, label)
+                    XCTAssertEqual(app.builds.routings.count, built, label)
+                    app.engine.stop()
+                    continue
+                }
+                XCTAssertTrue(app.model.isChangingSetup, label)
+                XCTAssertNotNil(app.model.nextBlockedReason, "\(label): Next waits")
+                app.model.next()
+                app.model.back()
+                XCTAssertEqual(app.model.step, .topology, "\(label): every step waits")
+                await settled(app, label)
+                XCTAssertEqual(app.model.step, .microphone, "\(label): \(app.model.message ?? "")")
+                XCTAssertEqual(app.engine.lifecycleState, .running, label)
+                XCTAssertEqual(starts(), 1, label)
+                assertChosen(choice, app, label)
+                app.model.cancel()
+                XCTAssertTrue(app.model.isLeaving, "\(label): the window waits for playback")
+                await settled(app, label)
+                XCTAssertNil(app.model.restoreFailure, label)
+                XCTAssertEqual(seen(app), before, label)
+                XCTAssertEqual(app.engine.lifecycleState, .running, label)
+                XCTAssertEqual(starts(), 2, label)
+                XCTAssertEqual(app.sessionFiles, [], label)
+                assertBuildsAreFiltered(app, from: built, label)
+                app.engine.transport.setupWriteObserverForTesting = nil
+                app.engine.stop()
+            }
+        }
+    }
+
+    /// Cancel and Close pressed while Next is still starting playback: they wait for it and then put the earlier setup back.
+    func testLeavingWhileTheNewSetupIsStartingEndsInTheEarlierSetup() async throws {
+        for closes in [false, true] {
+            for fails in [false, true] {
+                try reset()
+                let label = "\(closes ? "Close" : "Cancel"), Next's start fails: \(fails)"
+                let app = try launch()
+                try await prepare(.tunedGroup, app)
+                let before = seen(app)
+                try app.engine.start()
+                var release = false
+                _ = installStart(app, failing: fails ? [1] : [], held: { while !release { try? await Task.sleep(for: .milliseconds(1)) } })
+                choose(.otherLeader, app, label)
+                app.model.next()
+                if closes { app.model.closeForLater() } else { app.model.cancel() }
+                XCTAssertTrue(app.model.isLeaving, label)
+                release = true
+                await settled(app, label)
+                XCTAssertNil(app.model.restoreFailure, label)
+                XCTAssertFalse(app.model.isRunning && !closes, label)
+                XCTAssertEqual(seen(app), before, label)
+                XCTAssertEqual(app.engine.lifecycleState, .running, label)
+                XCTAssertEqual(app.sessionFiles.count, closes ? 1 : 0, label)
+                app.engine.stop()
+            }
+        }
+    }
+
+    func testAFailedStartOfTheNewSetupPlaysTheEarlierOneAndASecondFailureStaysSilent() async throws {
+        for failures in [Set([1]), [1, 2]] {
+            try reset()
+            let label = "failing starts \(failures.sorted())"
+            let app = try launch()
+            try await prepare(.tunedGroup, app)
+            let before = seen(app)
+            try app.engine.start()
+            _ = installStart(app, failing: failures)
+            choose(.otherLeader, app, label)
+            app.model.next()
+            await settled(app, label)
+            XCTAssertEqual(app.model.step, .topology, label)
+            XCTAssertNotNil(app.model.message, label)
+            XCTAssertEqual(seen(app), before, label)
+            XCTAssertEqual(app.engine.lifecycleState == .running, failures.count == 1, label)
+            app.model.cancel()
+            await settled(app, label)
+            XCTAssertNil(app.model.restoreFailure, label)
+            XCTAssertEqual(seen(app), before, label)
+            app.engine.stop()
+        }
+    }
+
+    /// The earlier setup is back but playback did not start again: said as such, and the run is over.
+    func testACancelWhoseStartFailsHasTheEarlierSetupBackAndSaysSo() async throws {
+        let app = try launch()
+        try await prepare(.tunedGroup, app)
+        let before = seen(app)
+        try app.engine.start()
+        choose(.otherLeader, app, "failed start")
+        _ = installStart(app, failing: [2])
+        app.model.next()
+        await settled(app, "Next")
+        app.model.cancel()
+        await settled(app, "Cancel")
+        XCTAssertTrue(app.model.restoreFailure?.contains("Playback could not start again") == true, app.model.restoreFailure ?? "")
+        XCTAssertTrue(app.model.earlierSettingsAreBack)
+        XCTAssertEqual(seen(app), before)
+        XCTAssertNotEqual(app.engine.lifecycleState, .running)
+        XCTAssertEqual(app.sessionFiles, [])
+    }
+
+    // MARK: Crossovers
+
+    /// G37, G39: a crossover that the chosen speakers would lose is refused with the driver named; one device keeps it, with
+    /// the bass switch its lanes need.
+    func testACrossoverIsNeverLost() async throws {
+        for playing in [false, true] {
+            try reset()
+            let label = "playing: \(playing)"
+            let app = try launch()
+            try await prepare(.twoWay, app)
+            let before = seen(app)
+            if playing { try app.engine.start(); _ = installStart(app) }
+            choose(.group, app, label)
+            app.engine.transport.setupWriteObserverForTesting = { XCTFail("\(label): wrote \($0)") }
+            app.model.next()
+            app.engine.transport.setupWriteObserverForTesting = nil
+            XCTAssertEqual(app.model.step, .topology, label)
+            XCTAssertTrue(app.model.message?.contains("Left") == true, app.model.message ?? "")
+            XCTAssertEqual(seen(app), before, label)
+            XCTAssertEqual(app.engine.lifecycleState == .running, playing, label)
+            app.model.cancel()
+
+            choose(.oneDevice, app, label)
+            // Until the last write of Next and of Cancel, the tweeter outputs have their high-pass or nothing plays.
+            let built = app.builds.routings.count
+            app.engine.transport.setupWriteObserverForTesting = { [weak engine = app.engine] step in
+                XCTAssertTrue(engine?.lifecycleState != .running || engine?.speakerRoutingConfiguration == before.setup.routing.value ?? nil,
+                              "\(label): \(step) with a tweeter unprotected")
+            }
+            app.model.next()
+            await settled(app, label)
+            XCTAssertEqual(app.model.step, .microphone, "\(label): \(app.model.message ?? "")")
+            XCTAssertEqual(app.engine.speakerRoutingConfiguration, before.setup.routing.value ?? nil, "\(label): the crossover stays")
+            XCTAssertFalse(app.engine.bassManagementConfiguration.enabled, "\(label): it has no subwoofer lane")
+            XCTAssertEqual(app.engine.lifecycleState == .running, playing, label)
+            if !playing { XCTAssertNoThrow(try app.engine.start()) }
+            app.model.cancel()
+            await settled(app, label)
+            XCTAssertNil(app.model.restoreFailure, "\(label): G42")
+            XCTAssertEqual(seen(app), before, label)
+            app.engine.transport.setupWriteObserverForTesting = nil
+            XCTAssertTrue(app.builds.routings.dropFirst(built).allSatisfy { $0 == before.setup.routing.value ?? nil }, label)
+            app.engine.stop()
+        }
+    }
+
+    func testLeavingAGroupWhoseTweetersAreOnTheOtherDeviceIsRefused() async throws {
+        let app = try launch()
+        let group = OutputGroup(members: ["dac", "other"].map {
+            OutputGroupMember(deviceUID: $0, detectedChannelCount: 8, channelsInUse: 8) }, leaderUID: "dac")
+        var state = SpeakerSetupState()
+        state.group = .captured(group)
+        state.routing = .captured(Self.twoWay(tweetersOn: "other"))
+        let grouped = await app.profiles.commit(state)
+        XCTAssertEqual(grouped.outcome, .committed)
+        let before = seen(app)
+        try app.engine.start()
+        _ = installStart(app)
+        choose(.oneDevice, app, "split crossover")
+        app.model.next()
+        await settled(app, "split crossover")
+        XCTAssertEqual(app.model.step, .topology)
+        XCTAssertNotNil(app.model.message)
+        XCTAssertEqual(seen(app), before)
+        XCTAssertEqual(app.engine.lifecycleState, .running)
+    }
+
+    // MARK: G97
+
+    /// The setup changed behind the run to a group with a higher tweeter corner; leaving that group would go back to the
+    /// one-device crossover from before, more than an octave lower.
+    func testFullSetupAsksBeforeATweetersHighPassGoesDownAlot() async throws {
+        for confirms in [false, true] {
+            try reset()
+            let app = try launch()
+            try app.profiles.replaceSelectedSystemSpeakerRouting(Self.twoWay(crossover: 1_500))
+            choose(.oneDevice, app, "G97")
+            var state = SpeakerSetupState()
+            state.group = .captured(OutputGroup(members: ["dac", "other"].map {
+                OutputGroupMember(deviceUID: $0, detectedChannelCount: 8, channelsInUse: 8) }, leaderUID: "dac"))
+            state.routing = .captured(Self.twoWay(crossover: 4_000))
+            let raised = await app.profiles.commit(state)
+            XCTAssertEqual(raised.outcome, .committed)
+            let before = seen(app)
+            app.model.next()
+            let asked = try XCTUnwrap(app.model.pendingLowering, app.model.message ?? "")
+            XCTAssertTrue(asked.message.contains("4000 Hz") && asked.message.contains("1500 Hz"), asked.message)
+            XCTAssertFalse(asked.removesHighPass)
+            XCTAssertNil(app.model.message, "the question is enough")
+            XCTAssertEqual(app.model.step, .topology)
+            XCTAssertEqual(seen(app), before, "nothing before the answer")
+            if confirms {
+                app.model.confirmLowering()
+                XCTAssertNil(app.model.pendingLowering)
+                XCTAssertEqual(app.model.step, .microphone, app.model.message ?? "")
+                XCTAssertEqual(Self.wiring(app.engine.speakerRoutingConfiguration), Self.wiring(Self.twoWay(crossover: 1_500)))
+            } else {
+                app.model.pendingLowering = nil  // the dialog's Cancel
+                XCTAssertEqual(seen(app), before)
+            }
+        }
+    }
+
+    private func routingPage(_ app: App) -> OutputRoutingPageModel {
+        let page = OutputRoutingPageModel(
+            load: { app.profiles.selectedOutputSetupDocument() },
+            store: { try app.profiles.replaceSelectedOutputSetupDocument($0) },
+            confirmedStore: { try app.profiles.replaceSelectedOutputSetupDocument($0, lowerHighPass: .confirmed) })
+        page.reload(devices: app.engine.outputDevices)
+        return page
+    }
+
+    func testTheOutputRoutingPageAsksOnceAndStoresOnlyAfterTheAnswer() throws {
+        let app = try launch()
+        try app.profiles.replaceSelectedSystemSpeakerRouting(Self.twoWay(crossover: 4_000))
+        let before = seen(app)
+        var lower = try XCTUnwrap(app.profiles.selectedOutputSetupDocument())
+        lower.routing = Self.twoWay(crossover: 1_500)
+        XCTAssertThrowsError(try app.profiles.replaceSelectedOutputSetupDocument(lower))
+        XCTAssertEqual(seen(app), before, "refused before the first write")
+        try app.profiles.replaceSelectedOutputSetupDocument(lower, lowerHighPass: .confirmed)
+        XCTAssertEqual(app.engine.speakerRoutingConfiguration?.speakers, lower.routing?.speakers)
+        XCTAssertEqual(app.profiles.selectedSystemProfile?.state.speakerRouting, app.engine.speakerRoutingConfiguration)
+    }
+
+    func testTheOutputRoutingPagesQuestionIsDroppedWhenTheSetupChangedMeanwhile() throws {
+        let app = try launch()
+        try app.profiles.replaceSelectedSystemSpeakerRouting(Self.twoWay(crossover: 9_000))
+        let page = routingPage(app)
+        let speaker = try XCTUnwrap(page.speakerRows.first { $0.name == "Left" })
+        page.changeSpeaker(speaker.id, type: .twoWay, position: .left)  // starts from the template's corner
+        let asked = try XCTUnwrap(page.pendingLowering, page.errorText ?? "")
+        XCTAssertTrue(asked.message.contains("9000 Hz"), asked.message)
+        XCTAssertNil(page.errorText)
+        XCTAssertEqual(Self.wiring(app.engine.speakerRoutingConfiguration), Self.wiring(Self.twoWay(crossover: 9_000)))
+        let other = Self.twoWay(crossover: 10_000)
+        try app.profiles.replaceSelectedSystemSpeakerRouting(other)
+        page.confirmLowering()
+        XCTAssertNotNil(page.errorText)
+        XCTAssertEqual(app.engine.speakerRoutingConfiguration, other)
+
+        page.reload(devices: app.engine.outputDevices)
+        let left = try XCTUnwrap(page.speakerRows.first { $0.name == "Left" })
+        page.changeSpeaker(left.id, type: .twoWay, position: .left)  // starts from the template's corner
+        XCTAssertNotNil(page.pendingLowering)
+        page.confirmLowering()
+        XCTAssertNil(page.errorText)
+        XCTAssertNil(page.pendingLowering)
+        XCTAssertEqual(app.engine.speakerRoutingConfiguration?.speakers.first { $0.name == "Left" }?.ways.compactMap { $0.highPass?.cornerHz },
+                       [asked.toHz])
+    }
+
+    /// Losing the high-pass altogether is not offered here: only the routing editor lets the user confirm that.
+    func testAChangeThatRemovesATweetersHighPassStaysRefused() async throws {
+        let app = try launch()
+        try await prepare(.twoWay, app)
+        let before = seen(app)
+        XCTAssertThrowsError(try SystemArrangementApplier.apply(
+            Self.arrangement(["dac", "other"]), base: app.profiles.captureSystemState(), topologyPreset: app.model.topologyPreset,
+            profiles: app.profiles, engine: app.engine)) { error in
+            guard case SpeakerSetupRefusal.highPassLowered(let lowering) = error else { return XCTFail("\(error)") }
+            XCTAssertTrue(lowering.removesHighPass)
+        }
+        XCTAssertEqual(seen(app), before, "refused before the first write")
+    }
+}

@@ -247,10 +247,11 @@ extension SystemSetupFlowModel {
         }
         do {
             let write = try profiles.writeSetup(target, intent: .restore)
-            finish(write, text: "Putting your earlier settings back.") { result in
+            finish(write, text: "Putting your earlier settings back.") { [self] result in
                 if !result.notRestored.isEmpty {
+                    // A missing part keeps audio off until the system is loaded again; setup is refused meanwhile.
                     return done(.failed("Not everything could be put back: \(result.notRestored.joined(separator: ", ")). "
-                        + Self.keptForRetry))
+                        + (profiles.storedCrossoverBlock == nil ? Self.keptForRetry : Self.keptForRetryAfterLoading)))
                 }
                 switch result.outcome {
                 case .committed: done(.done(note))
@@ -265,6 +266,8 @@ extension SystemSetupFlowModel {
     }
 
     private static let keptForRetry = "This setup was kept: open Set Up My System again and cancel it to try once more."
+    private static let keptForRetryAfterLoading = "Audio stays off until you load the Playback System again on the Speakers"
+        + " & Room page. This setup was kept: open Set Up My System after that and cancel it to try once more."
 
     /// G43: a session saved before S6g does not know the wiring it started with, so the wiring stays as it is now and
     /// everything else goes back. The bass switch and the profile belong to a wiring that stays.
