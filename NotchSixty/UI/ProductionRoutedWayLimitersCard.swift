@@ -145,6 +145,13 @@ struct RoutedProgrammeTrimsLine: View {
     @State private var cleared: (before: OutputProtectionSettings, after: OutputProtectionSettings)?
 
     var body: some View {
+        // Any other change ends the offer, so a later return to the same values cannot bring back an old Undo.
+        content.onChange(of: settings) { _, new in
+            if let cleared, cleared.after != new { self.cleared = nil }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
         if let text = RoutedWayLimiterRow.programmeTrimText(labels: labels, settings: settings) {
             line(text) {
                 Button("Clear trims") {

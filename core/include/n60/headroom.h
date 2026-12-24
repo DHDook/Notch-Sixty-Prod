@@ -1,7 +1,7 @@
 /*
  * libn60core headroom maths (E9 S6, design note 10). Offline design maths: nothing here runs on an audio callback.
  * Allocation: the function allocates scratch on the calling (control or worker) thread. Realtime: not for an audio
- * callback. Latency: not applicable. Sample rate: any rate; the grid stops at 0.45 * fs, band centres count up to fs / 2. Channels: one output per
+ * callback. Latency: not applicable. Sample rate: any rate; the grid stops at 0.45 * fs, band centres and one last point count up to fs / 2. Channels: one output per
  * call. Deterministic: a grid fixed by the input, fixed summation order, no threads, no randomness; results use the platform libm.
  *
  * What it computes. For one output lane it evaluates the composite magnitude, on a 1/48-octave grid from 10 Hz to
@@ -12,8 +12,8 @@
  * Narrow bands (v7, E38 S45, G173). A grid point can miss the top of a narrow boost (+12 dB at Q 20 read 1 dB low), so
  * n60_headroom_evaluate and n60_headroom_evaluate_injected also look at the centre frequency of every EQ and Dynamic EQ band
  * and of every biquad's pole pair, then close in on the 4 highest local maxima within 3 dB of the highest (bands that overlap
- * peak between their centres). The figures can only rise by this. n60_headroom_weighted_level keeps the plain grid, on which
- * every point has the same weight.
+ * peak between their centres). One point just below fs / 2 covers a high shelf that still rises at 0.45 fs.
+ * The figures can only rise by this. n60_headroom_weighted_level keeps the plain grid, on which every point has the same weight.
  *
  * Model. An output has one or more paths (a program lane, or each lane a bass manager redirects into a sub) and an
  * optional tail chain after the sum (sub EQ, output gain). Each path is a chain of stages with a complex response

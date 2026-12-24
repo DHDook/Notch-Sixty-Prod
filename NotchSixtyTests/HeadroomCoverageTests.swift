@@ -392,6 +392,20 @@ final class HeadroomCoverageTests: XCTestCase {
             XCTAssertEqual(page.selectableTexts.map(\.text), [RoutedWayLimiterRow.trimsClearedText])
             clickTheButton()
             XCTAssertEqual(engine.dynamicsConfiguration.outputProtection, settings, "Undo")
+
+            // After a Clear, another change ends the offer, even when the values later come back to the cleared ones.
+            clickTheButton()
+            let after = try XCTUnwrap(engine.dynamicsConfiguration.outputProtection)
+            XCTAssertEqual(page.selectableTexts.map(\.text), [RoutedWayLimiterRow.trimsClearedText])
+            for next in [OutputProtectionSettings(), after] {
+                c.outputProtection = next
+                try engine.replaceDynamicsConfiguration(c)
+                page.settle()
+                XCTAssertEqual(page.selectableTexts.map(\.text), [], "no old Undo")
+            }
+            c.outputProtection = settings
+            try engine.replaceDynamicsConfiguration(c)
+            page.settle()
             for text in page.selectableTexts {
                 XCTAssertLessThan(text.view.convert(text.view.bounds, to: page.hosting).maxX, width - 40, "the text leaves room for the button")
             }

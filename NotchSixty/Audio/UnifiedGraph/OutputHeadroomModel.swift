@@ -377,7 +377,8 @@ struct HeadroomModel {
             switch cls {
             case .passive: continue
             case .unmodelled:
-                // Quiet Zone's own feed passes the programme lanes as they are, for the level match too (E38 S45, G177).
+                // Quiet Zone's own feed passes the programme lanes as they are, for the level match too (E38 S45, G177;
+                // the live comparison plans its sides without the feed, so this only keeps the two readings alike).
                 if stage.externalPassesProgramme { continue }
                 let name = HeadroomStageKind.name(kind)
                 let affected = kind == N60_STAGE_BINAURAL.rawValue ? Array(0..<count) : selected

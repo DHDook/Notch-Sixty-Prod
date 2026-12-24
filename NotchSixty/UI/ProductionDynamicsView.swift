@@ -989,6 +989,8 @@ struct ProductionDynamicsView: View {
                 engine: engine, settings: configuration.outputProtection ?? OutputProtectionSettings(),
                 apply: { next in update { $0.outputProtection = next == OutputProtectionSettings() ? nil : next } },
                 programLimiterOn: configuration.limiter.enabled)
+                // E38 S45: a new preset or profile starts the section afresh, so an Undo never carries one preset's trims into another.
+                .id([profiles?.selectedContentPresetID, profiles?.selectedSystemProfileID])
                 .id(Self.outputHeadroomAnchor)
         }
     }

@@ -530,7 +530,14 @@ int main() {
             const n60_headroom_result r = run(fs, {path(st)});
             CHECK(r.peak_gain_db > 4.0 && r.peak_gain_db < 8.5 && r.peak_hz < 12.0, "linkwitz peak %.3f at %.2f Hz", r.peak_gain_db, r.peak_hz);
         }
-        // Grid: 10 Hz to 0.45 fs at 48 steps per octave.
+        // A high shelf whose corner is near the top keeps rising above 0.45 fs; its plateau at fs / 2 is the whole boost.
+        for (const float corner : {0.41f, 0.45f}) {
+            std::vector<float> shelf = {2, static_cast<float>(corner * fs), 12.0f, 0.7f};
+            std::vector<n60_headroom_stage> st = {stage(N60_HEADROOM_STAGE_PEQ, shelf)};
+            const n60_headroom_result r = run(fs, {path(st)});
+            CHECK(std::fabs(r.peak_gain_db - 12.0) < 0.05, "high shelf at %.2f fs reads %.3f", corner, r.peak_gain_db);
+        }
+        // Grid: 10 Hz to 0.45 fs at 48 steps per octave, and one point just below fs / 2.
         {
             std::vector<float> g = {1.0f};
             std::vector<n60_headroom_stage> a = {stage(N60_HEADROOM_STAGE_GAIN, g)};
