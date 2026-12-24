@@ -427,6 +427,28 @@ int n60_headroom_mimo_weights(double sample_rate, const float *params, uint32_t 
         std::memcpy(weights + static_cast<size_t>(rows) * width, row, width * sizeof(double));
         ++rows;
     }
+    // The treatment still plays between `maxHz` and half the low rate (E38 S42, G168). One row holds the largest weight of each
+    // column there, so a filter that rises above 1,000 Hz is never read too low; with no row left it is merged into the last.
+    std::vector<double> top(width, 0.0);
+    for (double hz = maxHz; hz <= 0.5 * fsLow; hz += 0.25) {
+        const double wLow = 2.0 * kPi * hz / fsLow;
+        for (uint32_t t = 0; t < S; ++t) {
+            const Cx e = firAt(taps + (static_cast<size_t>(source) * S + t) * T, T, wLow);
+            top[1 + t] = std::max(top[1 + t], std::abs(e));
+            if (t == source) top[0] = std::max(top[0], std::abs(e + std::polar(1.0, -2.0 * kPi * hz * tauSeconds)));
+        }
+    }
+    bool covered = false;
+    for (uint32_t k = 0; k < rows && !covered; ++k) covered = dominated(top.data(), weights + static_cast<size_t>(k) * width, width);
+    if (!covered) {
+        if (rows < N60_HEADROOM_MIMO_MAX_ROWS) {
+            std::memcpy(weights + static_cast<size_t>(rows) * width, top.data(), width * sizeof(double));
+            ++rows;
+        } else {
+            double *last = weights + static_cast<size_t>(rows - 1) * width;
+            for (uint32_t i = 0; i < width; ++i) last[i] = std::max(last[i], top[i]);
+        }
+    }
     *out_rows = rows;
     *out_max_hz = 0.5 * fsLow;
     return N60_HEADROOM_OK;

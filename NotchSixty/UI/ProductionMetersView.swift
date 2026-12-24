@@ -746,19 +746,15 @@ struct ProductionMetersView: View {
                     spacing: DesignSpacing.m.pt
                 ) {
                     assistantMetric(
-                        "Pre-Rider True Peak",
+                        "True Peak at Limiter",
                         formatOptionalDBTP(
                             assistant.evidence
                                 .maximumPreRiderTruePeakDBTP
                         )
                     )
                     assistantMetric(
-                        "Sustained Limiter GR",
-                        String(
-                            format: "%.1f dB",
-                            assistant.evidence
-                                .maximumSustainedLimiterGainReductionDB
-                        )
+                        "Loudest Output",
+                        HeadroomNaming.outputName(assistant.evidence.loudestOutput)
                     )
                     assistantMetric(
                         "Peak Limiter GR",
