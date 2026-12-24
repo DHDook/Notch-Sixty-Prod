@@ -13,7 +13,10 @@ final class DashboardOutputRateTests: XCTestCase {
     private static let rates = OutputSampleRateList.standardRates
     private let flags = FeatureFlags()
 
-    override func setUp() async throws { flags.setEnabled(true, for: .everyday) }
+    override func setUp() async throws {
+        try requireGraduated(.everyday)
+        flags.setEnabled(true, for: .everyday)
+    }
     override func tearDown() async throws { flags.resetOverrides() }
 
     // MARK: Fakes
