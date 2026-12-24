@@ -7,7 +7,8 @@ import Foundation
 /// Next never makes an output louder; the Alignment step then replaces them:
 /// - A speaker that stays on its output keeps everything it plays with.
 /// - One that goes back to its output from before the run has its earlier values, but not a higher trim than now.
-/// - Any other gets the lowest trim of the speaker and of the output, and never a boost.
+/// - Any other gets the lowest trim of the speaker and of the output, and never a boost. One of the two that does not play
+///   now counts with its trim from before the run.
 ///
 /// Control plane only: values are copied and compared, nothing is computed from audio.
 struct PlayedLevels {
@@ -85,9 +86,12 @@ struct PlayedLevels {
             return same
         }
         var level = compiled
-        // A speaker that does not play now, for example after a step without the subwoofer, had its level before the run.
-        let own = now.contains { $0.source == source } ? [] : before.filter { $0.source == source }.map(\.level.trimDB)
-        if let lowest = (playing + own).min() { level.trimDB = min(compiled.trimDB, lowest, 0) }
+        // A speaker or an output that does not play now, for example after a step without the subwoofer, had its level before
+        // the run.
+        let speakerPlays = now.contains { $0.source == source }, outputPlays = now.contains { $0.endpoint == endpoint }
+        let idle = before.filter { (!speakerPlays && $0.source == source) || (!outputPlays && $0.endpoint == endpoint) }
+            .map(\.level.trimDB)
+        if let lowest = (playing + idle).min() { level.trimDB = min(compiled.trimDB, lowest, 0) }
         return level
     }
 

@@ -51,6 +51,14 @@ final class E39PlayedLevelsTests: XCTestCase {
         XCTAssertEqual(try kept(louder, before, [speaker(.sub, 0, [(ep("a", 2), 0, 0)])]), [[-8, 2]])
     }
 
+    /// Two subwoofers, then one, then that one on the other's output: the output's cut from before the run still counts.
+    func testAnIdleOutputKeepsItsCutFromBeforeTheRun() throws {
+        let before = setup([speaker(.sub, 0, [(ep("a", 2), 0, 0)]), speaker(.sub, 1, [(ep("b", 0), -9, 1)])])
+        let now = setup([speaker(.sub, 0, [(ep("a", 2), 0, 0)])])
+        XCTAssertEqual(try kept(now, before, [speaker(.sub, 0, [(ep("b", 0), 0, 0)])]), [[-9, 0]])
+        XCTAssertEqual(try kept(now, before, [speaker(.sub, 0, [(ep("a", 2), 0, 0)])]), [[0, 0]], "an output that stays")
+    }
+
     func testEveryOutputOfASpeakerCounts() throws {
         let now = setup([speaker(.sub, 0, [(ep("a", 2), -10, 1), (ep("a", 3), -4, 3)])])
         XCTAssertEqual(try kept(now, nil, [speaker(.sub, 0, [(ep("a", 3), 0, 0)])]), [[-4, 3]], "an output that stays")
