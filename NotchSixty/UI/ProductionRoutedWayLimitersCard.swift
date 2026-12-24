@@ -54,15 +54,10 @@ struct RoutedWayLimiterRow: Equatable, Identifiable {
 
     /// E38 S45 (G177): the settings without the trims `programmeTrimText` names. Ceilings, switches and other outputs keep theirs.
     static func clearingProgrammeTrims(count: Int, settings: OutputProtectionSettings) -> OutputProtectionSettings {
-        restoringTrims([:], count: count, settings: settings)
-    }
-
-    /// Undo of the clear: puts `trims` (by programme output) back into the settings as they are now.
-    static func restoringTrims(_ trims: [Int: Double], count: Int, settings: OutputProtectionSettings) -> OutputProtectionSettings {
         var next = settings
         for index in 0..<count {
             var lane = settings.lane(index)
-            lane.trimDB = trims[index] ?? 0
+            lane.trimDB = 0
             next.set(lane, at: index)
         }
         return next
@@ -81,8 +76,6 @@ struct ProductionRoutedWayLimitersCard: View {
     var engine: AudioIOEngine
     /// Stores the changed settings, as the stereo list's edits do.
     var apply: (OutputProtectionSettings) -> Void
-    /// The trims the last Clear removed, by programme output, for Undo.
-    @State private var clearedTrims: [Int: Double]?
     @State private var headroom: [PhysicalOutputEndpoint: OutputHeadroom] = [:]
 
     var body: some View {
@@ -96,7 +89,7 @@ struct ProductionRoutedWayLimitersCard: View {
                         .font(DesignType.caption.font).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
-                    programmeTrims(labels: engine.routedProgrammeLabels)
+                    RoutedProgrammeTrimsLine(labels: engine.routedProgrammeLabels, settings: settings, apply: apply)
                     TimelineView(.periodic(from: .now, by: 0.25)) { _ in
                         let rows = RoutedWayLimiterRow.rows(
                             for: routing, limiterReductions: engine.routedWayGainReductions(),
@@ -126,39 +119,6 @@ struct ProductionRoutedWayLimitersCard: View {
         }
     }
 
-    /// The saved trims with a way to remove them: this session has no output row that shows them.
-    @ViewBuilder
-    private func programmeTrims(labels: [String]) -> some View {
-        if let text = RoutedWayLimiterRow.programmeTrimText(labels: labels, settings: settings) {
-            trimLine(text) {
-                Button("Clear trims") {
-                    let before = settings
-                    clearedTrims = Dictionary(uniqueKeysWithValues: labels.indices.map { ($0, before.lane($0).trimDB) })
-                    apply(RoutedWayLimiterRow.clearingProgrammeTrims(count: labels.count, settings: before))
-                }
-                .accessibilityIdentifier("dynamics.routedWayLimiters.clearTrims")
-            }
-        } else if let clearedTrims, !labels.isEmpty {
-            trimLine(RoutedWayLimiterRow.trimsClearedText) {
-                Button("Undo") {
-                    apply(RoutedWayLimiterRow.restoringTrims(clearedTrims, count: labels.count, settings: settings))
-                    self.clearedTrims = nil
-                }
-                .accessibilityLabel("Undo clearing the trims")
-                .accessibilityIdentifier("dynamics.routedWayLimiters.undoClearTrims")
-            }
-        }
-    }
-
-    private func trimLine(_ text: String, @ViewBuilder button: () -> some View) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(text).font(DesignType.caption.font).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer()
-            button().fixedSize()
-        }
-    }
-
     private var settings: OutputProtectionSettings { engine.dynamicsConfiguration.outputProtection ?? OutputProtectionSettings() }
 
     @MainActor
@@ -172,5 +132,47 @@ struct ProductionRoutedWayLimitersCard: View {
         }, publish: { results in
             headroom = lanes.compactMapValues { lane in results.first { $0.lane == lane } }
         })
+    }
+}
+
+/// E38 S45 (G177): the saved trims with a way to remove them, because a crossover session has no output row that shows them.
+/// Shows nothing without a trim, except Undo right after a Clear.
+struct RoutedProgrammeTrimsLine: View {
+    var labels: [String]
+    var settings: OutputProtectionSettings
+    var apply: (OutputProtectionSettings) -> Void
+    /// The settings before and after the last Clear. Undo is offered only while nothing else has changed them.
+    @State private var cleared: (before: OutputProtectionSettings, after: OutputProtectionSettings)?
+
+    var body: some View {
+        if let text = RoutedWayLimiterRow.programmeTrimText(labels: labels, settings: settings) {
+            line(text) {
+                Button("Clear trims") {
+                    let after = RoutedWayLimiterRow.clearingProgrammeTrims(count: labels.count, settings: settings)
+                    cleared = (settings, after)
+                    apply(after)
+                }
+                .accessibilityIdentifier("dynamics.routedWayLimiters.clearTrims")
+            }
+        } else if let cleared, cleared.after == settings {
+            line(RoutedWayLimiterRow.trimsClearedText) {
+                Button("Undo") {
+                    apply(cleared.before)
+                    self.cleared = nil
+                }
+                .accessibilityLabel("Undo clearing the trims")
+                .accessibilityIdentifier("dynamics.routedWayLimiters.undoClearTrims")
+            }
+        }
+    }
+
+    private func line(_ text: String, @ViewBuilder button: () -> some View) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(text).font(DesignType.caption.font).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            Spacer()
+            button().fixedSize()
+        }
     }
 }
