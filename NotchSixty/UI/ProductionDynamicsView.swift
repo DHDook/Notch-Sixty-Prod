@@ -988,9 +988,7 @@ struct ProductionDynamicsView: View {
             ProductionOutputProtectionSection(
                 engine: engine, settings: configuration.outputProtection ?? OutputProtectionSettings(),
                 apply: { next in update { $0.outputProtection = next == OutputProtectionSettings() ? nil : next } },
-                programLimiterOn: configuration.limiter.enabled)
-                // E38 S45: a new preset or profile starts the section afresh, so an Undo never carries one preset's trims into another.
-                .id([profiles?.selectedContentPresetID, profiles?.selectedSystemProfileID])
+                programLimiterOn: configuration.limiter.enabled, profiles: profiles)
                 .id(Self.outputHeadroomAnchor)
         }
     }
@@ -1555,6 +1553,8 @@ struct ProductionOutputProtectionSection: View {
     let apply: (OutputProtectionSettings) -> Void
     /// E9 S5c (G19): per-output ceilings ride on the program limiter's stages, so they do nothing while it is off.
     var programLimiterOn = true
+    /// Watched so that Undo ends with the preset it belongs to (E38 S45).
+    var profiles: ProductProfileController?
 
     @State private var readings: [Int: UnifiedGraphOutputProtectionReading] = [:]
     /// E9 S7: the assistant's latest estimate per output, and the settings to restore on Undo.
@@ -1564,7 +1564,7 @@ struct ProductionOutputProtectionSection: View {
     var body: some View {
         let lanes = engine.outputProtectionLanes
         if lanes.isEmpty {
-            ProductionRoutedWayLimitersCard(engine: engine, apply: apply)
+            ProductionRoutedWayLimitersCard(engine: engine, apply: apply, profiles: profiles)
         } else {
             GroupBox("Outputs") {
                 VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
@@ -1590,6 +1590,7 @@ struct ProductionOutputProtectionSection: View {
                 }
                 .padding(.vertical, DesignSpacing.xs.pt)
             }
+            .background { PresetChangeObserver(profiles: profiles) { undoSettings = nil } }
             .task { await poll() }
             .task(id: HeadroomKey(settings: settings, running: engine.lifecycleState == .running)) { await followHeadroom() }
         }

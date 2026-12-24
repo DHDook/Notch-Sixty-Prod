@@ -348,26 +348,34 @@ final class HeadroomCoverageTests: XCTestCase {
     func testTheTrimsCanBeClearedAndPutBack() throws {
         struct Host: View {
             var engine: AudioIOEngine
+            var profiles: ProductProfileController
             var body: some View {
-                RoutedProgrammeTrimsLine(
-                    labels: ["Left", "Right"], settings: engine.dynamicsConfiguration.outputProtection ?? OutputProtectionSettings()
-                ) { next in
-                    var c = engine.dynamicsConfiguration
-                    c.outputProtection = next
-                    try? engine.replaceDynamicsConfiguration(c)
+                VStack { // as in the card: the page keeps its width while the line shows nothing
+                    RoutedProgrammeTrimsLine(
+                        labels: ["Left", "Right"], settings: engine.dynamicsConfiguration.outputProtection ?? OutputProtectionSettings(),
+                        apply: { next in
+                            var c = engine.dynamicsConfiguration
+                            c.outputProtection = next
+                            try? engine.replaceDynamicsConfiguration(c)
+                        }, profiles: profiles)
+                    Spacer()
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         let policy = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: [])).dynamicsConfiguration
         for width in [1_000.0, 1_640] {
             let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: []))
             defer { try? engine.replaceDynamicsConfiguration(policy) } // the settings also reach a shared policy
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("n60-trims-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let profiles = ProductProfileController(engine: engine, storageURL: root.appendingPathComponent("p.json"))
             var c = engine.dynamicsConfiguration, settings = OutputProtectionSettings()
             settings.set(.init(ceilingDB: -2, trimDB: -4), at: 0)
             settings.set(.init(trimDB: -3), at: 1)
             c.outputProtection = settings
             try engine.replaceDynamicsConfiguration(c)
-            let page = HostedPage(Host(engine: engine), size: CGSize(width: width, height: 200))
+            let page = HostedPage(Host(engine: engine, profiles: profiles), size: CGSize(width: width, height: 200))
             page.window.orderFront(nil) // a click needs a window on screen
             defer { page.window.orderOut(nil) }
             page.settle()
@@ -403,6 +411,19 @@ final class HeadroomCoverageTests: XCTestCase {
                 page.settle()
                 XCTAssertEqual(page.selectableTexts.map(\.text), [], "no old Undo")
             }
+            c.outputProtection = settings
+            try engine.replaceDynamicsConfiguration(c)
+            page.settle()
+
+            // Another preset with the very same settings ends it too: nothing else on the page changes then.
+            clickTheButton()
+            XCTAssertEqual(page.selectableTexts.map(\.text), [RoutedWayLimiterRow.trimsClearedText])
+            let first = profiles.selectedContentPresetID
+            _ = profiles.saveCurrentContentPreset(named: "Same settings")
+            XCTAssertNotEqual(profiles.selectedContentPresetID, first)
+            page.settle()
+            XCTAssertEqual(engine.dynamicsConfiguration.outputProtection, after)
+            XCTAssertEqual(page.selectableTexts.map(\.text), [], "the Undo belonged to the other preset")
             c.outputProtection = settings
             try engine.replaceDynamicsConfiguration(c)
             page.settle()

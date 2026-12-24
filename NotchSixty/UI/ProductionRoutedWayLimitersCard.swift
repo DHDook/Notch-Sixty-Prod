@@ -76,6 +76,7 @@ struct ProductionRoutedWayLimitersCard: View {
     var engine: AudioIOEngine
     /// Stores the changed settings, as the stereo list's edits do.
     var apply: (OutputProtectionSettings) -> Void
+    var profiles: ProductProfileController?
     @State private var headroom: [PhysicalOutputEndpoint: OutputHeadroom] = [:]
 
     var body: some View {
@@ -89,7 +90,7 @@ struct ProductionRoutedWayLimitersCard: View {
                         .font(DesignType.caption.font).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
-                    RoutedProgrammeTrimsLine(labels: engine.routedProgrammeLabels, settings: settings, apply: apply)
+                    RoutedProgrammeTrimsLine(labels: engine.routedProgrammeLabels, settings: settings, apply: apply, profiles: profiles)
                     TimelineView(.periodic(from: .now, by: 0.25)) { _ in
                         let rows = RoutedWayLimiterRow.rows(
                             for: routing, limiterReductions: engine.routedWayGainReductions(),
@@ -141,6 +142,7 @@ struct RoutedProgrammeTrimsLine: View {
     var labels: [String]
     var settings: OutputProtectionSettings
     var apply: (OutputProtectionSettings) -> Void
+    var profiles: ProductProfileController?
     /// The settings before and after the last Clear. Undo is offered only while nothing else has changed them.
     @State private var cleared: (before: OutputProtectionSettings, after: OutputProtectionSettings)?
 
@@ -149,6 +151,7 @@ struct RoutedProgrammeTrimsLine: View {
         content.onChange(of: settings) { _, new in
             if let cleared, cleared.after != new { self.cleared = nil }
         }
+        .background { PresetChangeObserver(profiles: profiles) { cleared = nil } }
     }
 
     @ViewBuilder private var content: some View {
@@ -163,10 +166,7 @@ struct RoutedProgrammeTrimsLine: View {
             }
         } else if let cleared, cleared.after == settings {
             line(RoutedWayLimiterRow.trimsClearedText) {
-                Button("Undo") {
-                    apply(cleared.before)
-                    self.cleared = nil
-                }
+                Button("Undo") { apply(cleared.before) } // the change itself ends the offer; a refused one leaves it
                 .accessibilityLabel("Undo clearing the trims")
                 .accessibilityIdentifier("dynamics.routedWayLimiters.undoClearTrims")
             }
@@ -180,6 +180,29 @@ struct RoutedProgrammeTrimsLine: View {
                 .textSelection(.enabled)
             Spacer()
             button().fixedSize()
+        }
+    }
+}
+
+/// Calls `onChange` when another preset or profile is selected (or the current one is saved as a new one). It observes the
+/// controller itself: two presets with the same settings change nothing else on the page, and an Undo left over from the
+/// first would write its trims into the second.
+struct PresetChangeObserver: View {
+    var profiles: ProductProfileController?
+    var onChange: () -> Void
+
+    var body: some View {
+        if let profiles { Observed(profiles: profiles, onChange: onChange) }
+    }
+
+    private struct Observed: View {
+        @ObservedObject var profiles: ProductProfileController
+        var onChange: () -> Void
+
+        var body: some View {
+            Color.clear
+                .onChange(of: [profiles.selectedContentPresetID, profiles.selectedSystemProfileID]) { onChange() }
+                .accessibilityHidden(true)
         }
     }
 }
