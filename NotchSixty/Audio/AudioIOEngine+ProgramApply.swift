@@ -431,7 +431,7 @@ extension AudioIOEngine {
             sampleRate: sampleRate,
             gainConfiguration: DSPGainConfiguration(),
             bassManagementConfiguration: foldedBassSettings,
-            dynamicsConfiguration: resolvingSeatLevel(inputs.dynamics, wide: true, inputs: inputs, routePlan: routePlan),
+            dynamicsConfiguration: resolvingSeatLevel(inputs.dynamics, wide: true, inputs: inputs, routePlan: routePlan, virtualSpeakers: virtualSpeakers),
             playbackConfiguration: graphPlayback,
             masterGainLinear: 1, groupRoleCodes: shape.roleCodes
         )

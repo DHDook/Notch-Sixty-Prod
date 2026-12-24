@@ -423,7 +423,7 @@ static void testRiseUnderContour(double rate) {
         for (float seat : {60.0f, 40.0f, 0.0f}) {
             for (float boost : {12.0f, 20.0f}) {
                 const double over = riseOvershootDb(rate, seat, boost, reserve, N60_HOST_GAIN_RISE_FACTOR);
-CHECK(over < 1.0, "bass %.2f dB over at %.0f, from %.0f, boost %.0f, reserve %d", over, rate, seat, boost, reserve);
+                CHECK(over < 1.0, "bass %.2f dB over at %.0f, from %.0f, boost %.0f, reserve %d", over, rate, seat, boost, reserve);
             }
         }
     }

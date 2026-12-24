@@ -604,7 +604,7 @@ final class VolumeSafetyTests: XCTestCase {
     private func refusedStart(_ start: (ProductController) async throws -> Void) async throws {
         volume.levels = [41: 0.2]
         let (engine, _) = try await makeEngine()
-        let controller = ProductController(audioEngine: engine)
+        let controller = ProductController(audioEngine: engine, processingOffSilenceDefaults: defaults)
         let profiles = controller.profiles
         engine.volumeSafety.setRemembersVolumePerSystem(true)
         // The controller's profile store is the test host's own, so both systems are made here for this output.
@@ -872,6 +872,91 @@ final class VolumeSafetyTests: XCTestCase {
         volume.levels[41] = 0.2
         await until("the device was read again") { engine.volumeSafety.returnsToUndo["dac"] == nil }
         XCTAssertNil(engine.lastErrorDescription)
+    }
+
+    /// Steps of 0.1, rounded up: 0.32 becomes 0.4 at first. Once the device stopped there it is asked for less, one time.
+    func testACoarseDeviceThatRoundsUpEndsUnderTheQuieterLevel() async throws {
+        for refuses in [false, true] {
+            let engine = try await makeDeviceEngine()
+            var clock = 100.0
+            engine.volumeSafety.now = { clock }
+            _ = try returnedLouder(engine) { volume.stored = { _ in 0.6 } }
+            volume.stored = { max(($0 * 10 - 1e-9).rounded(.up) / 10, refuses ? 0.3 : 0) }
+            clock += 10
+            engine.volumeSafety.returnsToUndo["dac"]?.target = 0.12
+            engine.applyVolumeSafetyBeforeBuild()
+            XCTAssertEqual(volume.levels[41], refuses ? 0.3 : 0.2)
+            volume.writes.removeAll()
+            for _ in 0..<6 {
+                clock += 1.1
+                engine.lookAtReturns()
+            }
+            XCTAssertEqual(volume.levels[41], refuses ? 0.3 : 0.1)
+            XCTAssertLessThanOrEqual(volume.writes.count, 4, "one round, not one at every look")
+            XCTAssertFalse(volume.writes.isEmpty)
+            XCTAssertEqual(engine.volumeSafety.returnsToUndo["dac"] != nil, refuses)
+            XCTAssertEqual(engine.volumeSafetyMessageShown, refuses)
+        }
+    }
+
+    /// The same for a level chosen in the app: it ends just under that one, not at the owed one, and never louder.
+    func testACoarseDeviceComesDownToTheLevelTheUserChose() async throws {
+        let engine = try await makeDeviceEngine()
+        var clock = 100.0
+        engine.volumeSafety.now = { clock }
+        _ = try returnedLouder(engine) { volume.stored = { _ in 0.6 } }
+        volume.stored = { ($0 * 10 - 1e-9).rounded(.up) / 10 }
+        try engine.setMasterVolumeLevel(0.32)
+        XCTAssertEqual(volume.levels[41], 0.4)
+        for _ in 0..<3 {
+            clock += 1.1
+            engine.lookAtReturns()
+        }
+        XCTAssertEqual(try XCTUnwrap(volume.levels[41]), 0.3, accuracy: 1e-9)
+        XCTAssertNil(engine.volumeSafety.returnsToUndo["dac"])
+        XCTAssertNil(engine.lastErrorDescription)
+    }
+
+    /// Late and rounding up: the level just above the one asked for is the app's own doing, not the system's volume.
+    func testALateDeviceThatRoundsUpIsNotTakenForAChoice() async throws {
+        let engine = try await makeDeviceEngine()
+        var clock = 100.0
+        engine.volumeSafety.now = { clock }
+        let (profiles, _, second) = try returnedLouder(engine) { [volume] in volume.stored = { _ in volume.levels[41] ?? 0 } }
+        clock += 0.3
+        volume.levels[41] = 0.21
+        volume.onExternalChange?()
+        XCTAssertNotNil(engine.volumeSafety.returnsToUndo["dac"], "on the way")
+        volume.stored = { $0 + 0.01 }
+        for _ in 0..<2 {
+            clock += 1.1
+            engine.lookAtReturns()
+        }
+        XCTAssertLessThanOrEqual(try XCTUnwrap(volume.levels[41]), 0.202, "asked for less")
+        XCTAssertNil(engine.volumeSafety.returnsToUndo["dac"])
+        profiles.rememberSystemVolume()
+        let remembered = engine.volumeSafety.systemVolumes[second.uuidString]?.level ?? 0.6
+        XCTAssertEqual(remembered, 0.6, "still the second system's own")
+    }
+
+    /// The selected output refuses the maximum level; one that is not selected coming down does not take that message away.
+    func testAnotherOutputsSuccessKeepsTheMaximumLevelMessage() async throws {
+        let engine = try await makeDeviceEngine()
+        volume.levels[42] = 0.9
+        _ = try returnedLouder(engine) { volume.stored = { _ in 0.6 } }
+        try engine.selectOutput(uid: "other")
+        volume.stored = { _ in 0.9 }
+        try engine.setVolumeLimit(-30)
+        let message = try XCTUnwrap(engine.lastErrorDescription)
+        XCTAssertTrue(message.contains("louder than your maximum level"))
+        XCTAssertNotNil(engine.volumeSafety.returnsToUndo["dac"])
+        volume.levels[41] = 0.1
+        engine.takeBackOtherReturns()
+        XCTAssertNil(engine.volumeSafety.returnsToUndo["dac"])
+        XCTAssertEqual(engine.lastErrorDescription, message)
+        XCTAssertEqual(engine.volumeRefusalMessage, message)
+        volume.stored = { $0 }
+        try engine.setVolumeLimit(nil)
     }
 
     private func makeDeviceEngine() async throws -> AudioIOEngine {

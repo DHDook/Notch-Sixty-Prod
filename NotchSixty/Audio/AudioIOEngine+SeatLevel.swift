@@ -96,15 +96,19 @@ extension AudioIOEngine {
     /// K is measured at the output, so the static gain on the way there counts as well (E30 G14): the speaker trims here,
     /// with a wide graph's gains; the gain and the Automatic Headroom reserve of a stereo graph where it is compiled
     /// (`LoudnessContourConfiguration.countGraphGain`). EQ and room correction shape the tone and are left out.
-    func seatProgrammeLevelDB(wide: Bool, inputs: LiveGraphInputs? = nil, routePlan: LiveNChannelOutputRoutePlan? = nil) -> Double? {
+    /// `dynamics`, `inputs` and `routePlan` are those of a graph being built; without them the running ones count.
+    func seatProgrammeLevelDB(
+        wide: Bool, dynamics: DynamicsConfiguration? = nil, inputs: LiveGraphInputs? = nil,
+        routePlan: LiveNChannelOutputRoutePlan? = nil, virtualSpeakers: Bool = false
+    ) -> Double? {
         guard let offset = usableSeatOffsetDB, let deviceDB = seatDeviceVolumeDB else { return nil }
         var volume = deviceDB
         if wide, masterVolumeCapabilities.controlMode == .softwareDSP {
             volume += MasterVolumeConfiguration.softwareTaperDB(forLevel: masterVolumeConfiguration.level) ?? -.infinity
         }
         volume += seatStaticGainDB(
-            wide: wide, gain: inputs?.gain ?? gainConfiguration, protection: (inputs?.dynamics ?? dynamicsConfiguration).outputProtection,
-            routePlan: routePlan ?? nChannelTransportSession?.routePlan)
+            wide: wide, gain: inputs?.gain ?? gainConfiguration, protection: (dynamics ?? dynamicsConfiguration).outputProtection,
+            routePlan: virtualSpeakers ? nil : routePlan ?? nChannelTransportSession?.routePlan)
         let level = n60_measure_seat_programme_level_db(offset, volume)
         return level.isFinite ? level : nil
     }
@@ -114,6 +118,9 @@ extension AudioIOEngine {
     private func seatStaticGainDB(
         wide: Bool, gain: DSPGainConfiguration, protection: OutputProtectionSettings?, routePlan: LiveNChannelOutputRoutePlan?
     ) -> Double {
+        // Every program lane's OUTPUT_GAIN stage applies its trim, routed or not; none with the outputs' protection off.
+        let policy = UnifiedGraphOutputProtection.current().flatMap { _ in protection }
+        func outputTrim(_ lane: Int) -> Double { min(0, policy?.lane(lane).trimDB ?? 0) }
         var trims: [Double]
         var fixed = 0.0
         if wide {
@@ -122,11 +129,11 @@ extension AudioIOEngine {
             fixed -= Double(routePlan.speakerOptimizerFIR?.requiredHeadroomDB ?? 0)
             trims = routePlan.programLayout.roles.enumerated().filter { $0.element != .lowFrequencyEffects }.map {
                 Double(routePlan.speakerCalibrations[$0.element]?.trimDB ?? 0)
-                    + (routePlan.isRouted ? 0 : protection?.lane($0.offset).trimDB ?? 0)
+                    + outputTrim($0.offset)
             }
         } else {
             trims = [stereoAlignment?.left.trimDB ?? 0, stereoAlignment?.right.trimDB ?? 0].enumerated().map {
-                $0.element + (protection?.lane($0.offset).trimDB ?? 0)
+                $0.element + outputTrim($0.offset)
             }
         }
         return trims.isEmpty ? fixed : fixed + n60_measure_power_mean_db(trims, UInt64(trims.count))
@@ -134,11 +141,15 @@ extension AudioIOEngine {
 
     /// `dynamics` with the seat level the contour uses in a stereo or a wide (N-channel, binaural) graph.
     func resolvingSeatLevel(
-        _ dynamics: DynamicsConfiguration, wide: Bool, inputs: LiveGraphInputs? = nil, routePlan: LiveNChannelOutputRoutePlan? = nil
+        _ dynamics: DynamicsConfiguration, wide: Bool, inputs: LiveGraphInputs? = nil,
+        routePlan: LiveNChannelOutputRoutePlan? = nil, virtualSpeakers: Bool = false
     ) -> DynamicsConfiguration {
         var resolved = dynamics
         resolved.loudnessContour.calibratedSeatLevelDB =
-            dynamics.loudnessContour.levelSource == .calibrated ? seatProgrammeLevelDB(wide: wide, inputs: inputs, routePlan: routePlan) : nil
+            dynamics.loudnessContour.levelSource == .calibrated
+            ? seatProgrammeLevelDB(
+                wide: wide, dynamics: dynamics, inputs: inputs, routePlan: routePlan, virtualSpeakers: virtualSpeakers)
+            : nil
         resolved.loudnessContour.laterVolumeDB =
             resolved.loudnessContour.renderedLevelSource == .systemVolume ? contourLaterVolumeDB(wide: wide) : nil
         resolved.loudnessContour.reservesIntegratedBoost = seatLevel.isEnabled

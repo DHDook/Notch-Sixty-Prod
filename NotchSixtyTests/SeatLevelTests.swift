@@ -246,6 +246,92 @@ final class SeatLevelTests: XCTestCase {
         }
     }
 
+    /// An output trim is edited in one step with the graph that applies it, so the seat level must use the new one at once.
+    func testAnOutputTrimAndTheSeatLevelArriveTogetherAtEveryRate() throws {
+        let flags = FeatureFlags()
+        flags.setEnabled(true, for: .outputProtection)
+        UnifiedGraphOutputProtection.refresh(flags, settings: OutputProtectionSettings())
+        defer {
+            flags.resetOverrides()
+            UnifiedGraphOutputProtection.refresh(flags, settings: OutputProtectionSettings())
+        }
+        for (rate, routed) in Self.rates.flatMap({ [($0, false), ($0, true)] }) {
+            volume.snapshots = [:]
+            let engine = try makeEngine(rate: rate)
+            if routed { try engine.selectOutput(uid: "fixture") }
+            engine.setSeatLevelCalibration(record(deviceDB: 0))
+            try engine.setMasterVolumeLevel(1)
+            var stop = {}
+            defer { stop() }
+            var host: UnifiedGraphHost?
+            if routed {
+                try useContour(.calibrated, on: engine)
+                host = try startRouted(engine, rate: rate)
+                stop = { engine.removeTestingNChannelSession() }
+            } else {
+                let session = try CoreAudioTransportSession(
+                    testingSelectedOutput: try XCTUnwrap(engine.selectedOutputDevice), sampleRate: rate)
+                session.markIOStartedForTesting()
+                try engine.installTestingStereoSession(session)
+                stop = { session.stop(fadeOut: false) }
+                try useContour(.calibrated, on: engine)
+                host = session.unifiedGraphReadback
+            }
+            let running = try XCTUnwrap(host)
+            func stage(_ id: UInt32) throws -> [Float] {
+                XCTAssertTrue(running.waitForDeferredBuilds())
+                return try XCTUnwrap(running.spec.stages.first { $0.stageId == id }).params
+            }
+            let gainStage = UInt32(N60_LSTAGE_OUTPUT_GAIN)
+            let base = try stage(UnifiedGraphConfiguration.loudnessStageId)[33], gain = try stage(gainStage)[0]
+            var dynamics = engine.dynamicsConfiguration
+            var protection = OutputProtectionSettings()
+            for lane in 0..<2 { protection.lanes[lane] = .init(trimDB: -6) }
+            dynamics.outputProtection = protection
+            try engine.replaceDynamicsConfiguration(dynamics)
+            XCTAssertEqual(try stage(gainStage)[0] / gain, Float(pow(10, -0.3)), accuracy: 1e-4, "\(rate), routed \(routed)")
+            XCTAssertEqual(
+                try stage(UnifiedGraphConfiguration.loudnessStageId)[33], base - 6, accuracy: 1e-3, "\(rate), routed \(routed)")
+            if routed {
+                let resolved = engine.resolvingSeatLevel(dynamics, wide: true, virtualSpeakers: true)
+                XCTAssertEqual(
+                    Float(try XCTUnwrap(resolved.loudnessContour.calibratedSeatLevelDB)), base, accuracy: 1e-3,
+                    "Virtual Speakers have no output trims")
+            }
+        }
+    }
+
+    /// A two-way speaker pair on four channels of "fixture", as `buildRoutedTransport` builds it.
+    private func startRouted(_ engine: AudioIOEngine, rate: Double) throws -> UnifiedGraphHost? {
+        let output = AudioOutputDevice(
+            deviceID: 77, uid: "fixture", name: "fixture", nominalSampleRate: rate,
+            availableSampleRateRanges: [AudioSampleRateRange(minimum: 44_100, maximum: 384_000)], outputChannelCount: 4)
+        let routing = try XCTUnwrap(SpeakerRoutingTemplate.twoWay.build(
+            mains: [.init(lane: 0, name: "Left", endpoints: [0, 1].map { PhysicalOutputEndpoint(deviceUID: "fixture", channelIndex: $0) }),
+                    .init(lane: 1, name: "Right", endpoints: [2, 3].map { PhysicalOutputEndpoint(deviceUID: "fixture", channelIndex: $0) })],
+            crossoverHz: [2_000]))
+        let plan = try routing.makeLivePlan(
+            programLayout: .stereo, availableDevices: [output], sampleRate: rate, selectedOutputUID: "fixture", bassManagementEnabled: false)
+        let renderGraph = try LiveNChannelRenderGraphCompiler.makeGraph(
+            routePlan: plan, sampleRate: rate, gainConfiguration: DSPGainConfiguration(),
+            bassManagementConfiguration: engine.bassManagementConfiguration)
+        let descriptions = [kAudioChannelLabel_Left, kAudioChannelLabel_Right].map {
+            AudioChannelDescription(mChannelLabel: $0, mChannelFlags: [], mCoordinates: (0, 0, 0))
+        }
+        var inputMap = N60ProgramInputMap()
+        XCTAssertTrue(descriptions.withUnsafeBufferPointer {
+            N60ProgramInputMapCompile($0.baseAddress!, UInt32($0.count), renderGraph.programLayout, &inputMap)
+        })
+        engine.transport.setSpeakerRoutingConfiguration(routing)
+        let configuration = try engine.makeRoutedGraphConfiguration(
+            routing: routing, routePlan: plan, sampleRate: rate, inputs: engine.currentLiveGraphInputs)
+        let session = try CoreAudioNChannelTransportSession(
+            testingSelectedOutput: output, routePlan: plan, renderGraph: renderGraph, inputMap: inputMap, sampleRate: rate,
+            unifiedGraphConfiguration: configuration)
+        try engine.installTestingNChannelSession(session)
+        return session.unifiedGraphReadback
+    }
+
     /// The same in a running wide graph, where a gain change is one posted parameter. It has no balance gain to count.
     func testARunningWideSeatLevelFollowsTheGainControlsAtEveryRate() throws {
         for rate in Self.rates {
