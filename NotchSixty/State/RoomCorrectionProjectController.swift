@@ -302,7 +302,7 @@ final class RoomCorrectionProjectController: ObservableObject {
     var strengthChangeRunning = false
     var strengthWaiters: [CheckedContinuation<Void, Never>] = []
     /// A raise from strength 0 that still has to switch the correction back on: only on the same visit to its Playback
-    /// System (`systemSwitchRevision`) and while nobody switched the correction off since (`roomCorrectionOffCount`).
+    /// System (`systemSwitchRevision`) and while no Off switch was used since (`roomCorrectionOffCount`).
     struct StrengthResume: Equatable { var visit: Int, offCount: Int }
     var strengthResume: StrengthResume?
     /// E10 S11: named seat weightings (`RoomCorrectionSeatPresets.swift`). A stored value so a test can set it.

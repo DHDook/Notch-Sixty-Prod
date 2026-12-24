@@ -753,7 +753,7 @@ final class RoomCorrectionSeatPresetTests: XCTestCase {
     }
 
     /// Off also wins over a raise from strength 0, where the correction was off when the raise began: On and Off again on
-    /// the page, or Off from the remote, while the raise is designed or verified. A newer raise does not undo the Off.
+    /// the page while the raise is designed or verified. A newer raise does not undo the Off.
     func testAnOffSwitchDuringARaiseFromZeroStaysOff() async throws {
         for (verifying, newer) in [(false, false), (true, false), (true, true)] {
             let label = "verifying \(verifying), newer raise \(newer)"
@@ -775,6 +775,32 @@ final class RoomCorrectionSeatPresetTests: XCTestCase {
             XCTAssertEqual(try current(me, rig).designID, me.designID, label)
             XCTAssertEqual(rig.projects.designs.count, count, "no design is left behind, \(label)")
             XCTAssertNil(rig.projects.strengthResume, label)
+        }
+    }
+
+    /// The same for an Off from the remote, a hotkey or Shortcuts, through their production host.
+    func testAnOffFromTheRemoteDuringARaiseFromZeroStaysOff() async throws {
+        let rig = try OfflineSetupRig(rate: 48_000)
+        defer { rig.tearDown() }
+        let product = ProductController(audioEngine: rig.engine, storageDirectory: try newRoot())
+        let projects = product.roomCorrectionProjects
+        projects.seatPresetsEnabled = true
+        projects.everydayEnabled = true
+        projects.connectSeatPresetLookups()
+        try projects.startNewProject()
+        _ = try Self.measure(projects, rate: 48_000, count: 2)
+        let me = try await projects.saveSeatPreset(
+            name: "Just me", kind: .levelOnly, parameters: Self.parameters(48_000))
+        try await projects.useSeatPreset(id: me.id)
+        let host = ProductControlHost(product: product)
+        for off in [true, false] {
+            try await projects.setCorrectionStrength(0)
+            XCTAssertFalse(host.isRoomCorrectionEnabled)
+            let raise = Task { @MainActor in try await projects.setCorrectionStrength(off ? 0.5 : 0.7) }
+            try await until("designing") { projects.strengthChangeRunning }
+            if off { try host.setRoomCorrection(false) }
+            try await raise.value
+            XCTAssertEqual(host.isRoomCorrectionEnabled, !off, "without the Off the raise switches it on")
         }
     }
 
