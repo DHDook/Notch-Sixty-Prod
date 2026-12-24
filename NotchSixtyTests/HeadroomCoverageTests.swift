@@ -19,13 +19,16 @@ final class HeadroomCoverageTests: XCTestCase {
     }
 
     /// Peak of every output over the last 50 ms; `amplitudes` is one tone level per input lane (the rest are silent).
-    private func render(_ host: UnifiedGraphHost, rate: Double, hz: Double, seconds: Double = 0.2, amplitudes: [Double]) throws -> [Double] {
+    /// `after` is the length of the render before, so the tone runs on without a jump: a jump has peaks between the samples.
+    private func render(_ host: UnifiedGraphHost, rate: Double, hz: Double, seconds: Double = 0.2, after: Double = 0,
+                        amplitudes: [Double]) throws -> [Double] {
+        let first = Int(rate * after) / block * block
         let blocks = Int(rate * seconds) / block, tail = Int((rate * 0.05 / Double(block)).rounded(.up))
         var peaks = [Double](repeating: 0, count: Int(host.outputChannels))
         for index in 0..<blocks {
             let input = (0..<Int(host.inputChannels)).map { lane -> [Float] in
                 let level = lane < amplitudes.count ? amplitudes[lane] : 0
-                return (0..<block).map { Float(level * sin(2 * .pi * hz * Double(index * block + $0) / rate)) }
+                return (0..<block).map { Float(level * sin(2 * .pi * hz * Double(first + index * block + $0) / rate)) }
             }
             let output = try host.processOffline(input: input, frames: block)
             if index >= blocks - tail {
@@ -743,7 +746,7 @@ final class HeadroomCoverageTests: XCTestCase {
                 defer { host.release() }
                 _ = try render(host, rate: rate, hz: 997, seconds: 2, amplitudes: [0.1, 2])
                 host.beginLimiterObservation()
-                _ = try render(host, rate: rate, hz: 997, seconds: 0.5, amplitudes: [0.1, 2])
+                _ = try render(host, rate: rate, hz: 997, seconds: 0.5, after: 2, amplitudes: [0.1, 2])
                 let observed = try XCTUnwrap(host.updatedLimiterObservation())
                 XCTAssertEqual(db(Double(observed.preRiderTruePeakLinear)), db(2), accuracy: 0.15, what)
                 XCTAssertLessThan(db(Double(observed.inputTruePeakLinear)), db(2) - 0.5, what)
