@@ -4,6 +4,9 @@ import Foundation
 /// output lane's signal path through it, and asks the core's design maths (`n60/headroom.h`, E9 S6) for the peak composite
 /// gain of every output. Nothing here runs on an audio callback; `HeadroomRecompute` runs it off the main actor.
 ///
+/// An EXTERNAL stage is the Audio Unit rack or the app's own Quiet Zone feed. The feed only writes its own source lanes, so
+/// with no rack inside it the programme passes unchanged (`UnifiedGraphStageSpec.externalPassesProgramme`, E38 S42, G167).
+///
 /// Every stage kind is classified (`HeadroomStageKind`): *modelled* kinds are described to the core, *bounded* kinds add an
 /// explicit worst-case gain computed from their parameters, *passive* kinds cannot add level, and *unmodelled* kinds make the
 /// affected outputs report an incomplete estimate (the assistant then refuses to Apply to them).
@@ -52,7 +55,7 @@ enum HeadroomStageKind: Equatable, Sendable {
 /// One output's headroom estimate.
 struct OutputHeadroom: Equatable, Sendable {
     var lane: Int
-    /// The highest composite gain of everything that reaches this output with no assistant trim (dB), and where it is.
+    /// The highest composite gain of everything that reaches this output (dB), this output's own trim taken out, and where it is.
     var peakGainDB: Double
     var peakHz: Double
     /// The lowest limiter ceiling on this output (dBFS): the user limiter when on, and the hard limit.
@@ -73,6 +76,9 @@ struct OutputHeadroom: Equatable, Sendable {
     var needIsProgrammeOnly = false
     /// An armed room treatment plays here, made from other outputs too: this output's own trim does not lower that part.
     var includesOtherOutputs = false
+    /// False for a routed output (E38 S42, G168): the graph applies the trims to the programme ahead of the crossover, so this
+    /// output has none of its own. Its figure counts every programme it takes with that programme's own trim, as played.
+    var hasOwnTrim = true
 
     var isComplete: Bool { incomplete.isEmpty }
     /// Nothing reaches this output (for example volume 0, mute or a full balance): there is no peak to show.
@@ -82,7 +88,15 @@ struct OutputHeadroom: Equatable, Sendable {
     /// With the present trim, a full-scale input would still reach the limiter.
     var limiterPredicted: Bool { neededDB + currentTrimDB > 0.05 || injectionOverCeiling }
     /// Apply may set this output's trim: the estimate is complete and what it measured follows this output's trim.
-    var acceptsTrim: Bool { isComplete && !isSilent && !programmeIsSilent && !includesOtherOutputs }
+    var acceptsTrim: Bool { isComplete && hasOwnTrim && !isSilent && !programmeIsSilent && !includesOtherOutputs }
+    /// Why Apply leaves this output alone; nil when it may set its trim.
+    var applySkipReason: String? {
+        if !isComplete { return "the estimate is incomplete" }
+        if !hasOwnTrim { return "a crossover output has no trim of its own" }
+        if isSilent || programmeIsSilent { return "no programme reaches it now" }
+        if includesOtherOutputs { return "part of this comes from other outputs, which its trim cannot lower" }
+        return nil
+    }
     /// The trim Apply sets: the need rounded up to 0.1 dB, never a boost, never below the settings range.
     var appliedTrimDB: Double {
         let trim = neededDB <= 0.001 ? 0 : max(OutputProtectionSettings.trimRangeDB.lowerBound, -(neededDB * 10).rounded(.up) / 10)
@@ -114,6 +128,39 @@ enum HeadroomRecompute {
             observe?()
             return HeadroomModel(spec: spec, laneCount: laneCount, strict: strict, trimsDB: trimsDB).analyse()
         }.value
+    }
+}
+
+/// Keeps the headroom rows with what plays: recomputes when the published graph, the trims or the options change (a volume move,
+/// Quiet Zone starting, an EQ edit), checked twice a second. Used by the Outputs list and the routed card (E38 S42).
+@MainActor
+enum HeadroomFollower {
+    struct Input: Equatable {
+        var spec: UnifiedGraphSpec
+        var laneCount: Int
+        var strict: Bool
+        var trimsDB: [Int: Double] = [:]
+    }
+
+    static func run(
+        every interval: Duration = .milliseconds(500), read: () -> Input?, publish: ([OutputHeadroom]) -> Void
+    ) async {
+        var last: Input?
+        publish([])
+        while !Task.isCancelled {
+            let input = read()
+            if input != last {
+                last = input
+                var results: [OutputHeadroom] = []
+                if let input {
+                    results = await HeadroomRecompute.run(
+                        spec: input.spec, laneCount: input.laneCount, strict: input.strict, trimsDB: input.trimsDB)
+                }
+                guard !Task.isCancelled else { return }
+                publish(results)
+            }
+            try? await Task.sleep(for: interval)
+        }
     }
 }
 
@@ -163,6 +210,8 @@ struct HeadroomModel {
         /// the sets, because a head-tracking blend of two sets never exceeds the larger of the two at any frequency.
         var alternatives: [[Path]] = []
         var injection: Injection?
+        /// Filled by a ROUTE: the trims sit ahead of it, so the lane has none of its own.
+        var routed = false
         var playsNothing: Bool { silent && injection == nil }
 
         mutating func append(_ stage: Stage) {
@@ -203,38 +252,45 @@ struct HeadroomModel {
     func analyse() -> [OutputHeadroom] {
         let lanes = walk(separateInjections: true)
         return (0..<laneCount).map { index in
-            let ceiling = ceilingDB(lane: index)
-            let trim = trimsDB[index] ?? 0
-            guard index < lanes.count else {
-                return OutputHeadroom(lane: index, peakGainDB: -200, peakHz: 0, ceilingDB: ceiling, neededDB: 0,
-                                      currentTrimDB: trim, incomplete: ["lane missing from graph"])
-            }
-            let lane = lanes[index]
-            var incomplete = lane.incomplete
-            if let injection = lane.injection {
-                return injected(lane, injection, index: index, ceiling: ceiling, trim: trim)
-            }
-            if lane.silent {
-                return OutputHeadroom(lane: index, peakGainDB: -200, peakHz: 0, ceilingDB: ceiling, neededDB: 0,
-                                      currentTrimDB: trim, incomplete: incomplete.sorted())
-            }
-            var peak = -200.0, hz = 0.0
-            var best: n60_headroom_result?
-            var failed = false
-            for set in [lane.paths] + lane.alternatives {
-                guard let result = evaluate(paths: set, tail: lane.tail, ceiling: ceiling) else { failed = true; break }
-                if best == nil || result.peak_gain_db > best!.peak_gain_db { best = result }
-            }
-            if !failed, let result = best {
-                peak = result.peak_gain_db - trim
-                hz = result.peak_hz
-            } else {
-                incomplete.insert("evaluation failed")
-            }
-            let needed = max(0, peak + N60_HEADROOM_TRUE_PEAK_MARGIN_DB - ceiling)
-            return OutputHeadroom(lane: index, peakGainDB: peak, peakHz: hz, ceilingDB: ceiling, neededDB: needed,
+            var out = estimate(lanes, index: index)
+            out.hasOwnTrim = index >= lanes.count || !lanes[index].routed
+            return out
+        }
+    }
+
+    private func estimate(_ lanes: [Lane], index: Int) -> OutputHeadroom {
+        let ceiling = ceilingDB(lane: index)
+        // A saved trim at a routed output's index belongs to another layout; the graph does not apply it here.
+        let trim = index < lanes.count && lanes[index].routed ? 0 : trimsDB[index] ?? 0
+        guard index < lanes.count else {
+            return OutputHeadroom(lane: index, peakGainDB: -200, peakHz: 0, ceilingDB: ceiling, neededDB: 0,
+                                  currentTrimDB: trim, incomplete: ["lane missing from graph"])
+        }
+        let lane = lanes[index]
+        var incomplete = lane.incomplete
+        if let injection = lane.injection {
+            return injected(lane, injection, index: index, ceiling: ceiling, trim: trim)
+        }
+        if lane.silent {
+            return OutputHeadroom(lane: index, peakGainDB: -200, peakHz: 0, ceilingDB: ceiling, neededDB: 0,
                                   currentTrimDB: trim, incomplete: incomplete.sorted())
         }
+        var peak = -200.0, hz = 0.0
+        var best: n60_headroom_result?
+        var failed = false
+        for set in [lane.paths] + lane.alternatives {
+            guard let result = evaluate(paths: set, tail: lane.tail, ceiling: ceiling) else { failed = true; break }
+            if best == nil || result.peak_gain_db > best!.peak_gain_db { best = result }
+        }
+        if !failed, let result = best {
+            peak = result.peak_gain_db - trim
+            hz = result.peak_hz
+        } else {
+            incomplete.insert("evaluation failed")
+        }
+        let needed = max(0, peak + N60_HEADROOM_TRUE_PEAK_MARGIN_DB - ceiling)
+        return OutputHeadroom(lane: index, peakGainDB: peak, peakHz: hz, ceilingDB: ceiling, neededDB: needed,
+                              currentTrimDB: trim, incomplete: incomplete.sorted())
     }
 
     /// An output with an injection: the core adds it to the programme at its own level (`n60_headroom_evaluate_injected`).
@@ -321,6 +377,8 @@ struct HeadroomModel {
             switch cls {
             case .passive: continue
             case .unmodelled:
+                // The level match stays "approximate" with a hosted feed, as before (`analyseLevel`).
+                if stage.externalPassesProgramme, separateInjections { continue }
                 let name = HeadroomStageKind.name(kind)
                 let affected = kind == N60_STAGE_BINAURAL.rawValue ? Array(0..<count) : selected
                 for index in affected { lanes[index].incomplete.insert(name) }
@@ -745,6 +803,7 @@ struct HeadroomModel {
         for (k, destination) in destinations.sorted().enumerated() {
             var next = Lane()
             next.paths = []
+            next.routed = true
             for e in 0..<8 {
                 let source = Int(p[16 * k + 2 * e])
                 guard source >= 0, source < before.count else { continue }
@@ -753,9 +812,8 @@ struct HeadroomModel {
                 if !before[source].alternatives.isEmpty { next.incomplete.insert("binaural rendering") }
                 guard !before[source].silent else { continue }
                 for var path in before[source].flattened {
-                    // ROUTE runs after OUTPUT_GAIN, so a source lane's trim is already in its path: take it out again, because
-                    // `analyse` subtracts only the destination's own trim.
-                    if let trim = trimsDB[source], trim != 0 { path.stages.append(Self.gainDB(-trim)) }
+                    // ROUTE runs after OUTPUT_GAIN, so each source's own trim is already in its path and stays there: the
+                    // output plays that much less of it, whatever the other sources' trims are.
                     path.stages.append(Self.gainStage(Double(p[16 * k + 2 * e + 1])))
                     path.combine = UInt32(N60_HEADROOM_COMBINE_COHERENT)
                     next.paths.append(path)

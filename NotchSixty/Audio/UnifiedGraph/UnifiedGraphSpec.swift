@@ -19,6 +19,10 @@ struct UnifiedGraphStageSpec: Equatable {
     /// `BASS_MGMT` phase trailer: mode, L, counts and taps), and so is the first ([0], the crossover, in the phase modes).
     /// A change there is a rebuild with the core's fade, never a live post of thousands of tap records.
     var topologyTailCount = 0
+    /// E38 S42 (G167): Swift only, never passed to the core. On an EXTERNAL stage: the host callback writes nothing but its own
+    /// source lanes, so the programme passes unchanged (the Quiet Zone feed with no Audio Unit rack inside it). False is the
+    /// safe reading: the callback may change the programme, so nobody can bound it.
+    var externalPassesProgramme = false
 }
 
 /// E6 S8d (ABI v9): what the kernel's denoiser sees while it is off, so a graph without the stage keeps

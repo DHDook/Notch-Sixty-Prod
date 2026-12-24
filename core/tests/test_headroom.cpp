@@ -223,7 +223,63 @@ static void testWeightsKeepTheHighestGain(double fs) {
             for (uint32_t t = 0; t < S; ++t) if (t != s) sum += w[size_t(r) * (S + 1) + 1 + t];
             best = std::max(best, sum);
         }
-        CHECK(std::fabs(toDb(best) - term) < 1e-9, "fs %.0f row %u: %.6f vs %.6f (%u rows)", fs, s, toDb(best), term, rows);
+        // Up to 1,000 Hz the design check's term; above it the largest weight of each column (E38 S42), worked out here again.
+        double top[4] = {0, 0, 0, 0};
+        const double fsLow = fs / double(D);
+        for (double f = 1000.0; f <= 0.5 * fsLow; f += 0.25) {
+            for (uint32_t t = 0; t < S; ++t) {
+                double re = 0, im = 0;
+                for (uint32_t n = 0; n < T; ++n) {
+                    const double tap = p[8 + S + (size_t(s) * S + t) * T + n], a = -2.0 * M_PI * f / fsLow * n;
+                    re += tap * std::cos(a);
+                    im += tap * std::sin(a);
+                }
+                if (t == s) {
+                    top[0] = std::max(top[0], std::hypot(re + std::cos(2.0 * M_PI * f * 40.0 / fs), im - std::sin(2.0 * M_PI * f * 40.0 / fs)));
+                } else {
+                    top[1 + t] = std::max(top[1 + t], std::hypot(re, im));
+                }
+            }
+        }
+        const double want = std::max(toDb(top[0] + top[1] + top[2] + top[3]), term);
+        CHECK(std::fabs(toDb(best) - want) < 1e-9, "fs %.0f row %u: %.6f vs %.6f (%u rows)", fs, s, toDb(best), want, rows);
+    }
+}
+
+// G168: one side silent, the other side's programme peaks between 1,000 Hz and the treatment's upper limit, and so does the filter.
+static void testSilentSidePeakAboveOneKilohertz(double fs) {
+    const float D = fs <= 48000.0 ? 16.0f : fs <= 96000.0 ? 32.0f : fs <= 192000.0 ? 64.0f : 128.0f;
+    const double fsLow = fs / double(D);
+    // E_10 = 0.5 - 0.5 z^-1: |E| = sin(w / 2), rising all the way to half the low rate, where it is 1.
+    const std::vector<float> p = {D, 2, 2, 40, 1, 0, 0, 0, 10, 10, 0, 0, 0, 0, 0.5f, -0.5f, 0, 0};
+    std::vector<double> w(N60_HEADROOM_MIMO_MAX_ROWS * 3);
+    uint32_t rows = 0;
+    double maxHz = 0;
+    CHECK(n60_headroom_mimo_weights(fs, p.data(), uint32_t(p.size()), 1, w.data(), uint32_t(w.size()), &rows, &maxHz) == 0, "weights");
+    CHECK(maxHz > 1300.0 && std::fabs(maxHz - 0.5 * fsLow) < 1e-9, "upper limit %.1f", maxHz);
+    for (double hz : {1050.0, 1200.0, 1350.0}) {
+        const std::vector<float> eq = {0, float(hz), 12.0f, 8.0f};
+        const std::vector<n60_headroom_stage> st = {stage(N60_HEADROOM_STAGE_PEQ, eq)};
+        const std::vector<n60_headroom_path> paths = {path(st)};
+        n60_headroom_output feeds[2] = {};
+        for (auto &f : feeds) {
+            f.struct_size = sizeof(f);
+            f.sample_rate = fs;
+        }
+        feeds[0].path_count = 1;
+        feeds[0].paths = paths.data();
+        n60_headroom_injection x{};
+        x.feed_count = 2;
+        x.weight_rows = rows;
+        x.weights = w.data();
+        x.feed_max_hz = maxHz;
+        x.own_feed = -1;
+        x.feeds = feeds;
+        const auto r = runInjected(fs, {}, x);
+        const double real = 12.0 + toDb(std::sin(M_PI * hz / fsLow));
+        CHECK(r.peak_gain_db >= real - 0.05, "fs %.0f peak at %.0f Hz reads %.3f, really %.3f", fs, hz, r.peak_gain_db, real);
+        CHECK(r.peak_gain_db <= 12.0 + 0.01, "fs %.0f: %.3f is more than peak times weight", fs, r.peak_gain_db);
+        CHECK(std::fabs(r.peak_hz / hz - 1.0) < 0.02, "fs %.0f: peak at %.1f, want %.0f", fs, r.peak_hz, hz);
     }
 }
 
@@ -233,6 +289,7 @@ int main() {
         testConstantInjection(fs);
         testTreatmentInjection(fs);
         testWeightsKeepTheHighestGain(fs);
+        testSilentSidePeakAboveOneKilohertz(fs);
         // A +6 dB peaking filter reads +6.0 dB at its centre (640 Hz is on the 1/48-octave grid).
         for (double hz : {640.0, 1000.0}) {
             std::vector<float> peq = {0, static_cast<float>(hz), 6.0f, 1.0f};

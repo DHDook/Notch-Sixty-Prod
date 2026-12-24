@@ -47,6 +47,9 @@ struct UnifiedGraphAncActuators: Equatable, Sendable {
     /// E6 S12h part 2b: the host callback's declared latency in frames, carried by the EXTERNAL stage (the AU rack's
     /// latency when the rack shares the stage through the feed's inner processor). 0 otherwise.
     var externalLatencyFrames: UInt32 = 0
+    /// E38 S42 (G167): an Audio Unit rack runs (or may run) as the feed's inner processor, so the programme lanes can change
+    /// inside the EXTERNAL stage. Whoever builds the feed says false when the session binds no rack.
+    var feedHasInnerRack = true
 
     static let feedStageId: UInt32 = 730
     static let hostFedActuatorCount = 3
@@ -126,7 +129,8 @@ struct UnifiedGraphAncActuators: Equatable, Sendable {
             } ?? spec.stages.count
             spec.stages.insert(UnifiedGraphStageSpec(
                 kind: N60_STAGE_EXTERNAL.rawValue, stageId: Self.feedStageId, laneA: 0,
-                laneMask: feedLaneMask(base: base), capacityFrames: externalLatencyFrames, params: [1]), at: feedAt)
+                laneMask: feedLaneMask(base: base), capacityFrames: externalLatencyFrames, params: [1],
+                externalPassesProgramme: !feedHasInnerRack), at: feedAt)
         }
         let injectAt = spec.stages.firstIndex { tail.contains($0.kind) } ?? spec.stages.count
         spec.stages.insert(contentsOf: guards + injects, at: injectAt)

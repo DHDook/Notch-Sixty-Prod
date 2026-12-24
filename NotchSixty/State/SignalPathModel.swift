@@ -96,7 +96,7 @@ struct SignalPathModel: Equatable, Sendable {
             if prefix.isComplete { headroom = prefix.isSilent ? nil : ceiling - prefix.peakGainDB } else { incomplete += prefix.incomplete }
             let frames = onLane ? entry.frames : 0
             rows.append(SignalPathRow(
-                source: .stage(index), stageId: stage.stageId, kind: stage.kind, name: SignalPathNames.name(kind: stage.kind),
+                source: .stage(index), stageId: stage.stageId, kind: stage.kind, name: SignalPathNames.name(of: stage),
                 onLane: onLane, rateHz: spec.sampleRate,
                 bandRateHz: entry.rateDivisor > 1 ? spec.sampleRate / Double(entry.rateDivisor) : nil,
                 bitDepth: bitDepth(of: stage), latencyFrames: frames, latencyMs: milliseconds(frames, spec.sampleRate),
@@ -118,7 +118,13 @@ struct SignalPathModel: Equatable, Sendable {
     /// E31 S7 part 2 (G23): the one rack rule. While the engine holds a rack plan that the published spec does not carry
     /// yet, the rack goes in on its own lanes (the first `channelCount` outputs), where the switchboard will put it.
     static func effectiveSpec(published: UnifiedGraphSpec, rack: SignalPathRack?) -> UnifiedGraphSpec {
-        guard let rack, !published.stages.contains(where: { $0.kind == N60_STAGE_EXTERNAL.rawValue }) else { return published }
+        guard let rack else { return published }
+        if published.stages.contains(where: { $0.kind == N60_STAGE_EXTERNAL.rawValue }) {
+            // E38 S42: a rack staged while the Quiet Zone feed is published will run inside that feed.
+            var shared = published
+            for index in shared.stages.indices { shared.stages[index].externalPassesProgramme = false }
+            return shared
+        }
         return published.insertingExternalRackStage(
             latencyFrames: UInt32(clamping: max(rack.latencyFrames, 0)),
             laneCount: min(max(rack.channelCount, 1), Int(published.outputChannels)))
@@ -170,6 +176,11 @@ struct SignalPathModel: Equatable, Sendable {
 enum SignalPathNames {
     static func name(kind: UInt32) -> String {
         names[kind] ?? "Stage \(kind)"
+    }
+
+    /// The app's own Quiet Zone feed uses the same kind of stage as an Audio Unit rack (E38 S42, G167).
+    static func name(of stage: UnifiedGraphStageSpec) -> String {
+        stage.externalPassesProgramme ? "Quiet Zone feed" : name(kind: stage.kind)
     }
 
     private static let names: [UInt32: String] = [
