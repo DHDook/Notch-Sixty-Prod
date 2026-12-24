@@ -289,7 +289,7 @@ final class SetupCommitTests: XCTestCase {
         for row in Self.rows {
             for stopped in [true, false] {
                 let (app, _) = try await playing(row)
-                if stopped { await app.engine.stop() }
+                if stopped { app.engine.stop() }
                 let before = SpeakerSetupState.capture(engine: app.engine, profiles: app.profiles)
                 app.engine.recovery.setUserRateChangeInFlight(true)
                 let refused = await app.profiles.commit(row.to)
