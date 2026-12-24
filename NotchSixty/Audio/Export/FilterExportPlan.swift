@@ -42,7 +42,7 @@ struct FilterExportPlan: Equatable, Sendable {
         sourceSpec = spec
         self.staticContext = staticContext
         stages = spec.stages.map { stage in
-            let (name, cls) = Self.classify(stage.kind)
+            let (name, cls) = Self.classify(stage)
             return FilterExportStage(stageId: stage.stageId, kind: stage.kind, name: name, exportClass: cls)
         }
     }
@@ -66,9 +66,9 @@ struct FilterExportPlan: Equatable, Sendable {
         return spec
     }
 
-    /// Excluded and never-exported stages, one entry per stage kind, in graph order. Listed before saving.
+    /// Excluded and never-exported stages, one entry per name, in graph order. Listed before saving.
     var exclusions: [FilterExportExclusion] {
-        var seen = Set<UInt32>()
+        var seen = Set<String>()
         var out: [FilterExportExclusion] = []
         for stage in stages {
             let never: Bool
@@ -78,7 +78,7 @@ struct FilterExportPlan: Equatable, Sendable {
             case .neverExported(let r): never = true; reason = r
             default: continue
             }
-            guard seen.insert(stage.kind).inserted else { continue }
+            guard seen.insert(stage.name).inserted else { continue }
             let advice = stage.kind == N60_STAGE_PROTECTION.rawValue ? "Set a limiter on the target." : nil
             out.append(FilterExportExclusion(name: stage.name, reason: reason, neverExported: never, advice: advice))
         }
@@ -131,6 +131,11 @@ struct FilterExportPlan: Equatable, Sendable {
 
     private static let dynamicsReason = "It changes with the signal level, so no fixed filter represents it."
     private static let neverReason = "It runs only under its own authorization path, so it is never exported."
+
+    /// The app's own Quiet Zone feed uses the same kind of stage as an Audio Unit rack (E38 S45, G174).
+    static func classify(_ stage: UnifiedGraphStageSpec) -> (name: String, cls: FilterExportClass) {
+        stage.externalPassesProgramme ? (SignalPathNames.name(of: stage), .neverExported(reason: neverReason)) : classify(stage.kind)
+    }
 
     static func classify(_ kind: UInt32) -> (name: String, cls: FilterExportClass) {
         func s(_ k: n60_stage_kind) -> UInt32 { k.rawValue }

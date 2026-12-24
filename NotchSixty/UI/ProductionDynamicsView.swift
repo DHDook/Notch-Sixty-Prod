@@ -1562,7 +1562,7 @@ struct ProductionOutputProtectionSection: View {
     var body: some View {
         let lanes = engine.outputProtectionLanes
         if lanes.isEmpty {
-            ProductionRoutedWayLimitersCard(engine: engine)
+            ProductionRoutedWayLimitersCard(engine: engine, apply: apply)
         } else {
             GroupBox("Outputs") {
                 VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {

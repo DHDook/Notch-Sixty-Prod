@@ -52,15 +52,37 @@ struct RoutedWayLimiterRow: Equatable, Identifiable {
         return "Trims applied earlier still lower the programme ahead of the crossover, and the figures count them: \(trims.joined(separator: ", "))."
     }
 
+    /// E38 S45 (G177): the settings without the trims `programmeTrimText` names. Ceilings, switches and other outputs keep theirs.
+    static func clearingProgrammeTrims(count: Int, settings: OutputProtectionSettings) -> OutputProtectionSettings {
+        restoringTrims([:], count: count, settings: settings)
+    }
+
+    /// Undo of the clear: puts `trims` (by programme output) back into the settings as they are now.
+    static func restoringTrims(_ trims: [Int: Double], count: Int, settings: OutputProtectionSettings) -> OutputProtectionSettings {
+        var next = settings
+        for index in 0..<count {
+            var lane = settings.lane(index)
+            lane.trimDB = trims[index] ?? 0
+            next.set(lane, at: index)
+        }
+        return next
+    }
+
+    static let trimsClearedText = "Trims cleared. The programme ahead of the crossover plays at its full level again."
+
     static let headroomApplyText = "Apply does not work here: a crossover output has no trim of its own, because trims act on the programme "
         + "ahead of the crossover. To make room, lower the way's gain on the Speakers page or Headroom Attenuation."
 }
 
-/// E8 S16 part 4 (G14): while a routed session renders, the Dynamics "Outputs" list is replaced by this read-only card.
+/// E8 S16 part 4 (G14): while a routed session renders, the Dynamics "Outputs" list is replaced by this card.
 /// Each way's limiter and power limit are edited in one place, the way row on the Speakers page, so no second value can
 /// disagree with it. Shows live gain reduction and, since E38 S42, each output's Output headroom. Shows nothing without a routed session or with the flag off.
 struct ProductionRoutedWayLimitersCard: View {
     var engine: AudioIOEngine
+    /// Stores the changed settings, as the stereo list's edits do.
+    var apply: (OutputProtectionSettings) -> Void
+    /// The trims the last Clear removed, by programme output, for Undo.
+    @State private var clearedTrims: [Int: Double]?
     @State private var headroom: [PhysicalOutputEndpoint: OutputHeadroom] = [:]
 
     var body: some View {
@@ -74,10 +96,7 @@ struct ProductionRoutedWayLimitersCard: View {
                         .font(DesignType.caption.font).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
-                    if let trims = RoutedWayLimiterRow.programmeTrimText(labels: engine.routedProgrammeLabels, settings: settings) {
-                        Text(trims).font(DesignType.caption.font).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                    programmeTrims(labels: engine.routedProgrammeLabels)
                     TimelineView(.periodic(from: .now, by: 0.25)) { _ in
                         let rows = RoutedWayLimiterRow.rows(
                             for: routing, limiterReductions: engine.routedWayGainReductions(),
@@ -104,6 +123,39 @@ struct ProductionRoutedWayLimitersCard: View {
             }
             .accessibilityIdentifier("dynamics.routedWayLimiters")
             .task(id: settings.headroomStrict) { await followHeadroom() }
+        }
+    }
+
+    /// The saved trims with a way to remove them: this session has no output row that shows them.
+    @ViewBuilder
+    private func programmeTrims(labels: [String]) -> some View {
+        if let text = RoutedWayLimiterRow.programmeTrimText(labels: labels, settings: settings) {
+            trimLine(text) {
+                Button("Clear trims") {
+                    let before = settings
+                    clearedTrims = Dictionary(uniqueKeysWithValues: labels.indices.map { ($0, before.lane($0).trimDB) })
+                    apply(RoutedWayLimiterRow.clearingProgrammeTrims(count: labels.count, settings: before))
+                }
+                .accessibilityIdentifier("dynamics.routedWayLimiters.clearTrims")
+            }
+        } else if let clearedTrims, !labels.isEmpty {
+            trimLine(RoutedWayLimiterRow.trimsClearedText) {
+                Button("Undo") {
+                    apply(RoutedWayLimiterRow.restoringTrims(clearedTrims, count: labels.count, settings: settings))
+                    self.clearedTrims = nil
+                }
+                .accessibilityLabel("Undo clearing the trims")
+                .accessibilityIdentifier("dynamics.routedWayLimiters.undoClearTrims")
+            }
+        }
+    }
+
+    private func trimLine(_ text: String, @ViewBuilder button: () -> some View) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(text).font(DesignType.caption.font).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            button().fixedSize()
         }
     }
 

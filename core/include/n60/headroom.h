@@ -1,13 +1,19 @@
 /*
  * libn60core headroom maths (E9 S6, design note 10). Offline design maths: nothing here runs on an audio callback.
  * Allocation: the function allocates scratch on the calling (control or worker) thread. Realtime: not for an audio
- * callback. Latency: not applicable. Sample rate: any rate; the grid stops at 0.45 * fs. Channels: one output per
- * call. Deterministic: fixed grid, fixed summation order, no threads, no randomness; results use the platform libm.
+ * callback. Latency: not applicable. Sample rate: any rate; the grid stops at 0.45 * fs, band centres count up to fs / 2. Channels: one output per
+ * call. Deterministic: a grid fixed by the input, fixed summation order, no threads, no randomness; results use the platform libm.
  *
  * What it computes. For one output lane it evaluates the composite magnitude, on a 1/48-octave grid from 10 Hz to
  * 0.45 fs, of everything that can reach that lane, for a full-scale input on every source, and returns the peak
  * gain, the frequency of the peak and the true-peak margin. The caller (Swift, E9 S7) fills the description from
  * the stage descriptors it already publishes.
+ *
+ * Narrow bands (v7, E38 S45, G173). A grid point can miss the top of a narrow boost (+12 dB at Q 20 read 1 dB low), so
+ * n60_headroom_evaluate and n60_headroom_evaluate_injected also look at the centre frequency of every EQ and Dynamic EQ band
+ * and of every biquad's pole pair, then close in on the 4 highest local maxima within 3 dB of the highest (bands that overlap
+ * peak between their centres). The figures can only rise by this. n60_headroom_weighted_level keeps the plain grid, on which
+ * every point has the same weight.
  *
  * Model. An output has one or more paths (a program lane, or each lane a bass manager redirects into a sub) and an
  * optional tail chain after the sum (sub EQ, output gain). Each path is a chain of stages with a complex response
@@ -16,7 +22,7 @@
  * (uncorrelated redirected lanes: +3.01 dB for two equal lanes). The Strict option makes every path coherent. The
  * sum is sqrt(|sum of coherent responses|^2 + sum of |power responses|^2).
  *
- * Stages. GAIN (signed linear gain; negative is polarity), PEQ (graph types 0..7, 4 params per section), BIQUAD
+ * Stages. GAIN (signed linear gain; negative is polarity), PEQ (graph types 0..8 and the matched 16..20, 23, 24; 4 params per section), BIQUAD
  * (raw coefficients, for crossovers), DELAY (integer frames), FIR (any convolver stage: program, room, speaker IR,
  * driver; direct DFT of the taps, so any length to 262,144), DYN_EQ (graph parameter layout, each band at its
  * maximum static plus boost gain; a tilt band is a low shelf at -g/2 and a high shelf at +g/2), COMPRESSOR (its
@@ -35,7 +41,7 @@
 extern "C" {
 #endif
 
-#define N60_HEADROOM_ABI_VERSION 6 /* 6 (E38 S41, G166): n60_headroom_mimo_weights, n60_headroom_evaluate_injected; 5 (E21 S15 part 3n, G119): n60_headroom_two_band_taps, n60_headroom_deviation_biquad; 4 (E12 S28b1): n60_headroom_weighted_level; 3 (E19 S5): MIMO term and budget; 2 (E9 S7b): N60_HEADROOM_STAGE_LINKWITZ */
+#define N60_HEADROOM_ABI_VERSION 7 /* 7 (E38 S45, G173): band centres and refined peaks, N60_HEADROOM_STAGE_DEVIATION; 6 (E38 S41, G166): n60_headroom_mimo_weights, n60_headroom_evaluate_injected; 5 (E21 S15 part 3n, G119): n60_headroom_two_band_taps, n60_headroom_deviation_biquad; 4 (E12 S28b1): n60_headroom_weighted_level; 3 (E19 S5): MIMO term and budget; 2 (E9 S7b): N60_HEADROOM_STAGE_LINKWITZ */
 
 #define N60_HEADROOM_OK 0
 #define N60_HEADROOM_ERR_ARGUMENT (-1) /* null pointer, bad struct size, bad rate or count */
@@ -48,12 +54,13 @@ extern "C" {
 #define N60_HEADROOM_MAX_FRACTION 0.45 /* of the sample rate */
 
 #define N60_HEADROOM_STAGE_GAIN 1u     /* params[0] = linear gain (negative inverts polarity); count 1 */
-#define N60_HEADROOM_STAGE_PEQ 2u      /* 4 per section: type 0..7, Hz, dB, Q; count 4..64 */
+#define N60_HEADROOM_STAGE_PEQ 2u      /* 4 per section: type 0..8, 16..20, 23 or 24, Hz, dB, Q; count 4..64 */
 #define N60_HEADROOM_STAGE_BIQUAD 3u   /* 5 per section: b0 b1 b2 a1 a2 (a0 = 1), cascade; count 5..40 */
 #define N60_HEADROOM_STAGE_DELAY 4u    /* params[0] = frames (>= 0); count 1 */
 #define N60_HEADROOM_STAGE_FIR 5u      /* taps (floats) in the `taps` pointer; tap_count 1..262144 */
 #define N60_HEADROOM_STAGE_DYN_EQ 6u   /* params as the graph's Dynamic EQ: [0] linked, then 15 per band; 16, 31, ... */
 #define N60_HEADROOM_STAGE_LINKWITZ 8u /* params f0 Hz, Q0, fp Hz, Qp (the XOVER stage's transform, designed in double); count 4 */
+#define N60_HEADROOM_STAGE_DEVIATION 9u /* one biquad in deviation form (n60_headroom_deviation_biquad), rebuilt in double; count 5 (v7) */
 #define N60_HEADROOM_STAGE_COMPRESSOR 7u /* graph Compressor params; uses [5] make-up dB; count >= 6 */
 
 #define N60_HEADROOM_COMBINE_COHERENT 0u
@@ -89,11 +96,11 @@ typedef struct n60_headroom_output {
 
 typedef struct n60_headroom_result {
     uint32_t struct_size;    /* sizeof(n60_headroom_result); set by the caller */
-    double peak_gain_db;     /* highest composite gain on the grid */
+    double peak_gain_db;     /* highest composite gain found */
     double peak_hz;          /* where it occurs */
     double true_peak_margin_db; /* N60_HEADROOM_TRUE_PEAK_MARGIN_DB */
     double required_trim_db; /* max(0, peak + margin - ceiling_db): the attenuation that keeps a full-scale input under the ceiling */
-    uint32_t grid_points;
+    uint32_t grid_points;    /* grid frequencies plus band centres looked at (v7); refinement steps are not counted */
 } n60_headroom_result;
 
 uint32_t n60_headroom_abi_version(void);
@@ -168,7 +175,8 @@ int n60_headroom_two_band_taps(const float *params, uint32_t param_count, float 
 
 /*
  * A biquad in the E23 S1b deviation form (graph.h PEQ type 9 with a flag set: n0, n1, n2 numerator deviations and d0,
- * d1 denominator deviations) as direct-form coefficients b0, b1, b2, a1, a2 (a0 = 1), rebuilt in double:
+ * d1 denominator deviations) as direct-form coefficients b0, b1, b2, a1, a2 (a0 = 1), rebuilt in double and rounded to
+ * float. Float loses a corner of a few tens of Hz at high rates; a headroom chain uses N60_HEADROOM_STAGE_DEVIATION instead:
  *     b0 = n0 + n1 + n2, b1 = -n1 - 2 n2, b2 = n2, a1 = d1 + 2 d0 - 2, a2 = 1 - d0 - d1.
  * Returns N60_HEADROOM_OK, or N60_HEADROOM_ERR_ARGUMENT for a null pointer.
  */

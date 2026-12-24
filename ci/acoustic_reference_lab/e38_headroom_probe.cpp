@@ -5,8 +5,10 @@
 //        peak at 1 kHz); a Quiet Zone feed of full scale adds to it at -12 dB. All tones are 1 kHz, in phase.
 // silent A room treatment plays on a side whose own programme is off. The other side's EQ peaks (+12 dB) at 1,200 Hz, above the
 //        1,000 Hz where the design check stops and below the treatment's upper limit.
+// narrow (E38 S45, G173) A narrow +12 dB Equalizer boost halfway between two points of the estimate's 1/48-octave grid.
 // Lines: way <rate> <case> <estimate dB> <rendered dB>
 //        silent <rate> <tone Hz> <estimate dB> <rendered dB>
+//        narrow <rate> <Hz> <Q> <estimate dB> <rendered dB at that frequency>
 // The Python driver holds the independent model and the limits.
 #include <algorithm>
 #include <cmath>
@@ -151,10 +153,32 @@ static int silent(double rate) {
     return 0;
 }
 
+static int narrow(double rate) {
+    for (double near : {100.0, 1000.0, 5000.0}) {
+        // The band and the tone sit on the same float frequency, 0.5 of a grid step from either neighbour.
+        const float hz = (float)(N60_HEADROOM_MIN_HZ * std::exp2((std::floor(48.0 * std::log2(near / N60_HEADROOM_MIN_HZ)) + 0.5) / 48.0));
+        for (float q : {4.0f, 10.0f, 20.0f}) {
+            const std::vector<float> eq = {0, hz, 12, q};
+            const std::vector<n60_stage_desc> stages = {graphStage(N60_STAGE_PEQ, 1, 0, 0, eq)};
+            double rendered = 0;
+            if (!render(rate, stages, 1, 1, 0, hz, 1.2, &rendered)) return 7;
+            const std::vector<n60_headroom_stage> chain = {modelStage(N60_HEADROOM_STAGE_PEQ, eq)};
+            const std::vector<n60_headroom_path> paths = {{N60_HEADROOM_COMBINE_COHERENT, 1, chain.data()}};
+            const n60_headroom_output own = modelOutput(rate, paths, {});
+            n60_headroom_result r{};
+            r.struct_size = sizeof r;
+            if (n60_headroom_evaluate(&own, &r) != N60_HEADROOM_OK) return 8;
+            std::printf("narrow %.0f %.6f %.0f %.6f %.6f\n", rate, (double)hz, (double)q, r.peak_gain_db, rendered);
+        }
+    }
+    return 0;
+}
+
 int main() {
     for (double rate : kRates) {
         if (const int rc = way(rate)) return rc;
         if (const int rc = silent(rate)) return rc;
+        if (const int rc = narrow(rate)) return rc;
     }
     return 0;
 }
