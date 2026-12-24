@@ -794,6 +794,28 @@ final class HeadroomCoverageTests: XCTestCase {
         }
     }
 
+    /// S46: on strong hits the rider may make the advice more cautious (G184), never less, and never past the peak itself.
+    func testTheGainRiderNeverMakesTheAdviceSmallerOnStrongHits() throws {
+        for rate in Self.rates {
+            var advice: [Double] = []
+            for rider in [false, true] {
+                let host = try limited(rate: rate, independent: false, rider: rider, ceilingDB: -10)
+                defer { host.release() }
+                host.beginLimiterObservation()
+                var evidence = HeadroomAssistantEvidence()
+                for hit in 1...12 {
+                    _ = try render(host, rate: rate, hz: 997, seconds: 0.125, amplitudes: [0.1, 0.85])
+                    evidence.ingest(try XCTUnwrap(host.updatedLimiterObservation()), elapsedSeconds: Double(hit) + 5)
+                    _ = try render(host, rate: rate, hz: 997, seconds: 0.375, amplitudes: [0.1, 0.1])
+                }
+                advice.append(HeadroomAssistantRecommendation.make(evidence: evidence, currentHeadroomAttenuationDB: 0).additionalAttenuationDB)
+            }
+            XCTAssertGreaterThan(advice[0], 0.5, "at \(rate)")
+            XCTAssertGreaterThanOrEqual(advice[1], advice[0] - 0.1, "at \(rate)")
+            XCTAssertLessThanOrEqual(advice[1], db(0.85) + 10 + 0.2, "at \(rate)")
+        }
+    }
+
     // MARK: Engine sessions (G176)
 
     private final class PassRack: AudioUnitLiveRackStageProcessing {

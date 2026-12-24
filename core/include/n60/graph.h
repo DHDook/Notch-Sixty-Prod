@@ -1380,7 +1380,7 @@ typedef struct n60_dynamics_readback {
     float riderMaxDb;         /* its largest value since the previous read; reset by the read */
     float sustainedNowDb;     /* the limiter's sustained reduction (>= 0 dB, 1 s follower) at the end of the last block (not reset) */
     float inTruePeakPreRider; /* PROTECTION: inTruePeak with the rider's attenuation taken out again (each block's peak raised by the most the rider took in that block), linear; equals inTruePeak while the rider is idle; reset by the read */
-    float sustainedPreRiderDb; /* sustainedNowDb plus the part of the rider's attenuation the recent programme needed to stay under the ceiling: about what the limiter would have to hold without the rider; equals sustainedNowDb while the rider is idle (not reset) */
+    float sustainedPreRiderDb; /* sustainedNowDb plus the part of the rider's attenuation the recent programme needed to stay under the ceiling: about what the limiter would hold without the rider on steady programme, and more than that on pulsed programme, because the share follows recent peaks (E38 G184); equals sustainedNowDb while the rider is idle (not reset) */
 } n60_dynamics_readback;
 /* A caller whose structSize is the v65 size (offsetof(n60_dynamics_readback, boostNowDb)) or the v66 size (offsetof(n60_dynamics_readback,
  * riderNowDb)) is still accepted and reads as before; the later fields are then not written. */

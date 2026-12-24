@@ -807,7 +807,7 @@ graduated in its last slice, and is added to this section by its first slice PR.
   - [x] S44 `e38/measured-headroom-all-outputs` (G169): Measured headroom covers every independent output and gives a true message on non-stereo sessions
   - [x] S45 `e38/headroom-narrow-peaks` (G173, G174, G177): narrow EQ boosts never read too low in the headroom estimate; a multichannel export names a loaded Audio Unit rack
   - [x] S46 `e38/limiter-readback` (needs-owner: graph readback; G172, G175, G176, G178, G179): Gain Rider and sustained-limiter amounts are read back and shown; Measured headroom works with the rider on; no sound changes
-  - [ ] S47 `e38/rider-release` (needs-owner; G180 to G183): the rider lets go slowly when switched off and starts at every rate and speed; Dynamics live values in multichannel and crossover sessions; one reader of the hard limit no longer hides events from another
+  - [ ] S47 `e38/rider-release` (needs-owner; G180 to G184): the rider lets go slowly when switched off and starts at every rate and speed; Dynamics live values in multichannel and crossover sessions; one reader of the hard limit no longer hides events from another; the same headroom advice with the rider on for music with strong hits
   - I13 Dashboard events banner (owner, 12 Dec 2026; `docs/epics/E38.md`)
     - [x] S26 `e38/dashboard-events-dismiss` (low-risk): the "events in the last day" banner can be dismissed until a newer event arrives; action banners unchanged
   - I10 Compressor Mix, upward compression and Expander presets (owner admitted, 8 Dec 2026; `docs/epics/E38.md` I10)
