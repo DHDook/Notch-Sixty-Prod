@@ -531,6 +531,93 @@ final class E39SetupChangeFlowTests: XCTestCase {
         XCTAssertEqual(seen(app), before)
     }
 
+    /// After the group is left, Next again compiles from the setup before the run, which has no calibration. The levels in use
+    /// stay, through 2 and 3 channels, and an Alignment of this run stays too.
+    func testNextAgainAfterLeavingAGroupNeverGetsLouder() async throws {
+        for aligned in [false, true] {
+            try reset()
+            let label = "aligned \(aligned)"
+            let app = try launch()
+            try await prepare(.tunedGroup, app)
+            let before = seen(app)
+            choose(.oneDevice, app, label)
+            app.model.next()
+            XCTAssertEqual(app.model.step, .microphone, "\(label): \(app.model.message ?? "")")
+            if aligned {
+                var profile = try XCTUnwrap(app.engine.outputDeviceProfileConfiguration)
+                var left = SemanticSpeakerCalibration(), sub = try XCTUnwrap(profile.subwooferAssignments[0].calibration)
+                left.trimDB = -6
+                sub.gainDB = -14
+                profile.speakerAssignments[0].calibration = left
+                profile.subwooferAssignments[0].calibration = sub
+                try app.profiles.replaceSelectedSystemOutputDeviceProfile(profile)
+            }
+            let left = aligned ? "-6.0 dB, 0.0 ms, false" : "0.0 dB, 0.0 ms, false", right = "-2.5 dB, 1.25 ms, false"
+            let sub = aligned ? "-14.0 dB, 0.0 ms, false" : "-7.0 dB, 0.0 ms, false"
+            XCTAssertEqual(levels(app), [left, right, sub], label)
+            app.model.back()
+            app.model.topologyPreset.crossoverHz = 100
+            app.model.next()
+            XCTAssertEqual(app.model.step, .microphone, "\(label): \(app.model.message ?? "")")
+            XCTAssertEqual(levels(app), [left, right, sub], "\(label): Next again")
+            for channels in [2, 3] {
+                app.model.back()
+                app.model.back()
+                XCTAssertEqual(app.model.step, .output, label)
+                app.model.chooseChannelCount(channels)
+                app.model.next()
+                if channels == 3 { app.model.chooseBass(.dspToSubOutputs) }
+                app.model.next()
+                XCTAssertEqual(app.model.step, .microphone, "\(label), \(channels) channels: \(app.model.message ?? "")")
+                // A subwoofer that did not play in between has its level from before the run.
+                XCTAssertEqual(levels(app), [left, right] + (channels == 3 ? ["-7.0 dB, 0.0 ms, false"] : []),
+                               "\(label), \(channels) channels")
+            }
+            app.model.cancel()
+            XCTAssertEqual(seen(app), before, label)
+        }
+    }
+
+    /// One device's crossover comes back after a group, but not with a higher level than the group had in this run.
+    func testAnEarlierCrossoverComesBackWithTheLowerLevelsOfThisRun() async throws {
+        try reset()
+        let app = try launch()
+        var wiring = Self.twoWay()
+        wiring.speakers[1].ways[1].trimDB = -3
+        wiring.speakers[1].ways[1].delayMilliseconds = 0.5
+        try app.profiles.replaceSelectedSystemSpeakerRouting(wiring)
+        let live = SpeakerSetupState.capture(engine: app.engine, profiles: app.profiles)
+        var now = live
+        var group = wiring
+        for s in group.speakers.indices { for w in group.speakers[s].ways.indices { group.speakers[s].ways[w].trimDB = -9 } }
+        now.routing = .captured(group)
+        let back = try XCTUnwrap(try PlayedLevels(now: now, before: live).keeping(in: wiring, .stereo))
+        XCTAssertEqual(trims(back), [-9, -9, -9, -9])
+        let same = try PlayedLevels(now: live, before: nil).keeping(in: wiring, .stereo)
+        XCTAssertEqual(same, wiring, "what plays now stays as it is")
+    }
+
+    /// A refused write leaves the Speakers step in charge: no later step opens over a choice that is not in use.
+    func testALevelOneDeviceCannotHoldIsRefusedAndLaterStepsStayClosed() async throws {
+        try reset()
+        let app = try launch()
+        try await prepare(.tunedGroup, app)
+        var tuned = try XCTUnwrap(app.engine.speakerRoutingConfiguration)
+        tuned.speakers[2].ways[0].trimDB = -30
+        try app.profiles.replaceSelectedSystemSpeakerRouting(tuned)
+        let before = seen(app)
+        choose(.oneDevice, app, "limit")
+        app.model.next()
+        XCTAssertEqual(app.model.step, .topology)
+        XCTAssertTrue(app.model.message?.contains("Subwoofer 1 plays with a level of -30 dB") == true, app.model.message ?? "")
+        XCTAssertEqual(seen(app), before, "nothing changed")
+        XCTAssertTrue(app.model.speakersPending)
+        app.model.open(.microphone)
+        XCTAssertEqual(app.model.step, .topology)
+        app.model.cancel()
+        XCTAssertEqual(seen(app), before)
+    }
+
     /// What plays can differ from what is stored when setup opens. Cancel and Close give each back, also from another system.
     func testCancelGivesBackTheStoredSetupWhenAnotherOnePlayed() async throws {
         for closes in [false, true] {
@@ -875,6 +962,16 @@ final class E39SetupChangeFlowTests: XCTestCase {
         try Data(old.utf8).write(to: sessions.appendingPathComponent("session-\(id.uuidString).json"))
         app.model.begin(preset: .full)
         XCTAssertTrue(app.model.isRunning, app.model.message ?? "")
+        // It has no record of its crossover: what plays counts as chosen, and a change has to be used first.
+        XCTAssertEqual(app.model.topologyPreset.crossoverHz, wiring.setup.bass.value?.frequencyHz)
+        XCTAssertFalse(app.model.speakersPending)
+        app.model.open(.topology)
+        app.model.open(.microphone)
+        XCTAssertEqual(app.model.message, "Finish the steps before this one first.", "nothing is waiting for Next")
+        app.model.topologyPreset.crossoverHz += 20
+        app.model.open(.microphone)
+        XCTAssertTrue(app.model.message?.contains("Press Next on the Speakers step") == true, app.model.message ?? "")
+        XCTAssertEqual(app.model.step, .topology)
         app.model.cancel()
         XCTAssertTrue(app.model.restoreFailure?.contains("Wiring was left as it is now") == true, app.model.restoreFailure ?? "")
         XCTAssertTrue(app.model.earlierSettingsAreBack)

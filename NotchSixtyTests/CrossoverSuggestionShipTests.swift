@@ -144,6 +144,31 @@ final class CrossoverSuggestionShipTests: XCTestCase {
         }
     }
 
+    /// E39 S6g: with output groups available, Use counts as in use, so the later steps stay open.
+    func testUseLeavesTheLaterStepsOpenWithOutputGroups() async throws {
+        let flags = FeatureFlags()
+        flags.setEnabled(true, for: .multiDAC)
+        defer { flags.resetOverrides() }
+        let rig = try OfflineSetupRig(rate: 48_000, seats: 1)
+        defer { rig.tearDown() }
+        _ = try await driveToBassStep(rig, seats: 1)
+        let model = rig.model
+        var away = rig.engine.bassManagementConfiguration
+        away.frequencyHz = 140
+        try rig.profiles.replaceSelectedSystemBassManagement(away)
+        model.crossoverSuggestEnabled = true
+        model.computeBass()
+        await model.crossoverSuggestionTask?.value
+        XCTAssertTrue(model.crossoverSuggestion?.canUse == true, model.crossoverSuggestion?.text ?? "no line")
+        await model.useCrossoverSuggestion()
+        XCTAssertEqual(rig.engine.bassManagementConfiguration.frequencyHz, model.topologyPreset.crossoverHz)
+        XCTAssertEqual(model.choices.crossoverSlope, model.topologyPreset.slope)
+        model.open(.topology)
+        model.open(.measure)
+        XCTAssertEqual(model.step, .measure, model.message ?? "")
+        model.cancel()
+    }
+
     /// The Speakers page's Use writes the crossover through the arrangement path, and several seats still suggest.
     func testSpeakersPageUseMovesTheCrossover() async throws {
         let rig = try OfflineSetupRig(rate: 48_000)

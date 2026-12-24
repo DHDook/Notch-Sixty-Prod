@@ -152,14 +152,18 @@ extension SystemSetupFlowModel {
         }
         let live = SpeakerSetupState.capture(engine: engine, profiles: profiles)
         let liveGroup = live.group.value ?? nil
-        let played = [live, earlierSetup?.setup].compactMap { $0 }.map(Self.calibrations)
-        if group == nil, liveGroup != nil, arrangement.outputs.channelsInUse == 2 {
-            arrangement.stereoAlignment = Self.keeping(played, in: arrangement.stereoAlignment, on: device.uid)
+        let levels = PlayedLevels(now: live, before: earlierSetup?.setup)
+        let leader = group?.leaderUID ?? device.uid
+        let layout = arrangement.layout
+        let liveRouting = live.routing.value ?? nil
+        var oneDeviceRouting = group == nil ? keptRouting(on: leader, live: liveRouting, leavesGroup: liveGroup != nil) : nil
+        if oneDeviceRouting != liveRouting { oneDeviceRouting = try levels.keeping(in: oneDeviceRouting, layout) }
+        if group == nil, oneDeviceRouting?.enabled != true, arrangement.outputs.channelsInUse == 2 {
+            arrangement.stereoAlignment = try levels.keeping(in: arrangement.stereoAlignment, on: device.uid)
             flow.choices.arrangement = arrangement
         }
         let (compiled, state) = try SystemArrangementApplier.target(
             for: arrangement, base: base, topologyPreset: topologyPreset, allowsOutputGroups: true)
-        let leader = group?.leaderUID ?? device.uid
 
         var target = SpeakerSetupState()
         target.arrangement = .captured(arrangement)
@@ -168,13 +172,11 @@ extension SystemSetupFlowModel {
         let sameSingleDevice = group == nil && liveGroup == nil && (live.selectedOutputUID.value ?? nil) == leader
         target.associatedOutputUID = sameSingleDevice ? live.associatedOutputUID : .captured(leader)
         target.stereoAlignment = .captured(compiled.stereoAlignment)
-        let routing = group == nil
-            ? keptRouting(on: leader, live: live.routing.value ?? nil, leavesGroup: liveGroup != nil)
-            : Self.keeping(played, in: compiled.speakerRouting)
+        let routing = try group == nil ? oneDeviceRouting : levels.keeping(in: compiled.speakerRouting, layout)
         target.routing = .captured(routing)
         var bass = state.bassManagement
         var profile = state.outputDeviceProfile
-        if group == nil, liveGroup != nil { profile = Self.keeping(played, in: profile) }
+        if group == nil, routing?.enabled != true { profile = try levels.keeping(in: profile) }
         if group == nil, let routing, routing.enabled {
             // A kept crossover plays, not the profile: it decides the bass switch (G39), and the profile must fit it.
             bass.enabled = SpeakerSetupState.subLaneCount(routing) > 0
@@ -205,128 +207,6 @@ extension SystemSetupFlowModel {
             target.roomCorrectionCalibration = .captured(base.roomCorrectionCalibration)
         }
         return SpeakersChange(target: target, endsTrial: true, keepsCorrection: keeps)
-    }
-
-    // MARK: Trims that stay
-
-    /// The trim, delay and polarity one speaker or subwoofer plays with, in whichever form its setup holds them.
-    private struct PlayedCalibration {
-        var source: RoutingSource
-        var endpoint: PhysicalOutputEndpoint
-        var trimDB = 0.0
-        var delayMilliseconds = 0.0
-        var polarityInverted = false
-    }
-
-    private static func calibrations(of setup: SpeakerSetupState) -> [PlayedCalibration] {
-        if let routing = setup.routing.value ?? nil, routing.enabled {
-            return routing.speakers.filter { $0.ways.count == 1 }.map { speaker in
-                let way = speaker.ways[0]
-                return PlayedCalibration(
-                    source: speaker.source, endpoint: way.endpoint, trimDB: way.trimDB,
-                    delayMilliseconds: way.delayMilliseconds, polarityInverted: way.polarityInverted)
-            }
-        }
-        if let profile = setup.outputDeviceProfile.value ?? nil, profile.enabled {
-            let mains = profile.speakerAssignments.compactMap { main -> PlayedCalibration? in
-                guard let lane = lane(of: main.role, in: profile) else { return nil }
-                let own = main.calibration ?? SemanticSpeakerCalibration()
-                return PlayedCalibration(
-                    source: RoutingSource(kind: .program, index: lane), endpoint: main.destination, trimDB: own.trimDB,
-                    delayMilliseconds: own.delayMilliseconds, polarityInverted: own.polarityInverted)
-            }
-            return mains + profile.subwooferAssignments.map { sub in
-                let own = sub.calibration ?? PhysicalSubwooferCalibration()
-                return PlayedCalibration(
-                    source: RoutingSource(kind: .sub, index: Int(sub.index)), endpoint: sub.destination, trimDB: own.gainDB,
-                    delayMilliseconds: own.delayMilliseconds, polarityInverted: own.polarityInverted)
-            }
-        }
-        guard let uid = setup.selectedOutputUID.value ?? nil else { return [] }
-        let feeds = (setup.stereoAlignment.value ?? nil) ?? StereoBassAlignment()
-        return [feeds.left, feeds.right].enumerated().map { lane, feed in
-            PlayedCalibration(
-                source: RoutingSource(kind: .program, index: lane),
-                endpoint: PhysicalOutputEndpoint(deviceUID: uid, channelIndex: UInt32(lane)),
-                trimDB: feed.trimDB, delayMilliseconds: feed.delayMs, polarityInverted: feed.polarityInverted)
-        }
-    }
-
-    private static func lane(of role: OutputProgramRole, in profile: OutputDeviceProfileConfiguration) -> Int? {
-        profile.programLayout.roles.filter { $0 != .lowFrequencyEffects }.firstIndex(of: role)
-    }
-
-    /// A setup that joins or leaves a group is compiled without trims. A speaker keeps the ones it plays with, else the ones
-    /// from before the run, as one device's profile does, so pressing Next never makes an output louder; the Alignment step
-    /// replaces them. On another output only a trim that turns it down stays. Nil for a speaker that did not play.
-    private static func kept(
-        _ played: [[PlayedCalibration]], _ source: RoutingSource, at endpoint: PhysicalOutputEndpoint
-    ) -> PlayedCalibration? {
-        let own = played.compactMap { $0.first { $0.source == source } }
-        if let same = own.first(where: { $0.endpoint == endpoint }) { return same }
-        return own.first.map { PlayedCalibration(source: source, endpoint: endpoint, trimDB: min($0.trimDB, 0)) }
-    }
-
-    private static func keeping(
-        _ played: [[PlayedCalibration]], in compiled: SpeakerRoutingConfiguration?
-    ) -> SpeakerRoutingConfiguration? {
-        guard var routing = compiled else { return nil }
-        for s in routing.speakers.indices where routing.speakers[s].ways.count == 1 {
-            let way = routing.speakers[s].ways[0]
-            guard let kept = kept(played, routing.speakers[s].source, at: way.endpoint) else { continue }
-            routing.speakers[s].ways[0].trimDB = kept.trimDB
-            routing.speakers[s].ways[0].delayMilliseconds = kept.delayMilliseconds
-            routing.speakers[s].ways[0].polarityInverted = kept.polarityInverted
-        }
-        return routing
-    }
-
-    private static func keeping(
-        _ played: [[PlayedCalibration]], in compiled: OutputDeviceProfileConfiguration?
-    ) -> OutputDeviceProfileConfiguration? {
-        guard var profile = compiled, profile.enabled else { return compiled }
-        for i in profile.speakerAssignments.indices {
-            let main = profile.speakerAssignments[i]
-            guard let lane = lane(of: main.role, in: profile),
-                  let kept = kept(played, RoutingSource(kind: .program, index: lane), at: main.destination) else { continue }
-            var own = main.calibration ?? SemanticSpeakerCalibration()
-            own.trimDB = within(kept.trimDB, SemanticSpeakerCalibration.trimRangeDB)
-            own.delayMilliseconds = within(kept.delayMilliseconds, SemanticSpeakerCalibration.delayRangeMilliseconds)
-            own.polarityInverted = kept.polarityInverted
-            if main.calibration != nil || own != SemanticSpeakerCalibration() { profile.speakerAssignments[i].calibration = own }
-        }
-        for i in profile.subwooferAssignments.indices {
-            let sub = profile.subwooferAssignments[i]
-            guard let kept = kept(played, RoutingSource(kind: .sub, index: Int(sub.index)), at: sub.destination) else { continue }
-            var own = sub.calibration ?? PhysicalSubwooferCalibration()
-            own.gainDB = within(kept.trimDB, PhysicalSubwooferCalibration.gainRangeDB)
-            own.delayMilliseconds = within(kept.delayMilliseconds, PhysicalSubwooferCalibration.delayRangeMilliseconds)
-            own.polarityInverted = kept.polarityInverted
-            if sub.calibration != nil || own != PhysicalSubwooferCalibration() { profile.subwooferAssignments[i].calibration = own }
-        }
-        return profile
-    }
-
-    private static func keeping(
-        _ played: [[PlayedCalibration]], in stored: StereoBassAlignment?, on uid: String
-    ) -> StereoBassAlignment? {
-        var alignment = stored ?? StereoBassAlignment()
-        func feed(_ lane: Int) -> SpeakerFeedCalibration? {
-            let endpoint = PhysicalOutputEndpoint(deviceUID: uid, channelIndex: UInt32(lane))
-            return kept(played, RoutingSource(kind: .program, index: lane), at: endpoint).map {
-                SpeakerFeedCalibration(
-                    trimDB: within($0.trimDB, SpeakerFeedCalibration.trimRangeDB),
-                    delayMs: within($0.delayMilliseconds, SpeakerFeedCalibration.delayRangeMs),
-                    polarityInverted: $0.polarityInverted)
-            }
-        }
-        if let left = feed(0) { alignment.left = left }
-        if let right = feed(1) { alignment.right = right }
-        return stored == nil && alignment.isStandard ? nil : alignment
-    }
-
-    private static func within(_ value: Double, _ range: ClosedRange<Double>) -> Double {
-        min(max(value, range.lowerBound), range.upperBound)
     }
 
     /// The crossover one device keeps: the one that plays, or, when a group is left, the one from before it. A routing with
@@ -569,6 +449,14 @@ extension SystemSetupFlowModel {
         let pastSpeakers = flow.step.index > SystemSetupStep.topology.index
         guard pastSpeakers, settingsWereBack || flow.choices.keptMeasurements == true || !speakersAreInUse else {
             speakersPending = !pastSpeakers && flow.completed.contains(.topology)
+            if pastSpeakers, flow.choices.crossoverHz == nil {  // an older session: what plays is what it chose
+                let playing = SystemSetupTopologyPreset.current(from: profiles.captureSystemState())
+                if playing.topology != .stereo {
+                    (topologyPreset.crossoverHz, topologyPreset.slope, topologyPreset.phase) =
+                        (playing.crossoverHz, playing.slope, playing.phase)
+                }
+                noteCrossoverChoices()
+            }
             restoreKeptMeasurements()
             return finishResume()
         }
