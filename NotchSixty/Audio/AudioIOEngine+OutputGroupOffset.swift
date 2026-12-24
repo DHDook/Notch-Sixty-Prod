@@ -102,8 +102,9 @@ extension AudioIOEngine {
                 profile, after: publishingNothing(because: "start baselines do not reach the graph"))
         }
         if let message = evaluation.stopMessage {
+            let exposed = crossoverExposureWarning  // E39 S6h (G95): read while the crossover is still in use
             stop(cause: .other)
-            setLastError(message)
+            setLastError(exposed.map { "\(message) \($0)" } ?? message)
             return
         }
         if let warning = evaluation.warning { setLastError(warning) }

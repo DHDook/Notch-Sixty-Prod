@@ -51,6 +51,10 @@ struct ProductionSpeakersView: View {
         .onChange(of: undoState) { _, _ in
             if undoEnabled { history.observeEdit(describe: SpeakersPageEditState.describe) }
         }
+        // E39 S6h: a change that was undone because playback did not start again is no step to undo.
+        .onChange(of: profiles.setupChangeStatus) { _, status in
+            if undoEnabled, status.failure != nil { history.reset() }
+        }
         .undoRefusalBanner(clearsOnChangeOf: undoState)
         .onDisappear { history.clear() }
     }
@@ -63,6 +67,12 @@ struct ProductionSpeakersView: View {
 
     private func configureHistory() {
         guard undoEnabled else { return }
+        if FeatureFlags().isEnabled(.multiDAC) {
+            return history.configure(
+                undoManager: undoManager,
+                live: { undoState },
+                applyAsync: { target in try await SpeakersPageEditState.commit(target, engine: engine, profiles: profiles) })
+        }
         history.configure(
             undoManager: undoManager,
             live: { undoState },

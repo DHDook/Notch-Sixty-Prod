@@ -6,12 +6,19 @@ import SwiftUI
 /// Changing the format is allowed only while processing is stopped. One short row that wraps (`AGENTS.md` section 13).
 struct OutputFormatPicker: View {
     var engine: AudioIOEngine
+    /// One device of an output group (E39 S6h); nil is the selected output.
+    var deviceUID: String?
     var control: any OutputFormatControlling = CoreAudioOutputFormatControl()
     @State private var options: [OutputFormatOption] = []
     @State private var failed = false
 
+    private var device: AudioOutputDevice? {
+        guard let deviceUID else { return engine.selectedOutputDevice }
+        return engine.outputDevices.first { $0.uid == deviceUID }
+    }
+
     var body: some View {
-        let device = engine.selectedOutputDevice
+        let device = device
         Group {
             if FeatureFlags().isEnabled(.autoDither), let device, !options.isEmpty {
                 let current = OutputFormatChoicePolicy.selected(in: options, formats: device.physicalFormats)
@@ -41,12 +48,12 @@ struct OutputFormatPicker: View {
                 }
             }
         }
-        .task(id: engine.selectedOutputDevice?.uid) { reload() }
-        .onChange(of: engine.selectedOutputDevice) { reload() }
+        .task(id: device?.uid) { reload() }
+        .onChange(of: device) { reload() }
     }
 
     private func reload() {
-        guard FeatureFlags().isEnabled(.autoDither), let device = engine.selectedOutputDevice else { options = []; return }
+        guard FeatureFlags().isEnabled(.autoDither), let device else { options = []; return }
         options = OutputFormatChoicePolicy.choices(available: control.options(deviceID: device.deviceID), nominalRate: device.nominalSampleRate)
     }
 }
