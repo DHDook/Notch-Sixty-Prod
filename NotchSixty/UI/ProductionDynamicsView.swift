@@ -20,15 +20,23 @@ struct ProductionDynamicsView: View {
     private let enhanced = FeatureFlags().isEnabled(.eqPageEnhancements)
     /// E33 S4: switches to the Equalizer page; the band is passed through `EQBandFocusRequest`.
     var openEqualizer: (() -> Void)? = nil
+    /// E38 S43: a headroom link asked for the Output headroom card (in the Limiter's editor).
+    var revealOutputHeadroom = false
+    var onRevealTaken: () -> Void = {}
+    @State private var scrollToOutputHeadroom = false
+    private static let outputHeadroomAnchor = "dynamics.outputHeadroom"
 
     /// `initialModule` is the processor the page opens on (the compressor by default); the page harness opens the others.
     init(engine: AudioIOEngine, reference: ProductionReferenceNavigator? = nil, profiles: ProductProfileController? = nil,
          openEqualizer: (() -> Void)? = nil, initialModule: ProductionDynamicsModule = .compressor,
-         restoreAdvancedOpen: Bool = false) {
+         restoreAdvancedOpen: Bool = false, revealOutputHeadroom: Bool = false,
+         onRevealTaken: @escaping () -> Void = {}) {
         self.engine = engine
         self.reference = reference
         self.profiles = profiles
         self.openEqualizer = openEqualizer
+        self.revealOutputHeadroom = revealOutputHeadroom
+        self.onRevealTaken = onRevealTaken
         _selectedModule = State(initialValue: initialModule)
         _restoreAdvancedOpen = State(initialValue: restoreAdvancedOpen)
     }
@@ -61,25 +69,25 @@ struct ProductionDynamicsView: View {
                         .frame(width: 300)
                         .frame(maxHeight: .infinity)
 
-                    ScrollView {
-                        moduleEditor
-                            .padding(.horizontal, DesignSpacing.xs.pt)
-                    }
+                    editorScroll
                     .frame(minWidth: 440, idealWidth: 440, maxWidth: .infinity, maxHeight: .infinity)
                 }
                 VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
                     moduleNavigator
                         .frame(height: 220)
 
-                    ScrollView {
-                        moduleEditor
-                            .padding(.horizontal, DesignSpacing.xs.pt)
-                    }
+                    editorScroll
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .frame(maxHeight: .infinity)
         }
+        }
+        .onChange(of: revealOutputHeadroom, initial: true) { _, requested in
+            guard requested else { return }
+            selectedModule = .limiter
+            scrollToOutputHeadroom = true
+            onRevealTaken()
         }
         .onAppear {
             configureHistory()
@@ -91,6 +99,23 @@ struct ProductionDynamicsView: View {
             history.clear()
             if let grAttachment { GainReductionMonitor.shared(for: engine).detach(grAttachment) }
             grAttachment = nil
+        }
+    }
+
+    /// The selected processor's editor. A pending Output headroom request scrolls to the card once it is laid out.
+    private var editorScroll: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                moduleEditor
+                    .padding(.horizontal, DesignSpacing.xs.pt)
+            }
+            .task(id: scrollToOutputHeadroom) {
+                guard scrollToOutputHeadroom else { return }
+                try? await Task.sleep(for: .milliseconds(50))
+                guard !Task.isCancelled else { return }
+                proxy.scrollTo(Self.outputHeadroomAnchor, anchor: .top)
+                scrollToOutputHeadroom = false
+            }
         }
     }
 
@@ -964,6 +989,7 @@ struct ProductionDynamicsView: View {
                 engine: engine, settings: configuration.outputProtection ?? OutputProtectionSettings(),
                 apply: { next in update { $0.outputProtection = next == OutputProtectionSettings() ? nil : next } },
                 programLimiterOn: configuration.limiter.enabled)
+                .id(Self.outputHeadroomAnchor)
         }
     }
 
@@ -1575,7 +1601,7 @@ struct ProductionOutputProtectionSection: View {
     private var headroomControls: some View {
         VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
             HStack {
-                Text("Headroom").font(.subheadline.weight(.medium))
+                Text(HeadroomNaming.output).font(.subheadline.weight(.medium)).textSelection(.enabled)
                 Spacer()
                 Button("Apply") {
                     undoSettings = settings
@@ -1589,6 +1615,11 @@ struct ProductionOutputProtectionSection: View {
                 .disabled(undoSettings == nil)
                 .accessibilityLabel("Undo headroom trims")
             }
+            Text(HeadroomNaming.outputLine)
+                .font(DesignType.caption.font)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
             Toggle("Strict (assume redirected bass adds coherently)", isOn: Binding(
                 get: { settings.headroomStrict },
                 set: { value in var next = settings; next.headroomStrict = value; apply(next) }

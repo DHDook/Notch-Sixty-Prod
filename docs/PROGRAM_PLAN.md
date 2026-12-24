@@ -803,6 +803,8 @@ graduated in its last slice, and is added to this section by its first slice PR.
   - [x] S40 `e38/zero-volume-start` (needs-owner: stereo translation; G165, owner bug report): starting, playing, muting and full balance at a gain of 0 are silence, not "gain out of range"; bench in E22 S4 'E38 G165'
   - [x] S41 `e38/headroom-injection-estimate` (needs-owner; G166): headroom estimate adds Quiet Zone and routed treatment injections at their own level
   - [ ] S42 `e38/headroom-quiet-zone-feed` (G167, G168): the headroom estimate reads through the app's own Quiet Zone feed instead of saying incomplete, and routed outputs get headroom rows
+  - [ ] S43 `e38/headroom-labels` (owner, 23 Dec 2026; built, open G170): EQ, Output and Measured headroom get distinct names, one coverage line each, and links from the first and third to the Output headroom card; no figure changes
+  - [ ] S44 `e38/measured-headroom-all-outputs` (G169): Measured headroom covers every independent output and gives a true message on non-stereo sessions
   - I13 Dashboard events banner (owner, 12 Dec 2026; `docs/epics/E38.md`)
     - [x] S26 `e38/dashboard-events-dismiss` (low-risk): the "events in the last day" banner can be dismissed until a newer event arrives; action banners unchanged
   - I10 Compressor Mix, upward compression and Expander presets (owner admitted, 8 Dec 2026; `docs/epics/E38.md` I10)

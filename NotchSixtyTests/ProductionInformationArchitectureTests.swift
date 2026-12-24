@@ -1806,7 +1806,7 @@ final class ProductionInformationArchitectureTests: XCTestCase {
             "conservative listening level",
             "needs mapping",
             "start processing",
-            "headroom assistant",
+            "measured headroom",
             "content preset",
             "a/b",
             "measurement lab",

@@ -305,6 +305,8 @@ final class ProductionNavigation: ObservableObject {
     @Published var measureSection: ProductionMeasureSection = .speakerLab
     /// E12 S12: a Dashboard link to a Meters page; the Meters view takes it once and clears it.
     @Published var requestedMetersPage: ProductionMetersPage?
+    /// E38 S43: a headroom link asks for the Output headroom card; the Dynamics page takes it once and clears it.
+    @Published var requestedOutputHeadroom = false
     /// E12 S29: the "Set Up My System…" menu command asks for the guided setup; the root view takes it once and clears it.
     @Published var requestedGuidedSetup: SystemSetupPreset?
 
@@ -315,6 +317,11 @@ final class ProductionNavigation: ObservableObject {
         if let calibrate = destination.calibrateSection { calibrateSection = calibrate }
         selection = destination.section
     }
+
+    func openOutputHeadroom() {
+        requestedOutputHeadroom = true
+        navigate(to: .dynamics)
+    }
 }
 
 /// The Dynamics page as the window shows it: the page with the message of a refused undo above it (E31 G35).
@@ -323,9 +330,12 @@ struct ProductionDynamicsPage: View {
     let reference: ProductionReferenceNavigator
     let profiles: ProductProfileController
     let openEqualizer: () -> Void
+    var navigation: ProductionNavigation? = nil
 
     var body: some View {
-        ProductionDynamicsView(engine: engine, reference: reference, profiles: profiles, openEqualizer: openEqualizer)
+        ProductionDynamicsView(engine: engine, reference: reference, profiles: profiles, openEqualizer: openEqualizer,
+                               revealOutputHeadroom: navigation?.requestedOutputHeadroom ?? false,
+                               onRevealTaken: { navigation?.requestedOutputHeadroom = false })
             .undoRefusalBanner(clearsOnChangeOf: engine.dynamicsConfiguration)
     }
 }
@@ -474,6 +484,7 @@ struct ProductionRootView: View {
         .frame(minWidth: minimumWindowWidth, minHeight: 680)
         .environment(\.openSignalPath, openSignalPathAction)
         .environment(\.openUpmixer, openUpmixerAction)
+        .outputHeadroomLinks(navigation)
         .environment(\.deviceOffsetStore, { [profiles = product.profiles] table in profiles.storeDeviceOffsets(table) })
         .environment(\.speaker3DCalibration, product.multichannelCalibration)
         .task {
@@ -665,7 +676,7 @@ struct ProductionRootView: View {
         case .dynamics:
             ProductionDynamicsPage(
                 engine: engine, reference: product.reference, profiles: product.profiles,
-                openEqualizer: { navigation.navigate(to: .equalizer) })
+                openEqualizer: { navigation.navigate(to: .equalizer) }, navigation: navigation)
         case .playbackAdaptation:
             ProductionPlaybackAdaptationView(
                 engine: engine, ambient: product.ambientCompensation, quietZone: product.activeQuietZone,

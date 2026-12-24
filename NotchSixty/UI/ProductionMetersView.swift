@@ -273,7 +273,7 @@ struct ProductionMetersView: View {
         .task(id: "\(engine.lifecycleState.rawValue)|\(page.rawValue)|\(spectrumMode.rawValue)|\(spectrogramWindow.rawValue)|\(analysisViewCode)|\(analysisPairCode)|\(transportMeterSnapshot?.kind.rawValue ?? "stereo")") {
             await runVisiblePageLoop()
         }
-        .designMessage("Headroom Assistant", message: $assistantCommandError)
+        .designMessage(HeadroomNaming.measured, message: $assistantCommandError)
     }
 
     private var header: some View {
@@ -668,15 +668,17 @@ struct ProductionMetersView: View {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
                     Label(
-                        "Headroom Assistant",
+                        HeadroomNaming.measured,
                         systemImage: "gauge.with.dots.needle.50percent"
                     )
                     .font(DesignType.sectionTitle.font)
-                    Text(
-                        "Observe a representative loud passage and estimate whether the existing Headroom Attenuation needs more reserve."
-                    )
+                    .textSelection(.enabled)
+                    Text(HeadroomNaming.measuredLine)
                     .font(DesignType.caption.font)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    OutputHeadroomLink(engine: engine, identifier: "meters.measuredHeadroom.outputLink")
                 }
                 Spacer()
                 Text(headroomAssistantPhaseLabel)
