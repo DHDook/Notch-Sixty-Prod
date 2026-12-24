@@ -344,11 +344,38 @@ final class HeadroomCoverageTests: XCTestCase {
         XCTAssertTrue(cleared.independent)
     }
 
+    /// The buttons a hosted view shows, with their own actions and frames. SwiftUI draws them without AppKit controls, and a
+    /// mouse event only lands when the window fits the display and the app is active, which a CI Mac does not promise. This
+    /// style looks like the default one and hands out each button's real trigger, so no screen is involved.
+    @MainActor private final class ShownButtons {
+        struct Entry { var press: () -> Void; var frame = CGRect.null }
+        var entries: [UUID: Entry] = [:]
+    }
+
+    private struct RecordingButtonStyle: PrimitiveButtonStyle {
+        var shown: ShownButtons
+        func makeBody(configuration: Configuration) -> some View { Recorded(shown: shown, configuration: configuration) }
+
+        private struct Recorded: View {
+            var shown: ShownButtons
+            var configuration: PrimitiveButtonStyleConfiguration
+            @State private var id = UUID()
+
+            var body: some View {
+                let _ = shown.entries[id, default: .init(press: {})].press = configuration.trigger
+                Button(configuration)
+                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }, action: { shown.entries[id]?.frame = $0 })
+                    .onDisappear { shown.entries[id] = nil }
+            }
+        }
+    }
+
     /// The line as the card shows it, on the engine's own settings: Clear, Undo, and a fit at both sizes (AGENTS.md section 13).
     func testTheTrimsCanBeClearedAndPutBack() throws {
         struct Host: View {
             var engine: AudioIOEngine
             var profiles: ProductProfileController
+            var shown: ShownButtons
             var body: some View {
                 VStack { // as in the card: the page keeps its width while the line shows nothing
                     RoutedProgrammeTrimsLine(
@@ -361,6 +388,7 @@ final class HeadroomCoverageTests: XCTestCase {
                     Spacer()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .buttonStyle(RecordingButtonStyle(shown: shown))
             }
         }
         let policy = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: [])).dynamicsConfiguration
@@ -375,34 +403,29 @@ final class HeadroomCoverageTests: XCTestCase {
             settings.set(.init(trimDB: -3), at: 1)
             c.outputProtection = settings
             try engine.replaceDynamicsConfiguration(c)
-            let page = HostedPage(Host(engine: engine, profiles: profiles), size: CGSize(width: width, height: 200))
-            page.window.orderFront(nil) // a click needs a window on screen
-            defer { page.window.orderOut(nil) }
-            page.settle()
-            /// SwiftUI draws the button itself, so it is clicked where it has to be: at the right edge, inside the page.
-            func clickTheButton() {
-                guard let text = page.selectableTexts.first?.view else { return XCTFail("no text") }
-                let line = text.convert(text.bounds, to: page.hosting)
-                let point = page.hosting.convert(CGPoint(x: width - 25, y: line.midY), to: nil)
-                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                    guard let event = NSEvent.mouseEvent(
-                        with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                        windowNumber: page.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { continue }
-                    page.window.sendEvent(event)
-                    page.settle(0.1)
-                }
+            let shown = ShownButtons()
+            let page = HostedPage(Host(engine: engine, profiles: profiles, shown: shown), size: CGSize(width: width, height: 200))
+            /// Presses the one button the line shows, after checking that it is laid out inside the page, right of the text.
+            func pressTheButton() throws {
+                XCTAssertFalse(page.window.isVisible, "nothing here may need a window on screen")
+                XCTAssertEqual(shown.entries.count, 1)
+                let button = try XCTUnwrap(shown.entries.values.first), text = try XCTUnwrap(page.selectableTexts.first?.view)
+                XCTAssertGreaterThan(button.frame.width, 20)
+                XCTAssertGreaterThanOrEqual(button.frame.minX, text.convert(text.bounds, to: page.hosting).maxX)
+                XCTAssertTrue(page.hosting.bounds.contains(button.frame), "\(button.frame)")
+                button.press()
                 page.settle()
             }
             XCTAssertTrue(page.selectableTexts.contains { $0.text.contains("Left -4.0 dB, Right -3.0 dB") }, "\(page.selectableTexts.map(\.text))")
-            clickTheButton()
+            try pressTheButton()
             XCTAssertEqual(engine.dynamicsConfiguration.outputProtection?.lane(0), .init(ceilingDB: -2))
             XCTAssertEqual(engine.dynamicsConfiguration.outputProtection?.lane(1).trimDB, 0)
             XCTAssertEqual(page.selectableTexts.map(\.text), [RoutedWayLimiterRow.trimsClearedText])
-            clickTheButton()
+            try pressTheButton()
             XCTAssertEqual(engine.dynamicsConfiguration.outputProtection, settings, "Undo")
 
             // After a Clear, another change ends the offer, even when the values later come back to the cleared ones.
-            clickTheButton()
+            try pressTheButton()
             let after = try XCTUnwrap(engine.dynamicsConfiguration.outputProtection)
             XCTAssertEqual(page.selectableTexts.map(\.text), [RoutedWayLimiterRow.trimsClearedText])
             for next in [OutputProtectionSettings(), after] {
@@ -410,13 +433,14 @@ final class HeadroomCoverageTests: XCTestCase {
                 try engine.replaceDynamicsConfiguration(c)
                 page.settle()
                 XCTAssertEqual(page.selectableTexts.map(\.text), [], "no old Undo")
+                XCTAssertTrue(shown.entries.isEmpty)
             }
             c.outputProtection = settings
             try engine.replaceDynamicsConfiguration(c)
             page.settle()
 
             // Another preset with the very same settings ends it too: nothing else on the page changes then.
-            clickTheButton()
+            try pressTheButton()
             XCTAssertEqual(page.selectableTexts.map(\.text), [RoutedWayLimiterRow.trimsClearedText])
             let first = profiles.selectedContentPresetID
             _ = profiles.saveCurrentContentPreset(named: "Same settings")
@@ -424,6 +448,7 @@ final class HeadroomCoverageTests: XCTestCase {
             page.settle()
             XCTAssertEqual(engine.dynamicsConfiguration.outputProtection, after)
             XCTAssertEqual(page.selectableTexts.map(\.text), [], "the Undo belonged to the other preset")
+            XCTAssertTrue(shown.entries.isEmpty)
             c.outputProtection = settings
             try engine.replaceDynamicsConfiguration(c)
             page.settle()
