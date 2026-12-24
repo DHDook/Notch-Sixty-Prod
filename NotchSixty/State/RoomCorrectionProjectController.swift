@@ -247,6 +247,11 @@ final class RoomCorrectionProjectController: ObservableObject {
 
     private let aggregator = RoomCorrectionSpatialAggregator()
     private let designVerifier = RoomCorrectionDesignPredictionVerifier()
+    /// What `verifyOffMain` runs, on a detached task; a test replaces it to hold a verification (E10 G11).
+    var verifyDesign: @Sendable (RoomCorrectionDesign, [RoomCorrectionMeasurementPosition]) throws
+        -> RoomCorrectionDesignVerificationReport = {
+        try RoomCorrectionDesignPredictionVerifier().verify(design: $0, positions: $1)
+    }
 
     @Published private(set) var project: RoomCorrectionProject? {
         didSet {
@@ -296,6 +301,10 @@ final class RoomCorrectionProjectController: ObservableObject {
     /// E10 S11: with seat presets, strength changes run one after another; these are the ones that wait.
     var strengthChangeRunning = false
     var strengthWaiters: [CheckedContinuation<Void, Never>] = []
+    /// A raise from strength 0 that still has to switch the correction back on: only on the same visit to its Playback
+    /// System (`systemSwitchRevision`) and while no Off switch was used since (`roomCorrectionOffCount`).
+    struct StrengthResume: Equatable { var visit: Int, offCount: Int }
+    var strengthResume: StrengthResume?
     /// E10 S11: named seat weightings (`RoomCorrectionSeatPresets.swift`). A stored value so a test can set it.
     var seatPresetsEnabled = FeatureFlags().isEnabled(.seatPresets)
     /// True while a seat preset is designed or switched; a second action is refused.
@@ -919,11 +928,11 @@ final class RoomCorrectionProjectController: ObservableObject {
     }
 
     private func verifyOffMain(_ inputs: VerificationInputs) async throws -> RoomCorrectionDesignVerificationReport {
-        let verifier = designVerifier
+        let verify = verifyDesign
         verificationsInFlight += 1
         defer { verificationsInFlight -= 1 }
         return try await Task.detached(priority: .userInitiated) {
-            try verifier.verify(design: inputs.design, positions: inputs.positions)
+            try verify(inputs.design, inputs.positions)
         }.value
     }
 

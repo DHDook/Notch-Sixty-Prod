@@ -954,6 +954,8 @@ final class ProductProfileController: ObservableObject {
 
     /// E38 S29 (G124): counts system-profile switches that design off the main actor; a newer one supersedes an older.
     var systemSwitchRevision = 0
+    /// E10 S11: counts each Off from the page, the remote or strength 0, so a strength raise that still runs stays off after it.
+    var roomCorrectionOffCount = 0
     /// E10 S11: a snapshot's correction among the seat presets' stored designs, for the snapshot's system when it is being
     /// restored. Set by `ProductController`.
     var seatPresetSnapshotLookup: ((ConfigurationSnapshotCorrection, PlaybackSystemState?) -> SeatPresetSnapshotMatch?)?
@@ -2394,6 +2396,7 @@ final class ProductProfileController: ObservableObject {
         let restored = restoredSeatPresetCorrection
         var configuration = restored?.correction ?? systemProfiles[index].state.roomCorrection
         configuration.enabled = enabled
+        if !enabled { roomCorrectionOffCount += 1 }
         try replaceSelectedSystemRoomCorrection(
             configuration,
             calibrationSummary: restored?.summary ?? systemProfiles[index].state.roomCorrectionCalibration
