@@ -679,7 +679,7 @@ final class SetupSystemBindingTests: XCTestCase {
                 let trial = try XCTUnwrap(c.stored(c.own))
                 c.model.closeForLater()
                 var half: SystemSetupFlowModel? = reopened(c)
-                weak var gone = half
+                weak let gone = half
                 half?.begin()
                 let count = { [weak half] in
                     guard let choices = half?.choices else { return -1 }
