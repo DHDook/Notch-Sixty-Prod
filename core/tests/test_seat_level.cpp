@@ -1,6 +1,7 @@
 // E30 S4: the seat level maths at the eight standard rates. The closed-form loudness of the Setup noise equals what the
 // loudness meter reads from the generator stage; the calibration offset and the estimate are exact inverses; inputs outside
 // their ranges are refused.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -118,6 +119,23 @@ int main() {
     check(near(n60_measure_seat_contour_headroom_db(50, std::pow(10, -4 / 20.0), 80, 1, 12), 4.5), "master gain after the stage counts");
     check(n60_measure_seat_contour_headroom_db(50, 0, 80, 1, 12) == 0 && std::isnan(n60_measure_seat_contour_headroom_db(NAN, 1, 80, 1, 12))
           && std::isnan(n60_measure_seat_contour_headroom_db(50, 1.1, 80, 1, 12)), "contour headroom ranges");
+    // ABI v36: the level under the graph's own gain. Reference 80, strength 1, cap 12.
+    auto at = [](double seat, double gain, double other, double most, double master = 1, double boost = 12) {
+        return n60_measure_seat_level_at_stage_db(seat, gain, master, 80, 1, boost, other, most);
+    };
+    check(at(60, 0, 0, 0) == 60 && at(60, -6, 5, 0) == 54 && at(60, 4, 0, 0) == 64, "static gain moves the level, off reserves nothing");
+    // 30 dB under without the reserve: L = 50 - (80 - L) / 4, so L = 40 and the reserve is 10 dB, not 7.5.
+    check(near(at(50, 0, 0, 24), 40) && near(n60_measure_seat_contour_headroom_db(40, 1, 80, 1, 12), 10), "level and reserve agree");
+    check(near(at(50, 0, 6, 24), 32) && near(at(50, 0, 0, 6), 44), "the EQ's reserve counts, the limit holds");
+    check(near(at(20, 0, 0, 24), 8) && near(at(100, 0, 0, 24), 100), "the boost cap, and none above the reference");
+    for (double seat = 0; seat <= 140; seat += 7) for (double gain : {-20.0, 0.0, 9.0}) for (double other : {0.0, 7.5})
+        for (double most : {3.0, 12.0, 24.0}) for (double master : {0.05, 0.5, 1.0}) for (double boost : {6.0, 20.0}) {
+            const double level = at(seat, gain, other, most, master, boost);
+            const double reserve = std::min(most, other + n60_measure_seat_contour_headroom_db(level, master, 80, 1, boost));
+            check(near(level, std::clamp(seat + gain - reserve, 0.0, 140.0)), "the reserve computed from the level gives the level");
+        }
+    check(std::isnan(at(NAN, 0, 0, 24)) && std::isnan(at(50, NAN, 0, 24)) && std::isnan(at(50, 0, -1, 24)) && std::isnan(at(50, 0, 0, -1))
+          && std::isnan(at(50, 0, 0, INFINITY)) && std::isnan(at(50, 0, 0, 24, 1.1)), "level at the stage ranges");
     if (failures) return 1;
     std::puts("n60core seat level: ok");
     return 0;

@@ -100,7 +100,7 @@ extension AudioIOEngine {
         if !folds { try requireNoCrossoverAudition(inputs.bass) }
         let program = try makeUnifiedProgramDSP(
             sampleRate: rate, shape: shape, virtualSpeakers: false,
-            subwooferCount: Int(session.routePlan.subwooferCount), foldStereoCrossover: folds, inputs: inputs)
+            subwooferCount: Int(session.routePlan.subwooferCount), foldStereoCrossover: folds, inputs: inputs, routePlan: session.routePlan)
         var configuration: UnifiedGraphConfiguration
         if session.routePlan.isRouted {
             guard let activeRouting = routing ?? speakerRoutingConfiguration, activeRouting.enabled else {

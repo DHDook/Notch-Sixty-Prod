@@ -261,11 +261,8 @@ struct StereoEQConfiguration: Equatable, Codable, Sendable {
             }
     }
 
-    private func conservativeAutomaticHeadroomDB(
-        dynamics: DynamicsConfiguration,
-        groupRoleCodes: [UInt32] = [],
-        masterGainLinear: Float
-    ) -> Double {
+    /// What Automatic Headroom reserves for the EQ, before its limit and without the loudness contour's boost.
+    private func automaticHeadroomForEQDB(dynamics: DynamicsConfiguration, groupRoleCodes: [UInt32] = []) -> Double {
         guard dynamics.automaticHeadroom.enabled else { return 0 }
 
         func channelBoost(_ bands: [EQBand]) -> Double {
@@ -301,8 +298,7 @@ struct StereoEQConfiguration: Equatable, Codable, Sendable {
             }
         }
         // E33 S20 (G85): a speaker group's boost rides on top of the session curve on that group's lanes.
-        return min(dynamics.automaticHeadroom.maxAttenuationDB, staticBoost + dynamicBoost
-            + groupStaticBoostDB(roleCodes: groupRoleCodes) + dynamics.loudnessContour.contourHeadroomDB(masterGainLinear: masterGainLinear))
+        return staticBoost + dynamicBoost + groupStaticBoostDB(roleCodes: groupRoleCodes)
     }
 
     /// Built in place in the heap graph snapshot (E23 G114: no 24 KB copy on the caller's stack).
@@ -515,14 +511,23 @@ struct StereoEQConfiguration: Equatable, Codable, Sendable {
         // The snapshot is filled in place through its heap address (E23 G114).
         func fill(_ graph: inout N60DSPGraphSnapshot) throws {
             graph.inputGainLinear = DSPGainConfiguration.linearGain(forDB: gainConfiguration.inputPreampDB)
-            let automaticHeadroomDB = playbackConfiguration.globalBypassed
-                ? 0.0 : conservativeAutomaticHeadroomDB(
-                    dynamics: dynamicsConfiguration, groupRoleCodes: groupRoleCodes, masterGainLinear: masterGainLinear)
+            let balance = playbackConfiguration.balanceLinearGains
+            let reserves = dynamicsConfiguration.automaticHeadroom.enabled && !playbackConfiguration.globalBypassed
+            let maxReserveDB = reserves ? dynamicsConfiguration.automaticHeadroom.maxAttenuationDB : 0
+            let eqReserveDB = reserves
+                ? automaticHeadroomForEQDB(dynamics: dynamicsConfiguration, groupRoleCodes: groupRoleCodes) : 0
+            // E30 S7 (G14): the seat level the contour goes by is that of the programme as this graph plays it.
+            let balanceDB = [Double(balance.left), Double(balance.right)].map(n60_measure_gain_to_db)
+            compiledDynamics.loudnessContour.countGraphGain(
+                gainConfiguration.inputPreampDB + gainConfiguration.headroomAttenuationDB + gainConfiguration.outputGainDB
+                    + n60_measure_power_mean_db(balanceDB, UInt64(balanceDB.count)),
+                masterGainLinear: masterGainLinear, otherReserveDB: eqReserveDB, maxReserveDB: maxReserveDB)
+            let automaticHeadroomDB = min(maxReserveDB, eqReserveDB + (reserves
+                ? compiledDynamics.loudnessContour.contourHeadroomDB(masterGainLinear: masterGainLinear) : 0))
             graph.headroomGainLinear = DSPGainConfiguration.linearGain(
                 forDB: gainConfiguration.headroomAttenuationDB - automaticHeadroomDB)
             graph.outputGainLinear = DSPGainConfiguration.linearGain(forDB: gainConfiguration.outputGainDB)
             graph.masterGainLinear = masterGainLinear
-            let balance = playbackConfiguration.balanceLinearGains
             graph.balanceGainLeftLinear = balance.left
             graph.balanceGainRightLinear = balance.right
             guard N60DSPGraphSnapshotSetSpeakerCrossfeed(

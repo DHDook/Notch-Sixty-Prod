@@ -453,6 +453,15 @@ struct LoudnessContourConfiguration: Equatable, Codable, Sendable {
         levelSource == .calibrated && calibratedSeatLevelDB == nil ? .systemVolume : levelSource
     }
 
+    /// E30 S7 (G14): `calibratedSeatLevelDB` with the static gain the graph applies around the stage counted: `gainDB`, less
+    /// what Automatic Headroom reserves (`otherReserveDB` for the EQ, at most `maxReserveDB`; both 0 when it is off).
+    mutating func countGraphGain(_ gainDB: Double, masterGainLinear: Float, otherReserveDB: Double, maxReserveDB: Double) {
+        guard let seat = calibratedSeatLevelDB else { return }
+        let level = n60_measure_seat_level_at_stage_db(
+            seat, gainDB, Double(masterGainLinear), referencePhons, strength, maxBoostDB, otherReserveDB, maxReserveDB)
+        if level.isFinite { calibratedSeatLevelDB = level }
+    }
+
     /// What Automatic Headroom reserves for the contour's boost, which can be positive at full digital level: Calibrated Level
     /// (E30 S4), System Volume once it follows a volume after the graph, and Integrated Loudness (E30 S5).
     func contourHeadroomDB(masterGainLinear: Float) -> Double {
