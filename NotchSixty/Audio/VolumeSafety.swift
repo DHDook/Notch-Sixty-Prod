@@ -123,14 +123,17 @@ final class VolumeSafetyState {
     struct ReturnToUndo: Equatable {
         var change: VolumeSwitch
         var systemID: UUID
-        /// Where the device stayed when it did not come all the way down. It is asked again when it returns and before a
+        /// The level it must come down to: the one before the switch, or a lower one asked for since that it did not follow.
+        var target: Double
+        /// Where the loudest channel stayed when it did not come all the way down. It is asked again when it returns and before a
         /// start, not at every read: a device may report each refused write as a change.
         var refusedLevel: Double?
         var asksAgain = true
     }
     /// The device's level could not be brought down; the message about it stays on show.
     func deviceRefuses(outputUID: String?) -> Bool {
-        refusedDeviceLevel != nil || outputUID.flatMap { returnsToUndo[$0]?.refusedLevel } != nil
+        guard let outputUID else { return false }
+        return refusedDeviceLevel?.outputUID == outputUID || returnsToUndo[outputUID]?.refusedLevel != nil
     }
     struct VolumeSwitch: Equatable {
         var before: SystemVolumeRecord, restored: SystemVolumeRecord, reported: SystemVolumeRecord

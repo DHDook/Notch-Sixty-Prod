@@ -34,7 +34,12 @@ extension AudioIOEngine {
               MasterVolumeConfiguration.levelRange.contains(requested.level) else {
             throw MasterVolumeConfigurationError.invalidLevel(requested.level)
         }
-        let configuration = try applyingVolumeSafety(to: requested, fullLevelConfirmed: fullLevelConfirmed)
+        var configuration = try applyingVolumeSafety(to: requested, fullLevelConfirmed: fullLevelConfirmed)
+        // E30 G24: lowered by the limit alone (a mute), a volume that still has to come down goes all the way.
+        if requested.level == masterVolumeConfiguration.level, configuration.level != requested.level,
+           let owed = selectedOutputDevice.flatMap({ volumeSafety.returnsToUndo[$0.uid]?.target }),
+           masterVolumeCapabilities.controlMode == .device { configuration.level = min(configuration.level, owed) }
+        var deviceRefuses = false
 
         // E23 S8 (G73, G86): while another app holds a protected device, the protective mute is not overwritten from
         // the app; the change waits in the pending restore and is written on release.
@@ -45,6 +50,12 @@ extension AudioIOEngine {
                 && configuration.muted != masterVolumeConfiguration.muted
             if masterVolumeCapabilities.controlMode == .device, !muteOnly {
                 try masterVolumeController.setVolume(configuration.level, deviceID: output.deviceID)
+                if let stayed = levelKeptAgainst(configuration.level, output: output) {
+                    configuration.level = stayed
+                    deviceRefuses = true
+                }
+            } else if muteOnly {
+                deviceRefuses = volumeSafety.deviceRefuses(outputUID: output.uid)
             }
             if masterVolumeCapabilities.usesDeviceMute {
                 try masterVolumeController.setMuted(configuration.muted, deviceID: output.deviceID)
@@ -56,10 +67,7 @@ extension AudioIOEngine {
         if let session = transportSession, abs(oldSoftwareGain - newSoftwareGain) > 0.000_001 {
             try publishStereoGraph(to: session, masterGainLinear: newSoftwareGain)
         }
-        if configuration.level != masterVolumeConfiguration.level {
-            volumeSafety.undoneSystem = nil
-            if let uid = selectedOutputDevice?.uid { volumeSafety.returnsToUndo[uid] = nil }  // E30 G24: a level chosen here stands
-        }
+        if configuration.level != masterVolumeConfiguration.level { volumeSafety.undoneSystem = nil }
         let rises = newSoftwareGain > oldSoftwareGain
         if !rises { setWideOutputGain(newSoftwareGain, from: oldSoftwareGain) }
 
@@ -67,7 +75,9 @@ extension AudioIOEngine {
         persistSoftwareMasterVolumeIfNeeded()
         refreshSeatLevelContour()
         if rises { setWideOutputGain(newSoftwareGain, from: oldSoftwareGain) }
-        if !deferred, !seatLevelFailureShown { clearLastErrorUnlessHeld() }
+        if !deferred, !seatLevelFailureShown {
+            if deviceRefuses, let message = volumeSafety.shownMessage { setLastError(message) } else { clearLastErrorUnlessHeld() }
+        }
         volumeSafety.switchToUndo = nil
     }
 
@@ -95,6 +105,7 @@ extension AudioIOEngine {
             return
         }
         prepareVolumeSafety()
+        if masterVolumeSynchronizedOutputUID != output.uid { volumeSafety.returnsToUndo[output.uid]?.asksAgain = true }
         do {
             try masterVolumeController.monitor(deviceID: output.deviceID)
         } catch {
