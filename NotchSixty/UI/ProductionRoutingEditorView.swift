@@ -81,7 +81,7 @@ struct ProductionRoutingEditorView: View {
             if !model.messages.isEmpty { messagesCard }
             if FeatureFlags().isEnabled(.clockSync), hasSplitGuidance { splitGuidanceCard }
             ProductionClockDriftCard(engine: engine, sharedMeter: driftMeter)
-            ProductionClockDoctorCard(engine: engine, meter: driftMeter)
+            ProductionClockDoctorCard(engine: engine, profiles: profiles, meter: driftMeter)
             if let refusal = model.roleRefusal {
                 Label(refusal, systemImage: "exclamationmark.shield.fill")
                     .font(.callout).foregroundStyle(.orange).selectableText(refusal)
@@ -170,7 +170,9 @@ struct ProductionRoutingEditorView: View {
 
     private func commit(_ configuration: SpeakerRoutingConfiguration, lowerHighPass: HighPassConsent) {
         do {
-            try profiles.replaceSelectedSystemSpeakerRouting(configuration, lowerHighPass: lowerHighPass)
+            if try !profiles.changeGroupWiring(configuration, lowersHighPass: lowerHighPass == .confirmed) {
+                try profiles.replaceSelectedSystemSpeakerRouting(configuration, lowerHighPass: lowerHighPass)
+            }
             actionError = nil
         } catch SpeakerSetupRefusal.highPassLowered(let lowering) {
             // G87: nothing was changed. The editor goes back until the user has answered.

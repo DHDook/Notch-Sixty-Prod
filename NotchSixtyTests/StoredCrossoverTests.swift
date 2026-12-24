@@ -984,6 +984,41 @@ final class StoredCrossoverTests: XCTestCase {
         withExtendedLifetime(page) {}
     }
 
+    /// E39 S6h (G82): the same with both systems loaded in turn, there and back, under one open editor.
+    func testAnOpenEditorStoresNothingInEitherOfTwoLoadedSystems() throws {
+        try requireGraduated(.activeCommissioning)
+        func editor(_ app: App) -> HostedPage {
+            let page = HostedPage(
+                ProductionRoutingEditorView(engine: app.engine, profiles: app.profiles).frame(width: 1_000),
+                size: CGSize(width: 1_000, height: 3_000))
+            page.settle(0.4)
+            return page
+        }
+        let app = try launch()
+        let first = try XCTUnwrap(app.profiles.selectedSystemProfileID)
+        try setCrossover(Self.active, in: app)
+        withExtendedLifetime(editor(app)) {}  // fills in what it needs, so nothing is left to change
+        let firstState = try XCTUnwrap(app.profiles.selectedSystemProfile?.state)
+        _ = app.profiles.saveCurrentSystemProfile(named: "Second")
+        let second = try XCTUnwrap(app.profiles.selectedSystemProfileID)
+        XCTAssertNotEqual(first, second)
+        try setCrossover(Self.routing(crossover: 3_000), in: app)
+        withExtendedLifetime(editor(app)) {}
+        let secondState = try XCTUnwrap(app.profiles.selectedSystemProfile?.state)
+        XCTAssertNotEqual(firstState.speakerRouting, secondState.speakerRouting)
+
+        let page = editor(app)
+        for (system, state) in [(first, firstState), (second, secondState), (first, firstState)] {
+            XCTAssertEqual(app.profiles.selectSystemProfile(system), .applied)
+            page.settle(0.4)
+            XCTAssertEqual(app.engine.speakerRoutingConfiguration, state.speakerRouting)
+            let stored = Dictionary(uniqueKeysWithValues: app.profiles.systemProfiles.map { ($0.id, $0.state.speakerRouting) })
+            XCTAssertEqual(stored[first], firstState.speakerRouting)
+            XCTAssertEqual(stored[second], secondState.speakerRouting)
+        }
+        withExtendedLifetime(page) {}
+    }
+
     /// The system names another output, which can only change while stopped. The refusal must not stop playback or load it.
     func testARestoreThatNeedsAnotherOutputIsRefusedWithoutStoppingPlayback() throws {
         let app = try launch()

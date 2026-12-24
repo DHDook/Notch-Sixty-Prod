@@ -12,12 +12,16 @@ struct ProductionPlaybackControlsRow: View {
     /// A rate change is taking long enough to say so.
     @State private var showsRateChanging = false
     private let followsPlayerRate: () -> Bool
+    /// E39 S6h: with a group of devices as the output, choosing another one is a setup change.
+    private let profiles: ProductProfileController?
+    @State private var leavingGroup: OutputGroupLeave?
 
     init(
-        engine: AudioIOEngine, rateModel: OutputSampleRatePickerModel = OutputSampleRatePickerModel(),
+        engine: AudioIOEngine, profiles: ProductProfileController? = nil, rateModel: OutputSampleRatePickerModel = OutputSampleRatePickerModel(),
         followsPlayerRate: @escaping () -> Bool = { UserDefaultsRateFollowingStore().isEnabled }
     ) {
         self.engine = engine
+        self.profiles = profiles
         self.followsPlayerRate = followsPlayerRate
         _rateModel = State(initialValue: rateModel)
     }
@@ -26,6 +30,21 @@ struct ProductionPlaybackControlsRow: View {
         OutputSelectionMode.effective(
             stored: OutputSelectionMode(rawValue: storedOutputMode) ?? .fixed,
             flagEnabled: FeatureFlags().isEnabled(.followOutput)) == .followSystem
+    }
+
+    private var playsGroup: Bool { profiles != nil && engine.activeOutputGroup != nil }
+
+    private var outputHelp: String {
+        if playsGroup {
+            return "The clock leader of the group of devices Notch Sixty plays to. Choosing a device outside the group leaves it."
+        }
+        return followingMacOS ? "Following macOS: change the output in System Settings."
+            : "The output device Notch Sixty plays to. Change it while processing is stopped."
+    }
+
+    private func chooseOutput(_ uid: String?) throws {
+        guard let profiles else { return try engine.selectOutput(uid: uid) }
+        leavingGroup = try profiles.chooseOutput(uid)
     }
 
     private func perform(_ action: () throws -> Void) {
@@ -61,6 +80,7 @@ struct ProductionPlaybackControlsRow: View {
         .padding(DesignSpacing.m.pt)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("dashboard.playbackControls")
+        .leaveOutputGroupDialog($leavingGroup, profiles: profiles, error: $actionError)
         .task(id: engine.selectedOutputDevice?.deviceID) {
             if FeatureFlags().isEnabled(.everyday) { rateModel.route = engine.userRateRoute }  // E30 S6: fades a playing change
             rateModel.bind(deviceID: engine.selectedOutputDevice?.deviceID)
@@ -164,15 +184,15 @@ struct ProductionPlaybackControlsRow: View {
                     .frame(width: 44, alignment: .leading)
                 Picker("Output device", selection: Binding(
                     get: { engine.routeConfiguration.selectedOutputUID },
-                    set: { uid in perform { try engine.selectOutput(uid: uid) } }
+                    set: { uid in perform { try chooseOutput(uid) } }
                 )) {
                     Text("No Output").tag(String?.none)
                     ForEach(engine.outputDevices) { device in Text(device.name).tag(Optional(device.uid)) }
                 }
                 .labelsHidden()
                 .fixedSize()
-                .disabled(engine.lifecycleState != .idle || followingMacOS)
-                .help(followingMacOS ? "Following macOS: change the output in System Settings." : "The output device Notch Sixty plays to. Change it while processing is stopped.")
+                .disabled((engine.lifecycleState != .idle && !playsGroup) || followingMacOS)
+                .help(outputHelp)
                 Button { perform { try engine.refreshOutputDevices() } } label: {
                     Label("Refresh outputs", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
                 }

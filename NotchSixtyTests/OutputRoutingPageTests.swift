@@ -255,7 +255,11 @@ final class OutputRoutingPageTests: XCTestCase {
         XCTAssertFalse(String(decoding: try JSONEncoder().encode(routing), as: UTF8.self).contains("outputGroup"))
     }
 
+    /// The write without the flag; with it the devices must be connected (`E39SetupChangePagesTests`).
     func testControllerAcceptsALeaderChangeForARoutingOnlySystem() throws {
+        let flags = FeatureFlags()
+        flags.setEnabled(false, for: .multiDAC)
+        defer { flags.resetOverrides() }
         let rig = try OfflineSetupRig(rate: 48_000)
         defer { rig.tearDown() }
         let selected = OfflineSetupRig.outputUID

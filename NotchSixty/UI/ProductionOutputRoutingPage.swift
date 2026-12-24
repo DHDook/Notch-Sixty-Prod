@@ -11,6 +11,9 @@ struct ProductionOutputRoutingPage: View {
     var offsets: [String: OutputGroupOffsetStatus] = [:]
     /// Opens the E8 routing editor (the Speakers page) for per-way EQ, limiter and commissioning (E39 S3).
     var openRoutingEditor: () -> Void = {}
+    /// E39 S6h: fills each device's sample format menu; nil shows none.
+    var engine: AudioIOEngine?
+    var formatControl: any OutputFormatControlling = CoreAudioOutputFormatControl()
 
     @State private var newOverrides: [Int: PhysicalOutputEndpoint] = [:]
     @State private var newType: OutputSpeakerType = .fullRange
@@ -77,7 +80,7 @@ struct ProductionOutputRoutingPage: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 ForEach(model.deviceRows) { row in deviceRow(row) }
-                Text("The clock leader sets the group's clock. Playback follows the selected output until group playback is switched on.")
+                Text("The clock leader sets the group's clock. Music plays on every device of the group.")
                     .font(DesignType.caption.font)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -104,6 +107,9 @@ struct ProductionOutputRoutingPage: View {
                 Text("Drift: \(row.driftText) · Delay: \(row.delayText)")
                     .font(DesignType.caption.font)
                     .foregroundStyle(.secondary)
+                if let engine {
+                    OutputFormatPicker(engine: engine, deviceUID: row.uid, control: formatControl)
+                }
             }
             controls(for: row)
         }
@@ -447,6 +453,10 @@ struct ProductionOutputRoutingHost: View {
 
     var body: some View {
         ProductionOutputRoutingPage(
-            model: model, devices: engine.outputDevices, offsets: engine.outputGroupOffsetStatuses, openRoutingEditor: { navigation.systemTab = .speakers })
+            model: model, devices: engine.outputDevices, offsets: engine.outputGroupOffsetStatuses, openRoutingEditor: { navigation.systemTab = .speakers },
+            engine: engine)
+            .onChange(of: profiles.setupChangeStatus) { _, status in
+                model.setupChanged(devices: engine.outputDevices, offsets: engine.outputGroupOffsetStatuses, failure: status.failure)
+            }
     }
 }

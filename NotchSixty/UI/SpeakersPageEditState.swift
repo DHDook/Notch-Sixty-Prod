@@ -91,6 +91,70 @@ struct SpeakersPageEditState: Equatable, Sendable {
             outputDeviceProfile: state?.outputDeviceProfile)
     }
 
+    /// E39 S6h: puts `target` back as one setup change, so an undo of a group change moves its devices, wiring and bass
+    /// together. It goes back to what was there, so it is not asked about crossovers. A legacy physical routing is not part of
+    /// a setup change and keeps `apply`.
+    @MainActor
+    static func commit(
+        _ target: SpeakersPageEditState,
+        engine: AudioIOEngine,
+        profiles: ProductProfileController
+    ) async throws {
+        let live = current(engine: engine, profiles: profiles)
+        guard target.systemID == live.systemID else { throw ProductProfileError.selectedSystemProfileRequired }
+        guard target.outputRouting == live.outputRouting, profiles.storedCrossoverBlock == nil else {
+            return try apply(target, engine: engine, profiles: profiles)
+        }
+        let result = await profiles.commit(try setup(target, over: live, engine: engine), intent: .restore)
+        // The editors on the page read the setup again; the history itself shows a failure.
+        profiles.setupChangeStatus = SetupChangeStatus(revision: profiles.setupChangeStatus.revision + 1)
+        if let failure = result.failure { throw SetupChangeFailedError(reason: failure) }
+    }
+
+    /// The parts of the setup that differ. An arrangement or a group brings the output it plays through.
+    @MainActor
+    private static func setup(
+        _ target: SpeakersPageEditState, over live: SpeakersPageEditState, engine: AudioIOEngine
+    ) throws -> SpeakerSetupState {
+        func group(_ state: SpeakersPageEditState) -> OutputGroup? {
+            let group = state.arrangement?.outputs.group ?? state.routing?.outputGroup
+            return group?.isSingleDevice == false ? group : nil
+        }
+        var setup = SpeakerSetupState()
+        if target.bass != live.bass { setup.bass = .captured(target.bass) }
+        if target.routing != live.routing { setup.routing = .captured(target.routing) }
+        if target.outputDeviceProfile != live.outputDeviceProfile {
+            setup.outputDeviceProfile = .captured(target.outputDeviceProfile)
+        }
+        guard target.arrangement != live.arrangement || group(target) != group(live) else { return setup }
+        setup.bass = .captured(target.bass)
+        setup.routing = .captured(target.routing)
+        setup.outputDeviceProfile = .captured(target.outputDeviceProfile)
+        setup.arrangement = .captured(target.arrangement)
+        setup.group = .captured(group(target))
+        if let arrangement = target.arrangement {
+            switch SystemArrangementCompiler.compile(
+                arrangement, preserving: target.outputDeviceProfile, allowsOutputGroups: true) {
+            case .success(let compiled): setup.stereoAlignment = .captured(compiled.stereoAlignment)
+            case .failure(let issue): throw SpeakerSetupRefusal.arrangement(issue)
+            }
+        } else {
+            setup.stereoAlignment = .captured(nil)
+        }
+        let selected = engine.routeConfiguration.selectedOutputUID
+        if let leader = group(target)?.leaderUID {
+            setup.selectedOutputUID = .captured(leader)
+            setup.associatedOutputUID = .captured(leader)
+        } else if group(live) != nil {
+            let device = target.arrangement?.outputs.deviceUID ?? selected
+            setup.selectedOutputUID = .captured(device)
+            setup.associatedOutputUID = .captured(device)
+        } else {
+            setup.selectedOutputUID = .captured(selected)
+        }
+        return setup
+    }
+
     /// Puts `target` back through the normal validated setters (the ones the cards use), only for the parts that differ.
     /// If a setter refuses, the parts already changed are put back and the error is rethrown; the history then clears.
     @MainActor
