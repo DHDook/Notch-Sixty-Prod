@@ -1,10 +1,13 @@
 // E9 S6: per-output headroom maths (n60/headroom.h). Offline; control or worker thread only.
 #include "n60/headroom.h"
+#include "n60/mimo.h"
 #include "n60/xover.h"
 
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <cstring>
+#include <numeric>
 #include <vector>
 
 #include "snapshot.hpp"
@@ -323,6 +326,187 @@ int n60_headroom_mimo_term(double sample_rate, const float *params, uint32_t par
 
 double n60_headroom_mimo_budget_db(double ceiling_db, double trim_allowance_db, double chain_peak_db) {
     return ceiling_db - N60_HEADROOM_TRUE_PEAK_MARGIN_DB - chain_peak_db + trim_allowance_db;
+}
+
+// ---- Signals added after the volume and balance (v6, E38 S41, G166) ----
+
+namespace {
+
+constexpr double kSilentGain = 1.0e-10;  // -200 dB
+
+double gainDb(double linear) { return 20.0 * std::log10(std::max(linear, kSilentGain)); }
+
+// One lane's sum of paths and tail, prepared once.
+struct Composite {
+    std::vector<std::vector<Prepared>> paths;
+    std::vector<uint8_t> coherent;
+    std::vector<Prepared> tail;
+
+    int build(const n60_headroom_output &o, double rate) {
+        if (o.struct_size != sizeof(n60_headroom_output) || o.path_count > 64 || (o.path_count != 0 && o.paths == nullptr)) {
+            return N60_HEADROOM_ERR_ARGUMENT;
+        }
+        paths.resize(o.path_count);
+        coherent.resize(o.path_count);
+        for (uint32_t i = 0; i < o.path_count; ++i) {
+            const n60_headroom_path &p = o.paths[i];
+            if (p.combine > N60_HEADROOM_COMBINE_POWER) return N60_HEADROOM_ERR_ARGUMENT;
+            if (!prepareChain(p.stages, p.stage_count, rate, paths[i])) return N60_HEADROOM_ERR_STAGE;
+            coherent[i] = o.strict != 0 || p.combine == N60_HEADROOM_COMBINE_COHERENT;
+        }
+        return prepareChain(o.tail_stages, o.tail_stage_count, rate, tail) ? N60_HEADROOM_OK : N60_HEADROOM_ERR_STAGE;
+    }
+
+    double magnitude(double w) const {
+        if (paths.empty()) return 0.0;
+        Cx sum = 0.0;
+        double power = 0.0;
+        for (size_t i = 0; i < paths.size(); ++i) {
+            const Cx h = chainAt(paths[i], w);
+            if (coherent[i] != 0) sum += h; else power += std::norm(h);
+        }
+        return std::sqrt(std::norm(sum) + power) * std::abs(chainAt(tail, w));
+    }
+};
+
+bool dominated(const double *row, const double *by, uint32_t width) {
+    for (uint32_t i = 0; i < width; ++i) {
+        if (row[i] > by[i]) return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+int n60_headroom_mimo_weights(double sample_rate, const float *params, uint32_t param_count, uint32_t source,
+                              double *weights, uint32_t capacity_values, uint32_t *out_rows, double *out_max_hz) {
+    if (params == nullptr || weights == nullptr || out_rows == nullptr || out_max_hz == nullptr || !std::isfinite(sample_rate) ||
+        sample_rate < 44100.0 || sample_rate > 384000.5 || param_count < 8 || !allFinite(params, param_count)) {
+        return N60_HEADROOM_ERR_ARGUMENT;
+    }
+    const double dD = params[0], dT = params[1], dS = params[2], dTau = params[3];
+    if (!(dD >= 1.0 && dD <= 128.0) || !(dT >= 1.0 && dT <= N60_MIMO_MAX_TAPS) || !(dS >= 1.0 && dS <= N60_MIMO_MAX_SOURCES) ||
+        !(dTau >= 0.0) || dD != std::floor(dD) || dT != std::floor(dT) || dS != std::floor(dS)) {
+        return N60_HEADROOM_ERR_ARGUMENT;
+    }
+    const uint32_t D = static_cast<uint32_t>(dD), T = static_cast<uint32_t>(dT), S = static_cast<uint32_t>(dS), width = S + 1;
+    if (source >= S || param_count != 8u + S + S * S * T || capacity_values < N60_HEADROOM_MIMO_MAX_ROWS * width) {
+        return N60_HEADROOM_ERR_ARGUMENT;
+    }
+    const double fsLow = sample_rate / D, tauSeconds = dTau / sample_rate;
+    const float *taps = params + 8 + S;
+    const double maxHz = std::min(0.4 * fsLow, 1000.0);
+    std::vector<double> all;
+    std::vector<double> total;
+    for (double hz = 5.0; hz <= maxHz; hz += 0.25) {
+        const double wLow = 2.0 * kPi * hz / fsLow;
+        const size_t at = all.size();
+        all.resize(at + width);
+        double sum = 0.0;
+        for (uint32_t t = 0; t < S; ++t) {
+            const Cx e = firAt(taps + (static_cast<size_t>(source) * S + t) * T, T, wLow);
+            all[at + 1 + t] = std::abs(e);
+            sum += all[at + 1 + t];
+            if (t == source) all[at] = std::abs(e + std::polar(1.0, -2.0 * kPi * hz * tauSeconds));
+        }
+        total.push_back(sum + all[at]);
+    }
+    // Largest rows first, so a row is only ever covered by one that is already kept. The comparison stops after 256 kept rows:
+    // keeping too many is harmless.
+    std::vector<uint32_t> order(total.size());
+    std::iota(order.begin(), order.end(), 0u);
+    std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return total[a] > total[b]; });
+    std::fill(weights, weights + width, 0.0);
+    weights[0] = 1.0;
+    uint32_t rows = 1;
+    for (const uint32_t index : order) {
+        const double *row = all.data() + static_cast<size_t>(index) * width;
+        bool covered = false;
+        for (uint32_t k = 0; k < std::min(rows, 256u) && !covered; ++k) covered = dominated(row, weights + static_cast<size_t>(k) * width, width);
+        if (covered) continue;
+        std::memcpy(weights + static_cast<size_t>(rows) * width, row, width * sizeof(double));
+        ++rows;
+    }
+    *out_rows = rows;
+    *out_max_hz = 0.5 * fsLow;
+    return N60_HEADROOM_OK;
+}
+
+int n60_headroom_evaluate_injected(double sample_rate, const n60_headroom_output *programme,
+                                   const n60_headroom_injection *x, double trim_db, double ceiling_db,
+                                   n60_headroom_injected_result *r) {
+    if (x == nullptr || r == nullptr || x->struct_size != sizeof(n60_headroom_injection) ||
+        r->struct_size != sizeof(n60_headroom_injected_result) || !std::isfinite(sample_rate) || sample_rate < 8000.0 ||
+        sample_rate > 768000.0 || !std::isfinite(trim_db) || !std::isfinite(ceiling_db) || !std::isfinite(x->level) ||
+        x->level < 0.0 || x->feed_count > N60_MIMO_MAX_SOURCES || x->own_feed < -1 ||
+        x->own_feed >= static_cast<int32_t>(x->feed_count) ||
+        (x->own_feed >= 0 && (programme == nullptr || programme->path_count == 0))) {
+        return N60_HEADROOM_ERR_ARGUMENT;
+    }
+    const uint32_t S = x->feed_count, width = S + 1;
+    if (S != 0) {
+        if (x->feeds == nullptr || x->weights == nullptr || x->weight_rows < 1 || x->weight_rows > N60_HEADROOM_MIMO_MAX_ROWS ||
+            !std::isfinite(x->feed_max_hz)) {
+            return N60_HEADROOM_ERR_ARGUMENT;
+        }
+        for (size_t i = 0; i < static_cast<size_t>(x->weight_rows) * width; ++i) {
+            if (!std::isfinite(x->weights[i]) || x->weights[i] < 0.0) return N60_HEADROOM_ERR_ARGUMENT;
+        }
+    }
+    Composite own;
+    if (programme != nullptr) {
+        if (const int rc = own.build(*programme, sample_rate); rc != N60_HEADROOM_OK) return rc;
+    }
+    std::vector<Composite> feeds(S);
+    for (uint32_t t = 0; t < S; ++t) {
+        if (static_cast<int32_t>(t) == x->own_feed) continue;  // counted by the programme's own weight
+        if (const int rc = feeds[t].build(x->feeds[t], sample_rate); rc != N60_HEADROOM_OK) return rc;
+    }
+    std::vector<Prepared> after;
+    if (!prepareChain(x->after_stages, x->after_stage_count, sample_rate, after)) return N60_HEADROOM_ERR_STAGE;
+
+    const double untrim = std::pow(10.0, -trim_db / 20.0), ceiling = std::pow(10.0, (ceiling_db - N60_HEADROOM_TRUE_PEAK_MARGIN_DB) / 20.0);
+    const double maxHz = N60_HEADROOM_MAX_FRACTION * sample_rate;
+    double peak = 0.0, peakHz = 0.0, peakR = 0.0, peakI = 0.0, ratio = 0.0, trimmed = 0.0;
+    std::vector<double> feed(S, 0.0);
+    uint32_t points = 0;
+    for (uint32_t k = 0;; ++k) {
+        const double hz = N60_HEADROOM_MIN_HZ * std::exp2(static_cast<double>(k) / N60_HEADROOM_GRID_STEPS_PER_OCTAVE);
+        if (hz > maxHz) break;
+        ++points;
+        const double w = 2.0 * kPi * hz / sample_rate;
+        const double p = own.magnitude(w), a = std::abs(chainAt(after, w));
+        double follows = p;
+        if (S != 0 && (!own.paths.empty() || hz <= x->feed_max_hz)) {
+            for (uint32_t t = 0; t < S; ++t) feed[t] = static_cast<int32_t>(t) == x->own_feed ? 0.0 : feeds[t].magnitude(w) * a;
+            for (uint32_t row = 0; row < x->weight_rows; ++row) {
+                const double *c = x->weights + static_cast<size_t>(row) * width;
+                double sum = x->own_feed >= 0 ? p * c[0] : p;
+                for (uint32_t t = 0; t < S; ++t) sum += feed[t] * c[1 + t];
+                follows = std::max(follows, sum);
+            }
+        }
+        const double R = follows * untrim, I = a * x->level;
+        if (R + I > peak) {
+            peak = R + I;
+            peakHz = hz;
+        }
+        peakR = std::max(peakR, R);
+        peakI = std::max(peakI, I);
+        trimmed = std::max(trimmed, follows + I);
+        if (I < ceiling) ratio = std::max(ratio, R / (ceiling - I));
+    }
+    const bool fits = peakI <= N60_HEADROOM_INJECTION_MAX_SHARE * ceiling;
+    const double need = fits ? ratio : peakR / ceiling;
+    r->peak_gain_db = gainDb(peak);
+    r->peak_hz = peakHz;
+    r->programme_peak_db = gainDb(peakR);
+    r->injected_peak_db = gainDb(peakI);
+    r->required_trim_db = std::max(0.0, gainDb(need));
+    r->trim_fits = fits ? 1 : 0;
+    r->over_at_trim = gainDb(trimmed) > gainDb(ceiling) + 0.05 ? 1 : 0;
+    r->grid_points = points;
+    return N60_HEADROOM_OK;
 }
 
 // ---- Shell helpers of the output headroom model (v5, E21 S15 part 3n, G119): literal ports of the Swift ----

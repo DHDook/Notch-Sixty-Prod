@@ -1581,7 +1581,7 @@ struct ProductionOutputProtectionSection: View {
                     undoSettings = settings
                     apply(HeadroomAssistant.applying(headroom.values.sorted { $0.lane < $1.lane }, to: settings))
                 }
-                .disabled(!headroom.values.contains { $0.isComplete && !$0.isSatisfied })
+                .disabled(!headroom.values.contains { $0.acceptsTrim && !$0.isSatisfied })
                 .accessibilityLabel("Apply headroom trims")
                 Button("Undo") {
                     if let previous = undoSettings { apply(previous); undoSettings = nil }
@@ -1619,7 +1619,9 @@ struct ProductionOutputProtectionSection: View {
             : String(format: "peak gain %+.1f dB at %.0f Hz", result.peakGainDB, result.peakHz)
         if result.neededDB > 0.05 { text += String(format: "  ·  needs %.1f dB", result.neededDB) }
         if result.currentTrimDB < 0 { text += String(format: "  ·  trim %.1f dB", result.currentTrimDB) }
+        if result.programmeIsSilent && !result.isSilent { text += "  ·  no programme here now, only an added correction" }
         if result.limiterPredicted { text += "  ·  limiter will engage" }
+        if result.injectionOverCeiling { text += "  ·  Quiet Zone's own signal is too loud for a trim to make room" }
         return text
     }
 
