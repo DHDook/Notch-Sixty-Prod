@@ -46,6 +46,8 @@ struct ProductionOutputRoutingPage: View {
                 }
             }
         }
+        .highPassLoweringDialog(
+            Binding(get: { model.pendingLowering }, set: { if $0 == nil { model.pendingLowering = nil } })) { model.confirmLowering() }
         .onAppear { model.reload(devices: devices, offsets: offsets) }
         .onChange(of: devices) { _, new in model.reload(devices: new, offsets: offsets) }
         .onChange(of: offsets) { _, new in model.reload(devices: devices, offsets: new) }
@@ -435,6 +437,7 @@ struct ProductionOutputRoutingHost: View {
         _model = StateObject(wrappedValue: OutputRoutingPageModel(
             load: { profiles.selectedOutputSetupDocument() },
             store: { try profiles.replaceSelectedOutputSetupDocument($0) },
+            confirmedStore: { try profiles.replaceSelectedOutputSetupDocument($0, lowerHighPass: .confirmed) },
             legacy: {
                 LegacyRoutingNotice.make(
                     routing: engine.multiOutputRoutingConfiguration, bassManagement: engine.bassManagementConfiguration,

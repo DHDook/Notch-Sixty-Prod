@@ -147,8 +147,10 @@ extension ProductProfileController {
 
     /// The first half of `commit`: checks, stops when needed, writes the engine and the file. Throws only when nothing was
     /// changed. A write that failed has been undone and carries its `failure`. The caller must call `finishSetup`.
+    /// `storing`: what the file gets instead of `to`, when the two were different before the change that is undone.
     func writeSetup(
-        _ to: SpeakerSetupState, intent: SpeakerSetupPlanner.Intent = .change, lowersHighPass: Bool = false
+        _ to: SpeakerSetupState, intent: SpeakerSetupPlanner.Intent = .change, lowersHighPass: Bool = false,
+        storing own: SpeakerSetupState? = nil
     ) throws -> SpeakerSetupWrite {
         var stored = try requireSetupChangePossible()
         let from = SpeakerSetupState.capture(engine: engine, profiles: self)
@@ -189,6 +191,10 @@ extension ProductProfileController {
             plan, engineState: next, content: nil, stored: stored, bestEffort: intent == .restore
         ) { live in
             var state = stored
+            if let own {
+                state.takeSetup(from: own)
+                return state
+            }
             merge(into: &state, to)
             if [stored, live].contains(where: Self.usesRouting) { Self.copyWiring(from: live, to: &state) }
             return state

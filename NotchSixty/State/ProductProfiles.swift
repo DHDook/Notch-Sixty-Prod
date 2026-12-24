@@ -2004,10 +2004,7 @@ final class ProductProfileController: ObservableObject {
         if !removingMissingCrossover {
             try requireCrossoverKept(by: configuration)
             // Before the first write, and against what the system stores while its crossover is not loaded.
-            if lowerHighPass == .ask, let lowering = HighPassLoweringCheck.lowered(
-                from: speakerRoutingForEditing, to: configuration, references: selectedHighPassReferences) {
-                throw SpeakerSetupRefusal.highPassLowered(lowering)
-            }
+            try requireHighPassKept(by: configuration, consent: lowerHighPass)
             try loadStoredSystemBeforeEdit()
         }
         let previousEngineConfiguration = engine.speakerRoutingConfiguration
@@ -2033,6 +2030,13 @@ final class ProductProfileController: ObservableObject {
             lastErrorDescription = error.localizedDescription
             throw error
         }
+    }
+
+    /// G87: throws `highPassLowered` when `configuration` needs the user's confirmation and `consent` is not one.
+    func requireHighPassKept(by configuration: SpeakerRoutingConfiguration?, consent: HighPassConsent) throws {
+        guard consent == .ask, let lowering = HighPassLoweringCheck.lowered(
+            from: speakerRoutingForEditing, to: configuration, references: selectedHighPassReferences) else { return }
+        throw SpeakerSetupRefusal.highPassLowered(lowering)
     }
 
     var selectedHighPassReferences: HighPassReferences {

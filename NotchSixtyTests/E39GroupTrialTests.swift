@@ -682,6 +682,36 @@ final class E39GroupTrialTests: XCTestCase {
         XCTAssertEqual(rig.engine.roomCorrectionConfiguration.lanes, room)
     }
 
+    /// The page shows the changed crossover, the engine still plays the earlier one: no later step opens until Next.
+    func testAChangedCrossoverMustBeInUseBeforeALaterStepOpens() throws {
+        for edit in ["frequency", "slope", "phase"] {
+            let rig = try rig()
+            defer { rig.tearDown() }
+            let model = rig.model
+            begin(rig)
+            model.addOutputDevice(uid: Self.second)
+            walk(rig, bass: .dspToSubOutputs, edit)
+            model.open(.topology)
+            XCTAssertEqual(model.step, .topology, edit)
+            model.open(.microphone)
+            XCTAssertEqual(model.step, .microphone, "\(edit): nothing changed, so it opens")
+            model.open(.topology)
+            let shown = model.topologyPreset
+            switch edit {
+            case "frequency": model.topologyPreset.crossoverHz += 20
+            case "slope": model.topologyPreset.slope = try XCTUnwrap(CrossoverTopology.allCases.first { $0 != shown.slope })
+            default: model.topologyPreset.phase.mode = try XCTUnwrap(CrossoverPhaseMode.allCases.first { $0 != shown.phase.mode })
+            }
+            model.open(.microphone)
+            XCTAssertEqual(model.step, .topology, edit)
+            XCTAssertTrue(model.message?.contains("Press Next on the Speakers step") == true, "\(edit): \(model.message ?? "")")
+            model.topologyPreset = shown
+            model.open(.microphone)
+            XCTAssertEqual(model.step, .microphone, "\(edit): changed back")
+            model.cancel()
+        }
+    }
+
     private func stereo(_ uid: String) -> SystemArrangement {
         SystemArrangement(
             outputs: SystemOutputs(deviceUID: uid, detectedChannelCount: 2, channelsInUse: 2),

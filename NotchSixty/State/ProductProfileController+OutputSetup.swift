@@ -41,7 +41,7 @@ extension ProductProfileController {
     /// to the engine, which renders it from the next session build. Either refusal puts both back. Never writes the
     /// legacy `outputRouting` or the output device profile.
     func replaceSelectedOutputSetupDocument(
-        _ document: OutputSetupDocument, groupsEnabled: Bool? = nil
+        _ document: OutputSetupDocument, groupsEnabled: Bool? = nil, lowerHighPass: HighPassConsent = .ask
     ) throws {
         guard groupsEnabled ?? FeatureFlags().isEnabled(.multiDAC) else { throw OutputSetupDocumentError.unavailable }
         if let issue = document.issue { throw OutputSetupDocumentError.invalid(issue) }
@@ -65,6 +65,10 @@ extension ProductProfileController {
                 profiles: self, engine: engine, allowsOutputGroups: true)
             return
         }
+        // E39 S6g (G97): asked before the first write; confirmed, the same document is written again with the consent.
+        if target.speakerRouting != previousRouting {
+            try requireHighPassKept(by: target.speakerRouting, consent: lowerHighPass)
+        }
         if target.systemArrangement != previousArrangement {
             try replaceSelectedSystemArrangement(target.systemArrangement)
         }
@@ -80,7 +84,7 @@ extension ProductProfileController {
         let bassFirst = bass.enabled && !previousBass.enabled
         do {
             if bassFirst { try replaceSelectedSystemBassManagement(bass) }
-            try replaceSelectedSystemSpeakerRouting(target.speakerRouting)
+            try replaceSelectedSystemSpeakerRouting(target.speakerRouting, lowerHighPass: lowerHighPass)
             if !bassFirst, bass != previousBass { try replaceSelectedSystemBassManagement(bass) }
         } catch {
             engine.setOutputGroup(previousGroup)
