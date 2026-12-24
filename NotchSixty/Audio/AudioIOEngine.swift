@@ -1026,7 +1026,7 @@ final class AudioIOEngine {
         }
         routeConfiguration.selectedOutputUID = uid
         try syncMasterVolumeMonitorToSelectedOutput()
-        lastErrorDescription = volumeSafety.deviceRefuses(outputUID: uid) ? volumeSafety.shownMessage : nil
+        lastErrorDescription = volumeRefusalMessage
     }
 
     func start() throws {

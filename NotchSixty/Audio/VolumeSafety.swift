@@ -118,23 +118,8 @@ final class VolumeSafetyState {
     /// `reported` is the level the device read back, which can differ from the one asked for.
     @ObservationIgnored var switchToUndo: VolumeSwitch?
     /// E30 G24: the same for outputs that left before the refusal, by UID: their own volume is taken back when they return,
-    /// before anything plays. Until the app quits.
+    /// before anything plays. Until the app quits. The rules are in `AudioIOEngine+VolumeTakeBack.swift`.
     @ObservationIgnored var returnsToUndo: [String: ReturnToUndo] = [:]
-    struct ReturnToUndo: Equatable {
-        var change: VolumeSwitch
-        var systemID: UUID
-        /// The level it must come down to: the one before the switch, or a lower one asked for since that it did not follow.
-        var target: Double
-        /// Where the loudest channel stayed when it did not come all the way down. It is asked again when it returns and before a
-        /// start, not at every read: a device may report each refused write as a change.
-        var refusedLevel: Double?
-        var asksAgain = true
-    }
-    /// The device's level could not be brought down; the message about it stays on show.
-    func deviceRefuses(outputUID: String?) -> Bool {
-        guard let outputUID else { return false }
-        return refusedDeviceLevel?.outputUID == outputUID || returnsToUndo[outputUID]?.refusedLevel != nil
-    }
     struct VolumeSwitch: Equatable {
         var before: SystemVolumeRecord, restored: SystemVolumeRecord, reported: SystemVolumeRecord
         /// The volume is still the one the switch put there.

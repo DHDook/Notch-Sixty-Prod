@@ -100,7 +100,7 @@ extension AudioIOEngine {
         if tighter, let reason = volumeLockReason { throw VolumeSafetyError.limitNeedsUnlock(reason) }
         volumeSafety.setLimit(dB)
         guard tighter else { return }
-        if let uid = selectedOutputDevice?.uid { volumeSafety.returnsToUndo[uid]?.asksAgain = true }
+        askReturnAgain(of: selectedOutputDevice?.uid)
         if masterVolumeCapabilities.controlMode == .device, !exclusiveRestorePendingForSelectedOutput {
             try synchronizeMasterVolumeFromSelectedDevice()
         } else if let cap = volumeLimitLevel(output: selectedOutputDevice, controlMode: masterVolumeCapabilities.controlMode),
@@ -125,11 +125,12 @@ extension AudioIOEngine {
         let loudest = snapshot.loudestLevel ?? level
         guard loudest > highest else {
             volumeSafety.refusedDeviceLevel = nil
-            if !volumeSafety.deviceRefuses(outputUID: output.uid) { clearVolumeSafetyMessage() }
+            clearVolumeSafetyMessage()
             return snapshot
         }
         guard recovery.exclusiveHoldRestores[output.uid] == nil, !exclusiveHoldProtectsSelectedOutput else { return snapshot }
         if let refused = volumeSafety.refusedDeviceLevel, refused.outputUID == output.uid, refused.level == loudest { return snapshot }
+        volumeSafety.refusedDeviceLevel = (output.uid, loudest)  // before the writes: a device may report them at once
         let latest = bringingDown(snapshot, to: cap, output: output)
         if (latest.loudestLevel ?? latest.level ?? 1) <= highest {
             volumeSafety.refusedDeviceLevel = nil
@@ -145,7 +146,7 @@ extension AudioIOEngine {
 
     /// Writes `cap` to the channels above it, a little lower each time while the device still reads louder; returns the last
     /// reading.
-    private func bringingDown(_ snapshot: MasterVolumeDeviceSnapshot, to cap: Double, output: AudioOutputDevice) -> MasterVolumeDeviceSnapshot {
+    func bringingDown(_ snapshot: MasterVolumeDeviceSnapshot, to cap: Double, output: AudioOutputDevice) -> MasterVolumeDeviceSnapshot {
         let highest = cap + VolumeSafetyState.deviceTolerance
         var target = cap, latest = snapshot
         for attempt in 1...4 {
@@ -181,7 +182,7 @@ extension AudioIOEngine {
     /// starts at the level that is allowed now.
     func applyVolumeSafetyBeforeBuild() {
         guard volumeSafety.isEnabled else { return }
-        if let uid = selectedOutputDevice?.uid { volumeSafety.returnsToUndo[uid]?.asksAgain = true }
+        askReturnAgain(of: selectedOutputDevice?.uid)
         guard !exclusiveRestorePendingForSelectedOutput, !exclusiveHoldProtectsSelectedOutput else { return }
         volumeSafety.refusedDeviceLevel = nil
         prepareVolumeSafety()
@@ -219,7 +220,14 @@ extension AudioIOEngine {
 
     func clearVolumeSafetyMessage() {
         if volumeSafetyMessageShown { clearLastErrorUnlessHeld() }
-        volumeSafety.shownMessage = nil
+        volumeSafety.shownMessage = refusedReturnMessage
+    }
+
+    /// Why the selected device is louder than it should be and does not come down; nil when it is not.
+    var volumeRefusalMessage: String? {
+        if let message = refusedReturnMessage { return message }
+        guard let refused = volumeSafety.refusedDeviceLevel, refused.outputUID == selectedOutputDevice?.uid else { return nil }
+        return volumeSafety.shownMessage
     }
 
     func connectVolumeSafetyStore() {
@@ -252,83 +260,7 @@ extension AudioIOEngine {
         return record
     }
 
-    /// E30 G24: the louder volume a system switch gave `output`, whose start was refused. It goes back at the first read of
-    /// the output's volume, or when the output returns, unless that was changed meanwhile. Only ever lowers, and judges the
-    /// loudest channel. A device that refuses is reported and asked again at its next return, before a start and when the
-    /// limit is lowered or passed, not at every read.
-    func takingBackReturnedVolume(_ snapshot: MasterVolumeDeviceSnapshot, output: AudioOutputDevice) -> MasterVolumeDeviceSnapshot {
-        guard volumeSafety.isEnabled, var pending = volumeSafety.returnsToUndo[output.uid], let level = snapshot.level,
-              snapshot.capabilities.controlMode == .device, recovery.exclusiveHoldRestores[output.uid] == nil,
-              !exclusiveHoldProtectsSelectedOutput else { return snapshot }
-        let tolerance = VolumeSafetyState.deviceTolerance, loudest = snapshot.loudestLevel ?? level
-        let cap = volumeLimitLevel(output: output, controlMode: .device)
-        let quieter = min(pending.target, cap ?? 1)
-        // The levels the app itself left there: the restored one (also as the limit cut it) and what a refusal kept.
-        let own = [pending.change.restored.level, pending.change.reported.level, pending.refusedLevel, cap].compactMap { $0 }
-        let untouched = own.contains { abs($0 - loudest) <= tolerance || abs($0 - level) <= tolerance }
-        guard untouched, loudest > quieter + tolerance else {
-            finishReturn(of: output.uid)
-            return snapshot
-        }
-        let passesLimit = cap.map { loudest > $0 + tolerance && pending.refusedLevel != loudest } ?? false
-        guard pending.asksAgain || passesLimit else { return snapshot }
-        pending.asksAgain = false
-        volumeSafety.returnsToUndo[output.uid] = pending
-        let after = bringingDown(snapshot, to: quieter, output: output)
-        if (after.loudestLevel ?? after.level ?? 1) <= quieter + tolerance {
-            finishReturn(of: output.uid)
-            var now = pending.change.restored
-            now.level = after.level ?? quieter
-            volumeSafety.undoneSystem = (pending.systemID, now)
-        } else {
-            pending.refusedLevel = after.loudestLevel ?? after.level ?? loudest
-            volumeSafety.returnsToUndo[output.uid] = pending
-            showReturnRefused(by: output)
-        }
-        return after
-    }
-
-    private func finishReturn(of uid: String) {
-        volumeSafety.returnsToUndo[uid] = nil
-        volumeSafety.refusedDeviceLevel = nil
-        clearVolumeSafetyMessage()
-    }
-
-    private func showReturnRefused(by output: AudioOutputDevice) {
-        let message = "\(output.name) is still at the louder volume of a Playback System that did not start, and did not accept a lower one. Turn it down on the device."
-        volumeSafety.shownMessage = message
-        setLastError(message)
-    }
-
-    /// `level` was written to `output` while a restored volume still had to come down there. A device that follows ends that:
-    /// a level chosen in the app stands. One that stays nearer to where it was keeps it, with `level` as the new target; then
-    /// this is the level it stayed at, and the message shows.
-    func levelKeptAgainst(_ level: Double, output: AudioOutputDevice) -> Double? {
-        guard volumeSafety.isEnabled, var pending = volumeSafety.returnsToUndo[output.uid] else { return nil }
-        let from = pending.refusedLevel ?? pending.change.restored.level
-        guard level < from else {
-            finishReturn(of: output.uid)
-            return nil
-        }
-        guard let now = try? masterVolumeController.inspect(deviceID: output.deviceID), let mean = now.level else {
-            pending.target = level
-            pending.asksAgain = true
-            volumeSafety.returnsToUndo[output.uid] = pending
-            return nil
-        }
-        let loudest = now.loudestLevel ?? mean
-        if loudest <= level + VolumeSafetyState.deviceTolerance || loudest - level <= from - loudest {
-            finishReturn(of: output.uid)
-            return nil
-        }
-        pending.target = level
-        pending.refusedLevel = loudest
-        volumeSafety.returnsToUndo[output.uid] = pending
-        showReturnRefused(by: output)
-        return mean
-    }
-
-    /// The same for a software volume: the level stored for the output goes back, unless it was changed meanwhile.
+    /// E30 G24 for a software volume: the level stored for the output goes back, unless it was changed meanwhile.
     func lowerStoredSoftwareVolume(_ change: VolumeSafetyState.VolumeSwitch) -> Bool {
         let uid = change.restored.outputUID
         guard var stored = masterVolumeStore?.restoredSoftwareVolume(forOutputUID: uid) else { return false }

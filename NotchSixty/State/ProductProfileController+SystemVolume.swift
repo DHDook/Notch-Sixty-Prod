@@ -14,7 +14,8 @@ extension ProductProfileController {
             takeBackOnReturn(change)
         }
         volumeSafety.switchToUndo = nil
-        guard volumeSafety.remembersVolumePerSystem, let id = selectedSystemProfileID, let now = engine.currentSystemVolume else { return }
+        guard volumeSafety.remembersVolumePerSystem, let id = selectedSystemProfileID, let now = engine.currentSystemVolume,
+              volumeSafety.returnsToUndo[now.outputUID] == nil else { return }  // G24: nobody chose the level it is still at
         let existing = Set(systemProfileIDs.map(\.uuidString))
         var volumes = volumeSafety.systemVolumes.filter { existing.contains($0.key) }
         if let undone = volumeSafety.undoneSystem, undone.id == id, undone.playing.matches(now) {} else { volumes[id.uuidString] = now }
@@ -49,7 +50,7 @@ extension ProductProfileController {
         guard change.before.level < change.restored.level else { return }
         guard let now = engine.currentSystemVolume, now.outputUID == change.restored.outputUID else { return takeBackOnReturn(change) }
         guard change.stands(at: now), change.before.level < now.level else { return }
-        let reason = engine.lastErrorDescription
+        let reason = engine.volumeSafetyMessageShown ? nil : engine.lastErrorDescription
         if change.restored.controlMode == MasterVolumeControlMode.device.rawValue {
             // Written and read back as for an output that returns, so a device that refuses is reported (G24).
             takeBackOnReturn(change)
@@ -69,9 +70,7 @@ extension ProductProfileController {
     private func takeBackOnReturn(_ change: VolumeSafetyState.VolumeSwitch) {
         guard change.before.level < change.restored.level, let id = selectedSystemProfileID else { return }
         if change.restored.controlMode == MasterVolumeControlMode.device.rawValue {
-            let uid = change.restored.outputUID
-            let target = min(change.before.level, volumeSafety.returnsToUndo[uid]?.target ?? 1)
-            volumeSafety.returnsToUndo[uid] = .init(change: change, systemID: id, target: target)
+            engine.oweReturn(of: change.restored.outputUID, change: change, systemID: id)
         } else if engine.lowerStoredSoftwareVolume(change) {
             volumeSafety.undoneSystem = (id, change.before)
         }

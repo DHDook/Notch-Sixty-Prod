@@ -40,6 +40,8 @@ final class VolumeSafetyTests: XCTestCase {
         var stored: (Double) -> Double = { $0 }
         /// `stored` sets `loudest` itself.
         var keepsLoudest = false
+        /// Every write is reported at once as a change, also a refused one.
+        var reportsWrites = false
 
         func inspect(deviceID: AudioDeviceID) throws -> MasterVolumeDeviceSnapshot {
             if unreadable.contains(deviceID) { throw MasterVolumeDeviceError.operationFailed(operation: "test", status: -1) }
@@ -49,6 +51,7 @@ final class VolumeSafetyTests: XCTestCase {
                 levelDB: reportsDecibels ? -60 * (1 - level) : nil, loudestLevel: loudest[deviceID] ?? level)
         }
         func setVolume(_ level: Double, deviceID: AudioDeviceID) throws {
+            defer { if reportsWrites { onExternalChange?() } }
             writes.append(level)
             guard levels[deviceID] != nil else { return }
             levels[deviceID] = stored(level)
@@ -725,7 +728,7 @@ final class VolumeSafetyTests: XCTestCase {
         catalog.devices = all
         engine.handleDeviceListChanged()
         XCTAssertEqual(volume.levels[41], 0.55)
-        XCTAssertEqual(engine.volumeSafety.returnsToUndo["dac"]?.refusedLevel, 0.55)
+        XCTAssertEqual(engine.volumeSafety.returnsToUndo["dac"]?.appLevels.last, 0.55)
         let writes = volume.writes.count
         volume.onExternalChange?()
         XCTAssertEqual(volume.writes.count, writes)
@@ -770,7 +773,7 @@ final class VolumeSafetyTests: XCTestCase {
     }
 
     /// G24: a level asked for in the app counts only when the device follows it.
-    func testALevelARefusingDeviceIgnoresKeepsTheWarningAndIsTheNewTarget() async throws {
+    func testALevelARefusingDeviceIgnoresKeepsTheWarningAndTheTakeBack() async throws {
         let engine = try await makeDeviceEngine()
         _ = try returnedLouder(engine) { volume.stored = { _ in 0.6 } }
         try engine.setMasterVolumeLevel(0.3)
@@ -785,7 +788,7 @@ final class VolumeSafetyTests: XCTestCase {
         XCTAssertTrue(engine.volumeSafetyMessageShown, "choosing the output again")
         volume.stored = { $0 }
         engine.applyVolumeSafetyBeforeBuild()
-        XCTAssertEqual(volume.levels[41], 0.3)
+        XCTAssertEqual(volume.levels[41], 0.2, "the request was never followed, so the quieter level still holds")
         XCTAssertNil(engine.lastErrorDescription)
 
         // One that follows, also roughly, ends it; and louder than before is a choice as well.
@@ -797,7 +800,9 @@ final class VolumeSafetyTests: XCTestCase {
             XCTAssertNil(engine.volumeSafety.returnsToUndo["dac"])
             XCTAssertNil(engine.lastErrorDescription)
             engine.applyVolumeSafetyBeforeBuild()
-            XCTAssertEqual(try XCTUnwrap(volume.levels[41]), chosen + 0.01, accuracy: 1e-9)
+            let level = try XCTUnwrap(volume.levels[41])
+            XCTAssertLessThanOrEqual(level, chosen + 0.002, "never louder than asked")
+            XCTAssertGreaterThan(level, chosen - 0.04)
         }
     }
 
@@ -864,7 +869,7 @@ final class VolumeSafetyTests: XCTestCase {
             volume.keepsLoudest = true
         }
         XCTAssertEqual(volume.levels[41], 0.175)
-        XCTAssertEqual(engine.volumeSafety.returnsToUndo["dac"]?.refusedLevel, 0.35)
+        XCTAssertEqual(engine.volumeSafety.returnsToUndo["dac"]?.appLevels.last, 0.35)
         volume.onExternalChange?()
         XCTAssertNotNil(engine.volumeSafety.returnsToUndo["dac"], "also at the next reading")
         XCTAssertTrue(engine.volumeSafetyMessageShown)
@@ -882,6 +887,124 @@ final class VolumeSafetyTests: XCTestCase {
         XCTAssertEqual(profiles.selectSystemProfile(first), .applied)
         XCTAssertEqual(volume.levels[41], 0.8)
         profiles.reportRestartFailure(VolumeSafetyError.invalidLimit)
+        XCTAssertEqual(volume.levels[41], 0.2)
+    }
+
+    /// G24: a slider step smaller than the tolerance is not seen as followed by a device that stays where it is.
+    func testATinyStepOnARefusingDeviceKeepsTheTakeBack() async throws {
+        let engine = try await makeDeviceEngine()
+        _ = try returnedLouder(engine) { volume.stored = { _ in 0.6 } }
+        for level in [0.599, 0.601] {
+            try engine.setMasterVolumeLevel(level)
+            XCTAssertNotNil(engine.volumeSafety.returnsToUndo["dac"], "\(level)")
+            XCTAssertTrue(engine.volumeSafetyMessageShown)
+        }
+        volume.stored = { $0 }
+        engine.applyVolumeSafetyBeforeBuild()
+        XCTAssertEqual(volume.levels[41], 0.2)
+    }
+
+    /// G24: a device that goes only part of the way to the chosen level is not done.
+    func testADeviceThatStopsAboveTheChosenLevelIsStillOwed() async throws {
+        let engine = try await makeDeviceEngine()
+        _ = try returnedLouder(engine) { volume.stored = { _ in 0.6 } }
+        volume.stored = { max($0, 0.44) }
+        try engine.setMasterVolumeLevel(0.3)
+        XCTAssertEqual(engine.masterVolumeConfiguration.level, 0.44, "what the device plays at")
+        XCTAssertTrue(engine.volumeSafetyMessageShown)
+        volume.stored = { $0 }
+        engine.applyVolumeSafetyBeforeBuild()
+        XCTAssertEqual(volume.levels[41], 0.2)
+        XCTAssertNil(engine.lastErrorDescription)
+    }
+
+    /// G24: when the device cannot be read after a write, nothing is known, so the message and the take-back stay.
+    func testAnUnreadableAnswerKeepsTheWarning() async throws {
+        let engine = try await makeDeviceEngine()
+        _ = try returnedLouder(engine) { volume.stored = { _ in 0.6 } }
+        volume.stored = { [volume] in volume.unreadable = [41]; return $0 }
+        try engine.setMasterVolumeLevel(0.3)
+        XCTAssertNotNil(engine.volumeSafety.returnsToUndo["dac"])
+        XCTAssertTrue(engine.volumeSafetyMessageShown)
+        volume.unreadable = []
+        volume.levels[41] = 0.6
+        volume.stored = { $0 }
+        try engine.synchronizeMasterVolumeFromSelectedDevice()
+        XCTAssertEqual(volume.levels[41], 0.2, "asked again once it can be read")
+        XCTAssertNil(engine.lastErrorDescription)
+    }
+
+    /// G24: a device that refuses and reports every write as a change is asked a few times, not for ever, with a limit
+    /// above and below the quieter level.
+    func testARefusingDeviceThatReportsEveryWriteIsNotAskedForEver() async throws {
+        for limit in [-20.0, -54.0] {
+            let engine = try await makeDeviceEngine()
+            defer { volume.reportsWrites = false }
+            volume.reportsWrites = true
+            _ = try returnedLouder(engine) { volume.stored = { _ in 0.6 } }
+            var writes = volume.writes.count
+            try engine.setVolumeLimit(limit)
+            XCTAssertLessThanOrEqual(volume.writes.count - writes, 4, "\(limit)")
+            XCTAssertTrue(engine.volumeSafetyMessageShown)
+            writes = volume.writes.count
+            for _ in 0..<5 { volume.onExternalChange?() }
+            XCTAssertEqual(volume.writes.count, writes, "only read")
+            try engine.setMasterVolumeLevel(0.1)
+            XCTAssertLessThanOrEqual(volume.writes.count - writes, 1)
+            XCTAssertEqual(engine.masterVolumeConfiguration.level, 0.6)
+            XCTAssertTrue(engine.volumeSafetyMessageShown)
+            volume.stored = { $0 }
+            engine.applyVolumeSafetyBeforeBuild()
+            XCTAssertEqual(try XCTUnwrap(volume.levels[41]), 0.1, accuracy: 1e-9, "\(limit)")
+            XCTAssertNil(engine.lastErrorDescription)
+            try engine.setVolumeLimit(nil)
+        }
+    }
+
+    /// The limit alone on a device that refuses and reports every write.
+    func testALimitOnARefusingDeviceThatReportsEveryWriteEnds() async throws {
+        let engine = try await makeDeviceEngine()
+        defer { volume.reportsWrites = false }
+        volume.reportsWrites = true
+        volume.levels[41] = 0.8
+        try engine.synchronizeMasterVolumeFromSelectedDevice()
+        volume.stored = { _ in 0.8 }
+        let writes = volume.writes.count
+        try engine.setVolumeLimit(-20)
+        XCTAssertLessThanOrEqual(volume.writes.count - writes, 4)
+        XCTAssertTrue(engine.volumeSafetyMessageShown)
+        try engine.setVolumeLimit(nil)
+    }
+
+    /// G24: another app holds the returned device: nothing is written to it, and once it is free it is turned down.
+    func testATakeBackAskedForWhileTheDeviceIsHeldHappensOnRelease() async throws {
+        let engine = try await makeDeviceEngine()
+        _ = try returnedLouder(engine) { volume.stored = { _ in 0.6 } }
+        volume.stored = { $0 }
+        engine.recovery.setExclusiveHoldRestore(
+            ExclusiveOutputAccess.ProtectionRestore(uid: "dac", unmute: false, volume: 0.6, userLevel: 0.6), for: "dac")
+        let writes = volume.writes.count
+        engine.applyVolumeSafetyBeforeBuild()
+        XCTAssertEqual(volume.writes.count, writes, "held")
+        XCTAssertEqual(engine.volumeSafety.returnsToUndo["dac"]?.asksAgain, true)
+        engine.retryPendingExclusiveRestore()
+        try engine.synchronizeMasterVolumeFromSelectedDevice()
+        XCTAssertLessThanOrEqual(volume.writes.dropFirst(writes).max() ?? 0, 0.2)
+        XCTAssertEqual(volume.levels[41], 0.2)
+        XCTAssertNil(engine.volumeSafety.returnsToUndo["dac"])
+        XCTAssertNil(engine.lastErrorDescription)
+    }
+
+    /// G24: while a device refuses to come down, the level it stays at is not remembered for the systems chosen meanwhile.
+    func testTheLevelOfADeviceThatRefusesIsNotStoredForAQuietSystem() async throws {
+        let engine = try await makeDeviceEngine()
+        let (profiles, first, second) = try returnedLouder(engine) { volume.stored = { _ in 0.6 } }
+        XCTAssertEqual(profiles.selectSystemProfile(first), .applied)
+        XCTAssertEqual(profiles.selectSystemProfile(second), .applied)
+        XCTAssertEqual(store.systemVolumes[first.uuidString]?.level, 0.2)
+        XCTAssertEqual(store.systemVolumes[second.uuidString]?.level, 0.6)
+        volume.stored = { $0 }
+        XCTAssertEqual(profiles.selectSystemProfile(first), .applied)
         XCTAssertEqual(volume.levels[41], 0.2)
     }
 
