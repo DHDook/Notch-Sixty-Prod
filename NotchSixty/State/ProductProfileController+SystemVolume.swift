@@ -14,7 +14,7 @@ extension ProductProfileController {
         guard volumeSafety.remembersVolumePerSystem, let id = selectedSystemProfileID, let now = engine.currentSystemVolume else { return }
         let existing = Set(systemProfileIDs.map(\.uuidString))
         var volumes = volumeSafety.systemVolumes.filter { existing.contains($0.key) }
-        if let undone = volumeSafety.undoneSystem, undone.id == id, undone.playing == now {} else { volumes[id.uuidString] = now }
+        if let undone = volumeSafety.undoneSystem, undone.id == id, undone.playing.matches(now) {} else { volumes[id.uuidString] = now }
         volumeSafety.setSystemVolumes(volumes)
     }
 
@@ -32,7 +32,7 @@ extension ProductProfileController {
         }
         // Stopped: whatever starts playback next may be refused, and then the volume must be as it was.
         if engine.lifecycleState == .idle, let restored = engine.currentSystemVolume {
-            volumeSafety.switchToUndo = (before, restored)
+            volumeSafety.switchToUndo = .init(before: before, restored: restored, reported: engine.reportedSystemVolume ?? restored)
         }
     }
 
@@ -41,8 +41,19 @@ extension ProductProfileController {
     func undoSystemVolumeAfterRefusedStart() {
         guard let change = volumeSafety.switchToUndo else { return }
         volumeSafety.switchToUndo = nil
-        guard change.before.level < change.restored.level, engine.currentSystemVolume == change.restored else { return }
+        guard change.before.level < change.restored.level else { return }
+        guard let now = engine.currentSystemVolume else {
+            // The output has gone: a volume of its own is still at the louder level when it comes back (G24).
+            if change.restored.controlMode == MasterVolumeControlMode.device.rawValue {
+                volumeSafety.returnsToUndo[change.restored.outputUID] = (change, selectedSystemProfileID)
+            }
+            return
+        }
+        guard change.stands(at: now), change.before.level < now.level else { return }
+        let reason = engine.lastErrorDescription
         _ = try? engine.restoreSystemVolume(change.before)
+        // The volume path clears the message on success; the reason for the refused start stays on show (G27).
+        if engine.lastErrorDescription == nil, let reason { engine.setLastError(reason) }
         if let id = selectedSystemProfileID, let playing = engine.currentSystemVolume {
             volumeSafety.undoneSystem = (id, playing)
         }

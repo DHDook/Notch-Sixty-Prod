@@ -227,6 +227,44 @@ extension AudioIOEngine {
             outputUID: uid, controlMode: masterVolumeCapabilities.controlMode.rawValue, level: masterVolumeConfiguration.level)
     }
 
+    /// The selected device's own volume as it reads now; nil for software volume or an unreadable device.
+    var reportedSystemVolume: SystemVolumeRecord? {
+        guard masterVolumeCapabilities.controlMode == .device, var record = currentSystemVolume, let output = selectedOutputDevice,
+              let level = try? masterVolumeController.inspect(deviceID: output.deviceID).level else { return nil }
+        record.level = level
+        return record
+    }
+
+    /// E30 G24: the louder volume a system switch gave `output`, whose start was refused because the output had gone. It goes
+    /// back when the output returns, at the first read of its volume, unless that was changed meanwhile. Only ever lowers.
+    func takingBackReturnedVolume(_ snapshot: MasterVolumeDeviceSnapshot, output: AudioOutputDevice) -> MasterVolumeDeviceSnapshot {
+        guard volumeSafety.isEnabled, let pending = volumeSafety.returnsToUndo[output.uid], let level = snapshot.level,
+              snapshot.capabilities.controlMode == .device, recovery.exclusiveHoldRestores[output.uid] == nil,
+              !exclusiveHoldProtectsSelectedOutput else { return snapshot }
+        volumeSafety.returnsToUndo[output.uid] = nil
+        var now = pending.change.restored
+        now.level = level
+        let quieter = pending.change.before.level
+        guard pending.change.stands(at: now), quieter < level else { return snapshot }
+        try? masterVolumeController.lowerVolume(
+            above: quieter + VolumeSafetyState.deviceTolerance, to: quieter, deviceID: output.deviceID)
+        guard let after = try? masterVolumeController.inspect(deviceID: output.deviceID) else { return snapshot }
+        if let id = pending.systemID, let playing = after.level {
+            now.level = playing
+            volumeSafety.undoneSystem = (id, now)
+        }
+        return after
+    }
+
+    /// The outputs besides the selected one that the setup plays to. Each has a volume of its own that
+    /// neither the maximum level (G17) nor the seat level (G11) follows.
+    var otherSetupOutputs: [AudioOutputDevice] {
+        var uids = Set(activeOutputGroup?.deviceUIDs ?? [])
+        if let routing = speakerRoutingConfiguration, routing.enabled { uids.formUnion(routing.outputEndpoints.map(\.deviceUID)) }
+        if let routing = multiOutputRoutingConfiguration, routing.enabled { uids.formUnion(routing.requiredDeviceUIDs) }
+        return outputDevices.filter { uids.contains($0.uid) && $0.uid != selectedOutputDevice?.uid }
+    }
+
     /// Plays at a remembered volume through the ordinary volume path (its fade, the limit, the lock). Does nothing for
     /// another output or kind of volume control, or while locked. Returns true when the level changed.
     func restoreSystemVolume(_ record: SystemVolumeRecord) throws -> Bool {

@@ -16,6 +16,12 @@ struct SystemVolumeRecord: Codable, Equatable, Sendable {
     var controlMode: String
     var level: Double
 
+    /// The same output and kind of volume at the same level, as closely as a device keeps one (G26).
+    func matches(_ other: SystemVolumeRecord) -> Bool {
+        outputUID == other.outputUID && controlMode == other.controlMode
+            && abs(level - other.level) <= VolumeSafetyState.deviceTolerance
+    }
+
     var isValid: Bool { level.isFinite && MasterVolumeConfiguration.levelRange.contains(level) }
 }
 
@@ -81,7 +87,7 @@ final class VolumeSafetyState {
     /// What Settings offers.
     static let limitChoicesDB: [Double] = [-3, -6, -10, -15, -20, -25, -30, -40]
     /// A device rounds a written level to its own steps; this much over the limit still counts as at it.
-    static let deviceTolerance = 0.002
+    nonisolated static let deviceTolerance = 0.002
 
     /// `e30.everyday`; tests switch it directly. Off: nothing here limits, locks, remembers or shows anything.
     var isEnabled = FeatureFlags().isEnabled(.everyday)
@@ -97,7 +103,9 @@ final class VolumeSafetyState {
     /// Injected by tests before the first use.
     @ObservationIgnored var monitor = DefaultOutputMonitor.shared
     @ObservationIgnored var previousOutput: PreviousOutputStoring = UserDefaultsPreviousOutputStore()
-    @ObservationIgnored var membersOfOutput: @MainActor (String) -> [String] = AggregateOutputMembers.uids(ofOutput:)
+    @ObservationIgnored var membersOfOutput: @Sendable (String) -> [String] = AggregateOutputMembers.uids(ofOutput:)
+    @ObservationIgnored var membersWatcher = AggregateMembersWatcher()
+    @ObservationIgnored private var membersRequest = 0
     @ObservationIgnored private var subscription: AnyCancellable?
     /// The device level the limit could not bring down, so a device that refuses is told once and not written in a loop.
     @ObservationIgnored var refusedDeviceLevel: (outputUID: String, level: Double)?
@@ -107,7 +115,16 @@ final class VolumeSafetyState {
     /// The message this feature put on screen, so only it is cleared again.
     @ObservationIgnored var shownMessage: String?
     /// A volume a system switch restored while playback was being started again: put back if that start is refused.
-    @ObservationIgnored var switchToUndo: (before: SystemVolumeRecord, restored: SystemVolumeRecord)?
+    /// `reported` is the level the device read back, which can differ from the one asked for.
+    @ObservationIgnored var switchToUndo: VolumeSwitch?
+    /// E30 G24: the same for outputs that left before the refusal, by UID: their own volume is taken back when they return,
+    /// before anything plays. Until the app quits.
+    @ObservationIgnored var returnsToUndo: [String: (change: VolumeSwitch, systemID: UUID?)] = [:]
+    struct VolumeSwitch: Equatable {
+        var before: SystemVolumeRecord, restored: SystemVolumeRecord, reported: SystemVolumeRecord
+        /// The volume is still the one the switch put there.
+        func stands(at now: SystemVolumeRecord) -> Bool { now.matches(restored) || now.matches(reported) }
+    }
     /// The system whose restored volume was taken back, and the level of the system before it that plays instead: that level
     /// is not remembered as this system's own until the volume is changed.
     @ObservationIgnored var undoneSystem: (id: UUID, playing: SystemVolumeRecord)?
@@ -125,13 +142,33 @@ final class VolumeSafetyState {
     /// an output and at every device change, never from a view.
     func refreshSystemOutputs(playing: Set<String> = []) { storeSystemOutput(monitor.uidForGate(), playing: playing) }
 
+    /// An output seen for the first time is read here, so the gate is right at once. The others keep what is known, are read
+    /// again off the main thread, and are watched for an edit in Audio MIDI Setup (G18, G22).
     private func storeSystemOutput(_ uid: String?, playing: Set<String>) {
         if defaultOutputUID != uid { defaultOutputUID = uid }
-        var members: [String: [String]] = [:]
-        for output in playing.union([uid, previousOutput.previousOutputUID].compactMap { $0 }) where output != N60_VD_DEVICE_UID {
-            members[output] = membersOfOutput(output)
-        }
+        let outputs = playing.union([uid, previousOutput.previousOutputUID].compactMap { $0 }).subtracting([N60_VD_DEVICE_UID])
+        let members = Dictionary(uniqueKeysWithValues: outputs.map { ($0, outputMembers[$0] ?? membersOfOutput($0)) })
         if outputMembers != members { outputMembers = members }
+        membersRequest += 1
+        let request = membersRequest
+        membersWatcher.follow(outputs, read: membersOfOutput) { [weak self] members in
+            guard let self, request == membersRequest, outputMembers != members else { return }
+            outputMembers = members
+            onGateChange?()
+        }
+    }
+
+    /// Runs after a change that can lock or release the software volume. Set by `followDefaultOutput`.
+    @ObservationIgnored private var onGateChange: (@MainActor () -> Void)?
+
+    /// E30 G18: why it is not known which output macOS plays to by itself; nil when it is. The gate then reports software
+    /// volume as safe, so the Volume card says this instead.
+    var unknownFallbackReason: String? {
+        guard let uid = defaultOutputUID else {
+            return "Notch Sixty cannot read which output macOS plays to by itself."
+        }
+        guard uid == N60_VD_DEVICE_UID, previousOutput.previousOutputUID == nil else { return nil }
+        return "macOS plays to the Notch Sixty device, and it is not known which output it goes back to without it."
     }
 
     /// `uids` and the devices inside those that are aggregates.
@@ -140,6 +177,7 @@ final class VolumeSafetyState {
     /// Follows the macOS default output; `onChange` runs after each new value has been stored.
     func followDefaultOutput(playing: @escaping @MainActor () -> Set<String>, onChange: @escaping @MainActor () -> Void) {
         guard subscription == nil else { return }
+        onGateChange = onChange
         subscription = monitor.$defaultOutputUID.combineLatest(monitor.$hasRead).sink { [weak self] uid, read in
             MainActor.assumeIsolated {
                 guard let self, read, self.defaultOutputUID != uid else { return }

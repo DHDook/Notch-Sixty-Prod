@@ -155,6 +155,8 @@ private struct MeterTickScope<Content: View>: View {
 struct ProductionMetersView: View {
     var engine: AudioIOEngine
     @ObservedObject var assistant: HeadroomAssistantController
+    /// The app's own start, with its checks and what a refused one puts back (E30 G25).
+    let startPlayback: @MainActor () async throws -> Void
     /// E12 S12: a page the Dashboard asked for; taken once on appear, then `onPageRequestTaken` clears it.
     var requestedPage: ProductionMetersPage?
     var onPageRequestTaken: () -> Void = {}
@@ -332,6 +334,9 @@ struct ProductionMetersView: View {
                 extras: enhanced ? loudnessExtras : nil,
                 seatLevelDB: loudnessSource == .output
                     ? engine.estimatedSeatLevelDB(outputLUFS: analysisSnapshot.loudnessOutput?.shortTerm) : nil,
+                seatLevelNote: loudnessSource == .output && analysisSnapshot.loudnessInput != nil
+                    ? engine.seatLevelHiddenNote(
+                        outputLUFS: analysisSnapshot.loudnessOutput?.shortTerm, wide: transportMeterSnapshot != nil) : nil,
                 onSource: { loudnessSourceRaw = $0.rawValue; loudnessHistory.reset() },
                 onReset: resetLoudness
             )
@@ -660,7 +665,9 @@ struct ProductionMetersView: View {
     }
 
     private func startProcessing() {
-        do { try engine.start() } catch { assistantCommandError = error.localizedDescription }
+        Task { @MainActor in
+            do { try await startPlayback() } catch { assistantCommandError = error.localizedDescription }
+        }
     }
 
     private var headroomAssistantCard: some View {

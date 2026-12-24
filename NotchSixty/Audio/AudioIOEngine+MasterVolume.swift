@@ -115,7 +115,8 @@ extension AudioIOEngine {
             holdStoredVolumeWhileUnreadable(output)
             throw error
         }
-        snapshot = enforcingVolumeLimit(withoutCrossoverGapMute(snapshot, outputUID: output.uid), output: output)
+        snapshot = enforcingVolumeLimit(
+            takingBackReturnedVolume(withoutCrossoverGapMute(snapshot, outputUID: output.uid), output: output), output: output)
         recordDeviceVolume(snapshot, outputUID: output.uid)
         masterVolume.setCapabilities(snapshot.capabilities)
 

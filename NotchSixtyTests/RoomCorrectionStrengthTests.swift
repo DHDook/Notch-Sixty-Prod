@@ -261,6 +261,7 @@ final class RoomCorrectionStrengthTests: XCTestCase {
             engine: controller.profiles.engine, profiles: controller.profiles,
             store: ConfigurationSnapshotStore(url: roots.last!.appendingPathComponent("snapshots.json")))
         service.everydayEnabled = everyday
+        controller.connectSnapshots(service.store)  // as ProductController does
         return service
     }
 
@@ -401,12 +402,8 @@ final class RoomCorrectionStrengthTests: XCTestCase {
                 gate.open()
                 try await change.value
                 XCTAssertEqual(service.capture(name: "After").system.correctionStrength, 0.5)
-                // The design of full strength is gone now (rest of G41): refused as a whole, never one without the other.
-                let half = profiles.engine.roomCorrectionConfiguration
-                XCTAssertThrowsError(try service.restore(saved.id))
-                XCTAssertEqual(controller.correctionStrength, 0.5)
-                XCTAssertEqual(profiles.engine.roomCorrectionConfiguration, half)
-                continue
+                // G41: the design of full strength is kept for the snapshot, so it comes back with its strength.
+                _ = try service.restore(saved.id)
             default:
                 var to = SpeakerSetupState(), other = playing
                 other.enabled = false
@@ -462,6 +459,144 @@ final class RoomCorrectionStrengthTests: XCTestCase {
         try await controller.setCorrectionStrength(0)
         _ = try service.restore(old.id)
         XCTAssertEqual(controller.correctionStrength, 0)
+    }
+
+    // MARK: a snapshot keeps the design of an earlier strength (G41)
+
+    /// At every rate, with seat presets on and off: two strengths above 0, back and forth, the sound the snapshot had.
+    func testASnapshotFromBeforeAMoveBetweenTwoStrengthsRestoresAtEveryRate() async throws {
+        for rate in [44_100.0, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000] {
+            for presets in rate == 48_000 ? [true, false] : [false] {
+                let label = "\(rate) Hz, presets \(presets)"
+                let (controller, _, full) = try await playing(presets: presets, rate: rate)
+                let service = snapshots(controller), playing = controller.profiles.engine.roomCorrectionConfiguration
+                let saved = service.save(named: "Full")
+                try await controller.setCorrectionStrength(0.5)
+                let half = controller.profiles.engine.roomCorrectionConfiguration
+                XCTAssertNotEqual(half, playing, label)
+                XCTAssertEqual(controller.project?.snapshotDesigns?.map(\.designID), [full.id], label)
+                XCTAssertEqual(controller.listedDesigns.count, 1, "the kept design is not in the page's list, \(label)")
+                let before = try service.restore(saved.id)
+                XCTAssertEqual(controller.profiles.engine.roomCorrectionConfiguration, playing, label)
+                XCTAssertEqual(controller.correctionStrength, 1, label)
+                XCTAssertEqual(controller.installedDesign?.id, full.id, label)
+                XCTAssertTrue(controller.listedDesigns.contains { $0.id == full.id }, "what plays is listed, \(label)")
+                _ = try service.restore(before.id)
+                XCTAssertEqual(controller.profiles.engine.roomCorrectionConfiguration, half, label)
+                XCTAssertEqual(controller.correctionStrength, 0.5, label)
+            }
+        }
+    }
+
+    func testAKeptDesignGoesWithTheLastSnapshotThatNamesItAndSurvivesARelaunch() async throws {
+        let (controller, _, full) = try await playing(presets: false)
+        let service = snapshots(controller)
+        let first = service.save(named: "One"), second = service.save(named: "Two")
+        for strength in [0.9, 0.7, 0.5, 0.3] { try await controller.setCorrectionStrength(strength) }
+        XCTAssertEqual(controller.designs.count, 2, "one per named correction, however often the slider moves")
+
+        // Read from disk again, as at launch.
+        try controller.reloadForSelectedPlaybackSystem()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(controller.project?.snapshotDesigns?.map(\.designID), [full.id])
+
+        service.store.remove(first.id)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(controller.designs.count, 2, "the second still names it")
+        service.store.remove(second.id)
+        try await until("removed with the last one") { controller.designs.count == 1 }
+        XCTAssertNil(controller.project?.snapshotDesigns)
+        XCTAssertEqual(controller.installedDesign?.parameters.strength, 0.3)
+        XCTAssertTrue(on(controller))
+    }
+
+    /// The snapshot that named a kept design goes while that design plays: it stays, as an ordinary design.
+    func testAKeptDesignThatPlaysIsNeverRemoved() async throws {
+        let (controller, _, full) = try await playing(presets: false)
+        let service = snapshots(controller), saved = service.save(named: "Full")
+        try await controller.setCorrectionStrength(0.5)
+        _ = try service.restore(saved.id)
+        for snapshot in service.store.snapshots { service.store.remove(snapshot.id) }
+        try await until("no longer kept") { controller.project?.snapshotDesigns == nil }
+        XCTAssertEqual(controller.installedDesign?.id, full.id)
+        XCTAssertTrue(controller.listedDesigns.contains { $0.id == full.id })
+        XCTAssertTrue(on(controller))
+    }
+
+    // MARK: the slider and what plays (G46, G49, G4)
+
+    func testSwitchingOnDesignsTheStrengthThatWasMovedWhileOff() async throws {
+        for presets in [true, false] {
+            let (controller, _, _) = try await playing(presets: presets)
+            try controller.profiles.setSelectedSystemRoomCorrectionEnabled(false)
+            try await controller.setCorrectionStrength(0.4)
+            XCTAssertFalse(on(controller), "moving the slider does not switch it on")
+            try controller.profiles.setSelectedSystemRoomCorrectionEnabled(true)
+            try await controller.correctionSwitchedOn()
+            XCTAssertTrue(on(controller))
+            XCTAssertEqual(controller.correctionStrength, 0.4)
+            XCTAssertEqual(controller.installedDesign?.parameters.strength, 0.4)
+
+            // At 0 the switch means "on": the slider goes to what plays, nothing is designed.
+            try await controller.setCorrectionStrength(0)
+            let design = controller.installedDesign?.id
+            try controller.profiles.setSelectedSystemRoomCorrectionEnabled(true)
+            try await controller.correctionSwitchedOn()
+            XCTAssertEqual(controller.correctionStrength, 0.4)
+            XCTAssertEqual(controller.installedDesign?.id, design)
+        }
+    }
+
+    func testDeployingADesignOfAnotherStrengthMovesTheSlider() async throws {
+        let (controller, _, full) = try await playing(presets: false)
+        let service = snapshots(controller)
+        service.save(named: "Full")
+        try await controller.setCorrectionStrength(0.5)
+        try controller.selectDesign(id: full.id)
+        try await controller.deploySelectedDesignOffMain()
+        XCTAssertEqual(controller.correctionStrength, 1)
+        XCTAssertEqual(controller.installedDesign?.id, full.id)
+        XCTAssertTrue(controller.profiles.strengthUnsettled.isEmpty)
+    }
+
+    /// The app ended while a strength designed: the new value is stored, the earlier design plays.
+    func testAStoredStrengthNoDesignHasIsSettledAtLaunchWithoutChangingTheSound() async throws {
+        let (controller, _, _) = try await playing(presets: false)
+        let playing = controller.profiles.engine.roomCorrectionConfiguration
+        controller.profiles.setSelectedSystemCorrectionStrength(0.3)
+        controller.settleStoredStrengths()
+        XCTAssertEqual(controller.correctionStrength, 1)
+        XCTAssertEqual(controller.profiles.engine.roomCorrectionConfiguration, playing)
+
+        // Off: the stored strength is the user's and is designed at the next On.
+        try controller.profiles.setSelectedSystemRoomCorrectionEnabled(false)
+        controller.profiles.setSelectedSystemCorrectionStrength(0.3)
+        controller.settleStoredStrengths()
+        XCTAssertEqual(controller.correctionStrength, 0.3)
+    }
+
+    /// A restore on one Playback System leaves the strength that still designs on another alone.
+    func testRestoresAreCountedPerPlaybackSystem() throws {
+        let controller = try makeController(rate: 48_000), profiles = controller.profiles
+        let id = try XCTUnwrap(profiles.selectedSystemProfileID)
+        profiles.setSelectedSystemCorrectionStrength(0.5)
+        profiles.strengthUnsettled[id] = .init(changeID: UUID(), settled: 0.8, restores: 0)
+        profiles.correctionRestores[UUID()] = 3
+        XCTAssertEqual(profiles.settledCorrectionStrength, 0.8)
+        profiles.correctionRestores[id] = 1
+        XCTAssertEqual(profiles.settledCorrectionStrength, 0.5)
+    }
+
+    func testAnUndoOfTheStrengthDesignsAgain() async throws {
+        let (controller, _, _) = try await playing(presets: false)
+        try await controller.setCorrectionStrength(0.5)
+        // The two halves the page's undo uses: the value at once, then the design.
+        let change = try XCTUnwrap(controller.storeCorrectionStrength(1))
+        XCTAssertEqual(controller.correctionStrength, 1)
+        try await controller.finish(change)
+        XCTAssertEqual(controller.installedDesign?.parameters.strength ?? 1, 1)
+        XCTAssertTrue(on(controller))
+        XCTAssertNil(controller.storeCorrectionStrength(1), "the stored one is no change")
     }
 
     // MARK: the control

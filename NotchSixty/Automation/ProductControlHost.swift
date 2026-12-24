@@ -51,6 +51,7 @@ final class ProductControlHost: ControlHost {
     func setRoomCorrection(_ enabled: Bool) throws {
         try engine.setRoomCorrectionEnabled(enabled)
         if !enabled { profiles.roomCorrectionOffCount += 1 }
+        if enabled { Task { @MainActor [product] in try? await product.roomCorrectionProjects.correctionSwitchedOn() } }  // E30 G46
     }
     func selectPreset(_ id: UUID) async throws { try await product.selectContentPreset(id) }
 

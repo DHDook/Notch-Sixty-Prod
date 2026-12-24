@@ -249,7 +249,7 @@ extension ProductProfileController {
 
     /// E30 G44: a restore or an undo put `correction` in place, so what still designs for the earlier one installs nothing.
     private func noteCorrectionPut(_ correction: RoomCorrectionConfiguration) {
-        correctionRestoreCount += 1
+        if let id = selectedSystemProfileID { correctionRestores[id, default: 0] += 1 }
         if !correction.enabled { roomCorrectionOffCount += 1 }
     }
 

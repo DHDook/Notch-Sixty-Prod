@@ -35,7 +35,7 @@ final class E33PageGapTests: XCTestCase {
         let profiles = ProductProfileController(engine: engine, storageURL: root.appendingPathComponent("profiles.json"))
         return HostedPage(ProductionMetersView(
             engine: engine,
-            assistant: HeadroomAssistantController(engine: engine, profiles: profiles, abComparison: ContentABComparisonController(profiles: profiles))))
+            assistant: HeadroomAssistantController(engine: engine, profiles: profiles, abComparison: ContentABComparisonController(profiles: profiles)), startPlayback: { try engine.start() }))
     }
 
     private func edit(_ engine: AudioIOEngine, _ change: (inout DynamicsConfiguration) -> Void) throws {

@@ -36,17 +36,70 @@ extension RoomCorrectionProjectController {
     /// while an earlier change designs or is verified (E10 G10). A change that fails puts the stored strength back to
     /// what plays, so the control never shows a strength that is not in use and a later raise works (E30 G43).
     func setCorrectionStrength(_ requested: Double) async throws {
-        guard everydayEnabled, requested.isFinite else { return }
+        if let change = storeCorrectionStrength(requested) { try await finish(change) }
+    }
+
+    /// The first half of `setCorrectionStrength`: stores the value at once (an undo needs that); nil when it is the stored
+    /// one already. The caller finishes the change.
+    func storeCorrectionStrength(_ requested: Double) -> StrengthChange? {
+        guard everydayEnabled, requested.isFinite else { return nil }
         let previous = correctionStrength
         profiles.setSelectedSystemCorrectionStrength(requested)
-        let strength = correctionStrength
-        guard strength != previous, let systemID = profiles.selectedSystemProfileID else { return }
+        guard correctionStrength != previous else { return nil }
+        return newChange(from: previous)
+    }
+
+    /// E30 G46: the correction was switched on. A design of another strength than the stored one plays until it is made
+    /// again at that strength; a failure puts the slider at what plays. A stored 0 would be the Off that was just undone,
+    /// so the slider goes to the strength of the design instead and nothing is designed.
+    func correctionSwitchedOn() async throws {
+        guard everydayEnabled, profiles.selectedSystemProfileID != nil else { return }
+        if installedDesign == nil { try? reloadForSelectedPlaybackSystem() }  // no project, nothing to design from
+        guard let design = installedDesign, design.effectiveKind != .timingOnly,
+              (design.parameters.strength ?? 1) != correctionStrength else { return }
+        guard correctionStrength > 0 else { return adoptStrength(of: design) }
+        if let change = newChange(from: design.parameters.strength ?? 1) { try await finish(change) }
+    }
+
+    /// E30 G46: `design` was deployed, so the slider shows its strength. A change that still designs is replaced: the
+    /// deploy is the later choice. A timing-only design has no strength.
+    func adoptStrength(of design: RoomCorrectionDesign) {
+        let strength = design.parameters.strength ?? 1
+        guard everydayEnabled, design.effectiveKind != .timingOnly, strength != correctionStrength,
+              let systemID = profiles.selectedSystemProfileID else { return }
         strengthRevision += 1
-        let restores = profiles.correctionRestoreCount
+        strengthResume = nil
+        profiles.strengthUnsettled[systemID] = nil
+        profiles.setSelectedSystemCorrectionStrength(strength)
+    }
+
+    /// E30 G49: at launch nothing designs, so a strength that differs from the one of a correction that is on was stored by
+    /// a change the app did not live to finish. The slider goes to what plays; the sound does not change.
+    func settleStoredStrengths() {
+        guard everydayEnabled else { return }
+        for system in profiles.systemProfiles {
+            let state = system.state
+            guard state.roomCorrection.enabled, let used = state.roomCorrectionCalibration?.designStrength,
+                  used != state.effectiveCorrectionStrength else { continue }
+            profiles.putBackCorrectionStrength(used, over: state.effectiveCorrectionStrength, systemID: system.id)
+        }
+    }
+
+    /// The stored strength as the newest change, with `previous` as what plays.
+    private func newChange(from previous: Double) -> StrengthChange? {
+        let strength = correctionStrength
+        guard let systemID = profiles.selectedSystemProfileID else { return nil }
+        strengthRevision += 1
+        let restores = profiles.correctionRestores[systemID, default: 0]
         let earlier = profiles.strengthUnsettled[systemID].flatMap { $0.restores == restores ? $0.settled : nil }
         let change = StrengthChange(
             revision: strengthRevision, systemID: systemID, strength: strength, previous: previous, restores: restores)
         profiles.strengthUnsettled[systemID] = .init(changeID: change.id, settled: earlier ?? previous, restores: restores)
+        return change
+    }
+
+    func finish(_ change: StrengthChange) async throws {
+        defer { dropUnnamedSnapshotDesigns() }
         do {
             settle(change, stands: try await apply(change))
         } catch {
@@ -60,7 +113,7 @@ extension RoomCorrectionProjectController {
     private func settle(_ change: StrengthChange, stands: Bool) {
         guard let unsettled = profiles.strengthUnsettled[change.systemID], unsettled.changeID == change.id else { return }
         profiles.strengthUnsettled[change.systemID] = nil
-        guard !stands, profiles.correctionRestoreCount == change.restores else { return }
+        guard !stands, profiles.correctionRestores[change.systemID, default: 0] == change.restores else { return }
         profiles.putBackCorrectionStrength(unsettled.settled, over: change.strength, systemID: change.systemID)
     }
 
@@ -75,7 +128,7 @@ extension RoomCorrectionProjectController {
             }
         }
         var isNewest: Bool { change.revision == strengthRevision }
-        var restored: Bool { profiles.correctionRestoreCount != change.restores }
+        var restored: Bool { profiles.correctionRestores[change.systemID, default: 0] != change.restores }
         if change.strength == 0 {
             // E10 G10: nothing to design, so nothing to wait for. A change that is still running sees the new
             // revision before it installs anything.
@@ -166,7 +219,7 @@ extension RoomCorrectionProjectController {
             if restored { return true }
             throw error
         }
-        if made.id != installed.id, seatPreset(for: installed) == nil { try? deleteDesign(id: installed.id) }
+        if made.id != installed.id, seatPreset(for: installed) == nil { retire(installed, preset: movedPreset) }
         return true
     }
 

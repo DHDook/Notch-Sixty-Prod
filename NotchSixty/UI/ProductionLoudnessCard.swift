@@ -65,6 +65,8 @@ struct ProductionLoudnessCard: View {
     var extras: LoudnessCardExtras?
     /// E30 S4: the estimated level at the seat; nil (no calibration, unknown or muted volume, Input shown) hides the line.
     var seatLevelDB: Double?
+    /// Why a stored seat level is not shown now (G11, G12).
+    var seatLevelNote: String?
     @State var spoken = SpokenValueBook()
     let onSource: @MainActor @Sendable (LoudnessSource) -> Void
     let onReset: () -> Void
@@ -148,6 +150,11 @@ struct ProductionLoudnessCard: View {
                     .font(DesignType.caption.font).foregroundStyle(.tertiary)
                 if isWide, source == .output, snapshot.loudnessInput != nil, snapshot.loudnessOutput == nil {
                     Text(LoudnessCardText.wideOutputUnavailableNote).font(DesignType.caption.font).foregroundStyle(.secondary)
+                }
+                if let seatLevelNote {
+                    Text(seatLevelNote).font(DesignType.caption.font).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("meters.loudness.seatLevelNote")
                 }
             }
         }

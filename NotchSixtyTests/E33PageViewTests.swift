@@ -46,7 +46,7 @@ final class E33PageViewTests: XCTestCase {
         return [
             ("Dynamics", AnyView(ProductionDynamicsView(engine: engine))),
             ("Equalizer", AnyView(ProductionEqualizerView(engine: engine, autoPreamp: EQAutoPreampController(engine: engine)))),
-            ("Meters", AnyView(ProductionMetersView(engine: engine, assistant: HeadroomAssistantController(engine: engine, profiles: profiles, abComparison: ContentABComparisonController(profiles: profiles))))),
+            ("Meters", AnyView(ProductionMetersView(engine: engine, assistant: HeadroomAssistantController(engine: engine, profiles: profiles, abComparison: ContentABComparisonController(profiles: profiles)), startPlayback: { try engine.start() }))),
         ]
     }
 

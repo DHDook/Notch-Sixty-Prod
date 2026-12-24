@@ -6,6 +6,9 @@ import os
 /// for. The two measurement transports claim their devices for as long as they are open; `changeOutputDeviceRate` claims
 /// the output and the devices that share its rate.
 ///
+/// A claim on an aggregate or Multi-Output Device covers the devices inside it too (G47), and one on a member blocks the
+/// aggregate. What an aggregate consists of is read once, when the claim is made.
+///
 /// Control plane only, never an audio callback. Any thread (a lock guards the two tables): transports are built and closed
 /// off the main thread too. It knows device IDs, not rates or channels, and adds no latency.
 final class OutputDeviceUse: Sendable {
@@ -29,6 +32,12 @@ final class OutputDeviceUse: Sendable {
         }
     }
     private let tables = OSAllocatedUnfairLock(initialState: Tables())
+    private let members: @Sendable (AudioDeviceID) -> [AudioDeviceID]
+
+    /// `members`: the devices inside an aggregate, empty for any other; tests replace it.
+    init(members: @escaping @Sendable (AudioDeviceID) -> [AudioDeviceID] = AggregateOutputMembers.deviceIDs(ofOutput:)) {
+        self.members = members
+    }
 
     /// Held while the devices are in use. `release()` may be called more than once; letting go of the claim releases it too.
     final class Claim: Sendable {
@@ -55,9 +64,10 @@ final class OutputDeviceUse: Sendable {
     }
 
     private func claim(
-        _ kind: Kind, _ ids: Set<AudioDeviceID>, refusal: OutputSampleRateError,
+        _ kind: Kind, _ devices: Set<AudioDeviceID>, refusal: OutputSampleRateError,
         blockedBy: @Sendable (Tables) -> [AudioDeviceID: Int]
     ) throws -> Claim {
+        let ids = devices.union(devices.flatMap(members))  // Core Audio reads: before the lock
         let granted = tables.withLock { tables in
             guard blockedBy(tables).keys.allSatisfy({ !ids.contains($0) }) else { return false }
             tables.add(kind, ids, 1)
