@@ -84,6 +84,36 @@ final class HeadroomCoverageTests: XCTestCase {
         }
     }
 
+    /// In a multichannel session the rack runs in the bridge, ahead of a graph that does not show it (review of this slice).
+    func testARackAheadOfAMultichannelGraphKeepsEveryOutputIncomplete() throws {
+        let rack = SignalPathRack(latencyFrames: 64, channelCount: 2)
+        for rate in Self.rates {
+            for quietZone in [false, true] {
+                var c = UnifiedGraphConfiguration(sampleRate: rate, lanes: [UnifiedGraphLane(), UnifiedGraphLane()])
+                c.bassManagement = UnifiedGraphBassManagement(
+                    crossoverHz: 80, redirectDB: UnifiedGraphBassManagement.twoMainMeanRedirectDB, subwoofers: [UnifiedGraphSubwoofer()])
+                c.outputProtection = UnifiedGraphOutputProtection()
+                if quietZone {
+                    c.ancActuators = UnifiedGraphAncActuators(
+                        actuators: (0..<3).map { .init(targetLane: $0) }, captureFrames: 4096, hostFed: true, feedHasInnerRack: false)
+                }
+                let spec = try c.makeSpec()
+                XCTAssertTrue(analyse(spec, lanes: 3).allSatisfy(\.isComplete), "without a rack at \(rate)")
+                for result in analyse(SignalPathModel.effectiveSpec(published: spec, rack: rack), lanes: 3) {
+                    XCTAssertEqual(result.incomplete, ["Audio Unit rack"], "lane \(result.lane), Quiet Zone \(quietZone) at \(rate)")
+                    XCTAssertFalse(result.acceptsTrim)
+                }
+            }
+            // A crossover output with an EQ of its own, after the route: the rack still comes first.
+            var routed = try mixedSpec(rate: rate, trims: [:])
+            let at = try XCTUnwrap(routed.stages.firstIndex { $0.kind == N60_STAGE_ROUTE.rawValue })
+            routed.stages.insert(UnifiedGraphStageSpec(kind: N60_STAGE_PEQ.rawValue, stageId: 9_200, laneA: 2, params: [0, 100, 3, 1]), at: at + 1)
+            for result in analyse(SignalPathModel.effectiveSpec(published: routed, rack: rack), lanes: 4) where result.lane >= 2 {
+                XCTAssertEqual(result.incomplete, ["Audio Unit rack"], "lane \(result.lane) at \(rate)")
+            }
+        }
+    }
+
     /// Whoever does not say the feed is alone gets the careful answer.
     func testAFeedCountsAsARackUnlessTheSessionSaysOtherwise() {
         XCTAssertTrue(UnifiedGraphAncActuators(actuators: [.init(targetLane: 0)], captureFrames: 4096).feedHasInnerRack)
@@ -377,6 +407,47 @@ final class HeadroomCoverageTests: XCTestCase {
             let observed = try XCTUnwrap(host.updatedLimiterObservation())
             XCTAssertEqual(Double(observed.gainReductionDB), 7, accuracy: 0.8, "2 into a -1 dB ceiling at \(rate)")
         }
+    }
+
+    /// A new graph takes the old one's last peaks with it, so the observation is marked and the assistant starts again.
+    func testARebuildDuringAnObservationIsNoticed() throws {
+        let host = try limited(rate: 48_000, independent: false)
+        defer { host.release() }
+        host.beginLimiterObservation()
+        _ = try render(host, rate: 48_000, hz: 997, amplitudes: [0.1, 0.1])
+        var live = host.currentSpec
+        let limiter = try XCTUnwrap(live.stages.firstIndex { $0.kind == N60_STAGE_PROTECTION.rawValue })
+        live.stages[limiter].params[1] = -2
+        _ = try host.apply(live)
+        XCTAssertEqual(host.updatedLimiterObservation()?.graphReplaced, false, "a value change keeps the graph")
+        XCTAssertEqual(try host.apply(live.insertingExternalRackStage(latencyFrames: 0)), .published)
+        XCTAssertEqual(host.updatedLimiterObservation()?.graphReplaced, true)
+        host.beginLimiterObservation()
+        XCTAssertEqual(host.updatedLimiterObservation()?.graphReplaced, false)
+        XCTAssertFalse(HeadroomAssistantError.processingChanged.localizedDescription.contains("True Peak Guard"))
+    }
+
+    /// The rider lets go slowly after it is turned off, so the session has to start anew.
+    func testAGraphRemembersThatTheGainRiderRan() throws {
+        func spec(rider: Bool) throws -> UnifiedGraphSpec {
+            var c = UnifiedGraphConfiguration(sampleRate: 48_000, lanes: [UnifiedGraphLane(), UnifiedGraphLane()])
+            c.protection = UnifiedGraphProtection(
+                limiterEnabled: true, ceilingDB: -1, attackMilliseconds: 1, releaseMilliseconds: 50,
+                lookAheadMilliseconds: 2, truePeakGuard: true, oversampling: 2)
+            c.protection?.rider = UnifiedGraphGainRider(enabled: rider, targetDB: 2, maxDB: 6, speed: 1)
+            c.outputProtection = UnifiedGraphOutputProtection()
+            return try c.makeSpec()
+        }
+        let host = try UnifiedGraphHost(spec: try spec(rider: false))
+        defer { host.release() }
+        XCTAssertFalse(host.hasRunGainRider)
+        _ = try host.apply(try spec(rider: true))
+        XCTAssertTrue(host.hasRunGainRider)
+        _ = try host.apply(try spec(rider: false))
+        XCTAssertTrue(host.hasRunGainRider, "what it held still lets go")
+        let fresh = try UnifiedGraphHost(spec: try spec(rider: false))
+        defer { fresh.release() }
+        XCTAssertFalse(fresh.hasRunGainRider)
     }
 
     /// Sessions it cannot measure are named; none of the messages sends the user to a switch that would not help.

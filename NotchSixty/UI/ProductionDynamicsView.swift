@@ -1644,7 +1644,7 @@ struct ProductionOutputProtectionSection: View {
         })
     }
 
-    static func headroomText(_ result: OutputHeadroom) -> String {
+    nonisolated static func headroomText(_ result: OutputHeadroom) -> String {
         if !result.isComplete {
             return "headroom: estimate incomplete (\(result.incomplete.joined(separator: ", ")))" + (result.hasOwnTrim ? "  ·  Apply skips it" : "")
         }

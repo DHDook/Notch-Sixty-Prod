@@ -257,7 +257,9 @@ static void testSilentSidePeakAboveOneKilohertz(double fs) {
     double maxHz = 0;
     CHECK(n60_headroom_mimo_weights(fs, p.data(), uint32_t(p.size()), 1, w.data(), uint32_t(w.size()), &rows, &maxHz) == 0, "weights");
     CHECK(maxHz > 1300.0 && std::fabs(maxHz - 0.5 * fsLow) < 1e-9, "upper limit %.1f", maxHz);
-    for (double hz : {1050.0, 1200.0, 1350.0}) {
+    for (double near : {1050.0, 1200.0, 1350.0}) {
+        // On the evaluator's 1/48-octave grid, so the grid's own step does not enter this comparison (G173).
+        const double hz = N60_HEADROOM_MIN_HZ * std::exp2(std::round(48.0 * std::log2(near / N60_HEADROOM_MIN_HZ)) / 48.0);
         const std::vector<float> eq = {0, float(hz), 12.0f, 8.0f};
         const std::vector<n60_headroom_stage> st = {stage(N60_HEADROOM_STAGE_PEQ, eq)};
         const std::vector<n60_headroom_path> paths = {path(st)};

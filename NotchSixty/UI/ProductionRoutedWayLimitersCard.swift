@@ -36,7 +36,7 @@ struct RoutedWayLimiterRow: Equatable, Identifiable {
                 return RoutedWayLimiterRow(
                     id: way.id, title: "\(speaker.name.isEmpty ? "Speaker" : speaker.name): \(name)",
                     limiterText: limiter, powerText: power,
-                    headroomText: estimate.map(ProductionOutputProtectionSection.headroomText),
+                    headroomText: estimate.map { ProductionOutputProtectionSection.headroomText($0) },
                     headroomNeedsAttention: estimate.map { $0.limiterPredicted || !$0.isComplete } ?? false)
             }
         }

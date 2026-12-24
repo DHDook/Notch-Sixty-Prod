@@ -384,6 +384,11 @@ extension UnifiedGraphSpec {
         N60_STAGE_EXPANDER, N60_STAGE_DYN_RESTORE_HPR, N60_STAGE_METER_OUT,
     ].reduce(into: Set<UInt32>()) { $0.insert($1.rawValue) }
 
+    /// Dynamic Gain Rider is on in a limiter stage (`UnifiedGraphConfiguration.protectionParameters`, value 14).
+    var runsGainRider: Bool {
+        stages.contains { $0.kind == N60_STAGE_PROTECTION.rawValue && $0.params.count > 14 && $0.params[14] >= 0.5 }
+    }
+
     /// A copy with the AU rack's EXTERNAL stage on lanes 0..<laneCount (both stereo lanes by default; every program lane
     /// for Virtual Speakers, E23 K1c), at the rack seam (rank 12.5: after program EQ and dynamics, before bass management
     /// and the binaural renderer). The declared latency is the rack's reported latency; the stage starts active (the rack's
@@ -391,7 +396,9 @@ extension UnifiedGraphSpec {
     func insertingExternalRackStage(latencyFrames: UInt32, laneCount: Int = 2) -> UnifiedGraphSpec {
         var copy = self
         copy.stages.removeAll { $0.kind == N60_STAGE_EXTERNAL.rawValue }
-        let index = (copy.stages.lastIndex { Self.beforeRackKinds.contains($0.kind) }).map { $0 + 1 } ?? 0
+        // Never past the lanes' first mix: a crossover output's own EQ comes after it (E38 S42).
+        let mix = copy.stages.firstIndex { $0.kind == N60_STAGE_BASS_MGMT.rawValue || $0.kind == N60_STAGE_ROUTE.rawValue }
+        let index = min((copy.stages.lastIndex { Self.beforeRackKinds.contains($0.kind) }).map { $0 + 1 } ?? 0, mix ?? copy.stages.count)
         copy.stages.insert(UnifiedGraphStageSpec(
             kind: N60_STAGE_EXTERNAL.rawValue, stageId: Self.externalRackStageId, laneA: 0,
             laneMask: laneCount >= 64 ? UInt64.max : (UInt64(1) << UInt64(laneCount)) - 1,

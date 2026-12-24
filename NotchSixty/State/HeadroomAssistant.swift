@@ -308,6 +308,7 @@ enum HeadroomAssistantError: Error, LocalizedError, Equatable {
     case headphoneSession
     case gainRiderActive
     case authoritativeTruePeakUnavailable
+    case processingChanged
     case abComparisonActive
     case stateChanged
     case noApplicableRecommendation
@@ -323,9 +324,11 @@ enum HeadroomAssistantError: Error, LocalizedError, Equatable {
         case .headphoneSession:
             return "Measured headroom covers stereo speaker sessions only. It cannot measure a session that renders for headphones."
         case .gainRiderActive:
-            return "Dynamic Gain Rider lowers the level ahead of the limiter by an amount that cannot be read back, so the advice could come out too small. Turn it off on the Dynamics page, stop and start processing, then observe."
+            return "Dynamic Gain Rider lowers the level ahead of the limiter by an amount that cannot be read back, so the advice could come out too small. With it off on the Dynamics page, stop and start processing, then observe."
         case .authoritativeTruePeakUnavailable:
             return "Authoritative true-peak telemetry is unavailable. Enable the limiter's True Peak Guard on the Dynamics page and start a new observation."
+        case .processingChanged:
+            return "The running signal path was rebuilt during the observation, so a peak may have been missed. Start a new observation."
         case .abComparisonActive:
             return "Exit the active A/B audition and restore its baseline before using Measured headroom."
         case .stateChanged:
@@ -406,7 +409,7 @@ final class HeadroomAssistantController: ObservableObject {
         }
         if let refusal = Self.refusal(
             session: engine.measuredHeadroomSession,
-            gainRiderEnabled: engine.dynamicsConfiguration.gainRider.enabled) {
+            gainRiderEnabled: engine.gainRiderAffectsLimiterPeaks) {
             throw refusal
         }
         // The meters take what the core gathered so far; then the observation starts from nothing.
@@ -545,14 +548,18 @@ final class HeadroomAssistantController: ObservableObject {
         }
         if let refusal = Self.refusal(
             session: engine.measuredHeadroomSession,
-            gainRiderEnabled: engine.dynamicsConfiguration.gainRider.enabled) {
+            gainRiderEnabled: engine.gainRiderAffectsLimiterPeaks) {
             invalidate(refusal)
             return
         }
         // The meters' own read counts too (`LimiterPeakObservation`), so asking them first keeps their peaks whole.
         pollMeters()
-        guard let observed = engine.limiterPeakObservation(),
-              observed.guardActive else {
+        // A session started anew has no record; a new graph in the same session has marked it.
+        guard let observed = engine.limiterPeakObservation(), !observed.graphReplaced else {
+            invalidate(HeadroomAssistantError.processingChanged)
+            return
+        }
+        guard observed.guardActive else {
             invalidate(
                 HeadroomAssistantError
                     .authoritativeTruePeakUnavailable

@@ -17,6 +17,9 @@ struct LimiterPeakObservation: Equatable, Sendable {
     /// By output lane: 0 is left, 1 is right.
     var outputs: [Int: Output] = [:]
     var safetyClampEvents: UInt64 = 0
+    /// A new graph was published since it began. The old one plays on until the swap and its last peaks cannot be read any
+    /// more, so the record may miss some: the observation has to start again.
+    var graphReplaced = false
 
     /// True-peak detection is on at every output, and at least one output was read.
     var guardActive: Bool { !outputs.isEmpty && outputs.values.allSatisfy(\.guardActive) }
@@ -68,6 +71,11 @@ extension AudioIOEngine {
     /// The observation so far, brought up to date; nil when none runs on the present session.
     func limiterPeakObservation() -> LimiterPeakObservation? {
         transportSession?.unifiedGraphReadback?.updatedLimiterObservation()
+    }
+
+    /// Dynamic Gain Rider is on, or was in this session (it lets go slowly, by an amount the graph does not report).
+    var gainRiderAffectsLimiterPeaks: Bool {
+        dynamicsConfiguration.gainRider.enabled || transportSession?.unifiedGraphReadback?.hasRunGainRider == true
     }
 
     func endLimiterPeakObservation() {

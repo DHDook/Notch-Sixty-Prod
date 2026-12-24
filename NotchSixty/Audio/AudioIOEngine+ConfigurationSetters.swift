@@ -219,18 +219,23 @@ extension AudioIOEngine {
     }
 
     /// E9 S7: the published graph spec of the running render, with the output lane count, for the headroom assistant. nil when
-    /// no graph renders. Control plane (the host lock); the model itself runs off the main actor on the copy.
+    /// no graph renders. An Audio Unit rack the published graph does not carry is put in, so what it reaches reads incomplete
+    /// (E38 S42). Control plane (the host lock); the model itself runs off the main actor on the copy.
     func headroomSpecSnapshot() -> (spec: UnifiedGraphSpec, lanes: Int)? {
+        publishedSpecSnapshot().map { (SignalPathModel.effectiveSpec(published: $0.spec, rack: signalPathRack), $0.lanes) }
+    }
+
+    private func publishedSpecSnapshot() -> (spec: UnifiedGraphSpec, lanes: Int)? {
         let lanes = outputProtectionLanes.count
         guard lanes > 0,
               let host = transportSession?.unifiedGraphReadback ?? nChannelTransportSession?.unifiedGraphReadback else { return nil }
         return (host.currentSpec, lanes)
     }
 
-    /// E17 S2b: the spec the export reads. The same as `headroomSpecSnapshot`, plus the binaural headphone session (its graph is
+    /// E17 S2b: the spec the export reads. The published graph as it is, plus the binaural headphone session (its graph is
     /// N program lanes to two ears, which the headroom assistant does not model), so a virtual-speaker chain can be exported.
     func exportSpecSnapshot() -> (spec: UnifiedGraphSpec, lanes: Int)? {
-        if let snapshot = headroomSpecSnapshot() { return snapshot }
+        if let snapshot = publishedSpecSnapshot() { return snapshot }
         guard let host = binauralHeadphoneTransportSession?.unifiedGraphReadback else { return nil }
         return (host.currentSpec, 2)
     }

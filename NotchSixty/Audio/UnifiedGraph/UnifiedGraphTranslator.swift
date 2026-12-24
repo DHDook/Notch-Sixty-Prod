@@ -607,7 +607,8 @@ enum UnifiedGraphTranslator {
         let frames = UInt32(min(Double(N60_GRAPH_MAX_DELAY_FRAMES), max(1, (sampleRate * 0.1).rounded())))
         return UnifiedGraphAncActuators(
             actuators: [.init(targetLane: left), .init(targetLane: right), .init(targetLane: shape.laneCount)],
-            captureFrames: frames, hostFed: true, userOutputGain: userOutputGain, feedHasInnerRack: false)
+            captureFrames: frames, hostFed: true, userOutputGain: userOutputGain,
+            feedHasInnerRack: false)  // a rack runs in the bridge, ahead of the graph: `SignalPathModel.effectiveSpec` counts it
     }
 
     /// Binaural profile data for `layoutSpec`: `orientations * channels * 2 * taps` responses.

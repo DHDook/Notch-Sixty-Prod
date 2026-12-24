@@ -117,10 +117,12 @@ struct SignalPathModel: Equatable, Sendable {
 
     /// E31 S7 part 2 (G23): the one rack rule. While the engine holds a rack plan that the published spec does not carry
     /// yet, the rack goes in on its own lanes (the first `channelCount` outputs), where the switchboard will put it.
+    /// In a multichannel session the bridge runs the rack ahead of the graph, so there it is always put in this way, and the
+    /// headroom figures of every output it reaches read incomplete (E38 S42).
     static func effectiveSpec(published: UnifiedGraphSpec, rack: SignalPathRack?) -> UnifiedGraphSpec {
         guard let rack else { return published }
         if published.stages.contains(where: { $0.kind == N60_STAGE_EXTERNAL.rawValue }) {
-            // E38 S42: a rack staged while the Quiet Zone feed is published will run inside that feed.
+            // E38 S42: a rack staged while the Quiet Zone feed is published runs inside that feed (stereo) or ahead of the graph.
             var shared = published
             for index in shared.stages.indices { shared.stages[index].externalPassesProgramme = false }
             return shared

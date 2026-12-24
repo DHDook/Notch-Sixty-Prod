@@ -103,7 +103,8 @@ final class UnifiedGraphHost: @unchecked Sendable {
     private let lock = NSLock()
     private var graph: OpaquePointer?
     private var limiterObservation: LimiterPeakObservation?  // E38 S44: under `lock`
-    private(set) var spec: UnifiedGraphSpec
+    private(set) var spec: UnifiedGraphSpec { didSet { if spec.runsGainRider { gainRiderRan = true } } }
+    private var gainRiderRan: Bool  // E38 S44: under `lock`
     /// E33 S10: the input-over detector's live state, kept here so a spec applied later never switches it back.
     private var inputOverDetect = false
     private var inputOverGeneration: Float = 0
@@ -115,6 +116,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
 
     init(spec: UnifiedGraphSpec) throws {
         self.spec = spec
+        gainRiderRan = spec.runsGainRider
         var built: OpaquePointer?
         let status = spec.withDescription { n60_graph_build($0, &built) }
         guard status == N60_STATUS_OK, let built else {
@@ -1151,6 +1153,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
     private func didPublishLocked(_ newSpec: UnifiedGraphSpec) -> UnifiedGraphApplyResult {
         spec = newSpec
         graphChanges &+= 1
+        limiterObservation?.graphReplaced = true
         // E28 S7b: a new snapshot starts with listen off; the session's listener is posted again.
         postedListen.removeAll()
         do { _ = try postListenLocked(force: true) } catch { listenRepostFailed = true }  // surfaced by `takeListenRepostFailure` (G37)
@@ -1340,6 +1343,13 @@ final class UnifiedGraphHost: @unchecked Sendable {
         guard limiterObservation != nil else { return nil }
         readProgramLimiters()
         return limiterObservation
+    }
+
+    /// E38 S44: Dynamic Gain Rider was on at some time on this graph. What it holds is carried from snapshot to snapshot and
+    /// lets go over up to half a minute after it is turned off, so a peak read after that can still be too low.
+    var hasRunGainRider: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return gainRiderRan
     }
 
     func endLimiterObservation() {
