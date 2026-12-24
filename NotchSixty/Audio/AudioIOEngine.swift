@@ -50,7 +50,7 @@ final class AudioIOEngine {
         activeQuietZoneLeaseKeeper?.start()
     }
 
-    private let deviceCatalog: any OutputDeviceCataloging
+    let deviceCatalog: any OutputDeviceCataloging
     let eventMonitor: any AudioHardwareEvents
     let masterVolumeController: any MasterVolumeDeviceControlling
     let binauralProfileAssetStore: BinauralProfileAssetStore
@@ -999,15 +999,14 @@ final class AudioIOEngine {
 
     @discardableResult
     func refreshOutputDevices() throws -> [AudioOutputDevice] {
-        do {
-            let discoveredDevices = try deviceCatalog.outputDevices()
-            outputDevices = discoveredDevices; checkMutesFromLastRun()
-            return discoveredDevices
-        } catch {
+        do { publishOutputDevices(try deviceCatalog.outputDevices()) } catch {
             lastErrorDescription = error.localizedDescription
             throw error
         }
+        return outputDevices
     }
+
+    func publishOutputDevices(_ devices: [AudioOutputDevice]) { outputDevices = devices; checkMutesFromLastRun() }
 
     func selectOutput(uid: String?) throws { try requireNoSetupChange()
         if processingOffHoldBuilt { return try rebuildingProcessingOffHold { try selectOutput(uid: uid) } }  // E38 I6 fix

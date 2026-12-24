@@ -6,6 +6,7 @@ import SwiftUI
 struct ProductionPlaybackControlsRow: View {
     var engine: AudioIOEngine
     @AppStorage(OutputSelectionMode.defaultsKey) private var storedOutputMode = OutputSelectionMode.fixed.rawValue
+    @Environment(\.undoManager) private var undoManager
     @State private var actionError: String?
     @State private var rateModel: OutputSampleRatePickerModel
     /// A rate change is taking long enough to say so.
@@ -63,7 +64,10 @@ struct ProductionPlaybackControlsRow: View {
         .task(id: engine.selectedOutputDevice?.deviceID) {
             if FeatureFlags().isEnabled(.everyday) { rateModel.route = engine.userRateRoute }  // E30 S6: fades a playing change
             rateModel.bind(deviceID: engine.selectedOutputDevice?.deviceID)
+            rateModel.attachUndo(undoManager)
         }
+        .onChange(of: undoManager.map(ObjectIdentifier.init)) { _, _ in rateModel.attachUndo(undoManager) }
+        .onDisappear { rateModel.detachUndo() }
         .task(id: rateModel.isSetting) {
             showsRateChanging = false
             guard rateModel.isSetting, (try? await Task.sleep(for: .seconds(0.6))) != nil else { return }

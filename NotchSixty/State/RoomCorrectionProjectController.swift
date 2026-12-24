@@ -195,6 +195,8 @@ enum RoomCorrectionProjectControllerError: Error, Equatable, LocalizedError {
     case magnitudeSourceUnusable(String)
     /// E38 S22 (I9): the project changed while a design ran off the main actor, so its result was not stored.
     case designInputsChanged
+    /// E30 G44: the correction was switched off, or a snapshot was restored, while a design was being checked.
+    case correctionChangedMeanwhile
 
     var errorDescription: String? {
         switch self {
@@ -232,6 +234,8 @@ enum RoomCorrectionProjectControllerError: Error, Equatable, LocalizedError {
             return reason
         case .designInputsChanged:
             return "The room-correction project changed while the design was being made, so it was not kept. Make the design again."
+        case .correctionChangedMeanwhile:
+            return "Room correction was switched off or a snapshot was restored while the design was being checked, so the design was not installed. Try again to use it."
         case .jointBassInstalled:
             return "Guided Setup installed joint bass grids on the subwoofers. Deploying this stereo filter would remove them. Use Revert in the Guided Setup bass step first, or run Guided Setup again."
         case .designVerificationRejected(let reasons):
@@ -298,13 +302,15 @@ final class RoomCorrectionProjectController: ObservableObject {
     var everydayEnabled = FeatureFlags().isEnabled(.everyday)
     /// E30 S2: bumped by every strength change, so a re-synthesis that finishes late knows it was replaced.
     var strengthRevision = 0
-    /// E10 S11: with seat presets, strength changes run one after another; these are the ones that wait.
+    /// E10 S11: strength changes run one after another; these are the ones that wait.
     var strengthChangeRunning = false
     var strengthWaiters: [CheckedContinuation<Void, Never>] = []
     /// A raise from strength 0 that still has to switch the correction back on: only on the same visit to its Playback
     /// System (`systemSwitchRevision`) and while no Off switch was used since (`roomCorrectionOffCount`).
     struct StrengthResume: Equatable { var visit: Int, offCount: Int }
     var strengthResume: StrengthResume?
+    /// One change of the strength, from the control to what plays.
+    struct StrengthChange { let id = UUID(); var revision: Int, systemID: UUID, strength: Double, previous: Double, restores: Int }
     /// E10 S11: named seat weightings (`RoomCorrectionSeatPresets.swift`). A stored value so a test can set it.
     var seatPresetsEnabled = FeatureFlags().isEnabled(.seatPresets)
     /// True while a seat preset is designed or switched; a second action is refused.
@@ -949,14 +955,18 @@ final class RoomCorrectionProjectController: ObservableObject {
     /// E38 S23 (I9, G86): `deploySelectedDesign` with the verification off the main actor. The deploy itself (checks,
     /// filter and profile write) stays on the main actor and finds the report by its inputs; a project change while the
     /// verification runs throws `designInputsChanged` and deploys nothing.
+    /// So does an Off or a snapshot restore meanwhile: the user's later choice wins (E30 G44).
     /// `beforeWrite` (E39 S6f): the caller's own checks, asked after the wait and right before the write.
     func deploySelectedDesignOffMain(beforeWrite: (() throws -> Void)? = nil) async throws {
         guard let design = selectedDesign else {
             throw RoomCorrectionProjectControllerError.designVerificationRequired
         }
         if !design.effectiveKind.isLaneKind {
-            let revision = designInputsRevision
+            let revision = designInputsRevision, choice = profiles.correctionChoice
             _ = try await verificationOffMain(for: design)
+            guard choice == profiles.correctionChoice else {
+                throw RoomCorrectionProjectControllerError.correctionChangedMeanwhile
+            }
             guard revision == designInputsRevision, selectedDesign == design else {
                 throw RoomCorrectionProjectControllerError.designInputsChanged
             }

@@ -58,6 +58,8 @@ final class OutputRecoveryState {
 
     /// E30 S6: a rate the user chose is on its way to the device (`AudioIOEngine.changeOutputDeviceRate`), so a second one waits.
     @ObservationIgnored private(set) var userRateChangeInFlight = false
+    /// E30 G31: which background read of the device list after a stopped rate change is the newest.
+    @ObservationIgnored var stoppedRateRead = 0
     func setUserRateChangeInFlight(_ inFlight: Bool) { userRateChangeInFlight = inFlight }
 
     /// Discards every pending reconfiguration and recovery (Stop, quit). Later attempts see a stale generation.

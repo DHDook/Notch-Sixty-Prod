@@ -301,7 +301,7 @@ extension RoomCorrectionProjectController {
     func useSeatPreset(id: UUID, now: Date = Date()) async throws {
         try await whileSeatPresetBusy {
             let preset = try requiredSeatPreset(id)
-            let context = seatPresetContext()
+            let context = seatPresetContext(), choice = profiles.correctionChoice
             try requireCurrent(preset, stamp: context.stamp)
             let before = try requiredProject()
             guard let design = before.designs.first(where: { $0.id == preset.designID }) else {
@@ -324,6 +324,9 @@ extension RoomCorrectionProjectController {
             }
             // Nothing below waits: what is checked here is what is installed.
             try requireUnchanged(context)
+            guard profiles.correctionChoice == choice else {  // an Off or a restore since wins (E30 G44)
+                throw RoomCorrectionProjectControllerError.correctionChangedMeanwhile
+            }
             guard project == before else { throw RoomCorrectionProjectControllerError.designInputsChanged }
             try requireCurrent(preset, stamp: context.stamp)
             do {
@@ -435,8 +438,9 @@ extension RoomCorrectionProjectController {
     /// The stored preset design a configuration snapshot names, so a snapshot taken while one preset played can still
     /// be restored or compared after a switch to another; nil when it names no preset or names what plays now. A preset
     /// that no longer fits is named with the reasons, and the restore is refused. The output, crossover and trims come
-    /// with the snapshot, so they are not compared. A restore leaves the strength as it is (E30 G41), and brings the
-    /// arrangement only with an output group: those must be what the design was made at. When the correction already
+    /// with the snapshot, so they are not compared. The strength and the arrangement must be the ones the design was made
+    /// at: the ones the restore brings (E30 G41), or the live ones for a comparison. A correction the snapshot holds
+    /// switched off plays nothing, so its strength is not asked. When the correction already
     /// plays, only an arrangement that the restore changes can refuse it (G7): the sound itself stays. `restoring` is
     /// the snapshot's system; nil, a comparison.
     func seatPresetSnapshotMatch(
@@ -448,8 +452,10 @@ extension RoomCorrectionProjectController {
         }
         guard let selected = profiles.selectedSystemProfile else { return nil }
         let live = profiles.playingCorrection
-        let restored = system.flatMap { profiles.arrangementAfterRestoring($0) } ?? selected.state.systemArrangement
+        // The restore can also take an arrangement away, so nil is an answer here.
+        let restored = system.map { profiles.arrangementAfterRestoring($0) } ?? selected.state.systemArrangement
         let arrangement = SystemCalibrationFingerprint.of(restored)
+        let strength = system?.effectiveCorrectionStrength ?? correctionStrength
         let plays = live.enabled && isNamed(live)
         if plays, arrangement == SystemCalibrationFingerprint.of(selected.state.systemArrangement) { return nil }
         var refused: SeatPresetSnapshotMatch?
@@ -462,7 +468,8 @@ extension RoomCorrectionProjectController {
                 seatPresetHashes[design.id] = hash
                 guard isNamed(configuration, hash: hash) else { continue }
                 var reasons = plays ? [] : source.measurementReasons(preset, sourceID: sourceID)
-                if !plays, everydayEnabled, (design.parameters.strength ?? 1) != correctionStrength {
+                if !plays, everydayEnabled, system?.roomCorrection.enabled != false,
+                   (design.parameters.strength ?? 1) != strength {
                     reasons.append("The correction strength changed.")
                 }
                 if let recorded = preset.stamp, recorded.arrangement != arrangement {

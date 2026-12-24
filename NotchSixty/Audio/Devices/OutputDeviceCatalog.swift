@@ -5,6 +5,12 @@ import Foundation
 
 protocol OutputDeviceCataloging {
     func outputDevices() throws -> [AudioOutputDevice]
+    /// E30 G31: the same read for a background queue, or nil when this catalog can only be read on the caller's thread.
+    var backgroundRead: (@Sendable () throws -> [AudioOutputDevice])? { get }
+}
+
+extension OutputDeviceCataloging {
+    var backgroundRead: (@Sendable () throws -> [AudioOutputDevice])? { nil }
 }
 
 protocol InputDeviceCataloging {
@@ -12,6 +18,8 @@ protocol InputDeviceCataloging {
 }
 
 struct CoreAudioOutputDeviceCatalog: OutputDeviceCataloging {
+    var backgroundRead: (@Sendable () throws -> [AudioOutputDevice])? { { try CoreAudioOutputDeviceCatalog().outputDevices() } }
+
     func outputDevices() throws -> [AudioOutputDevice] {
         try CoreAudioDeviceCatalogSupport.allDeviceIDs()
             .filter { try CoreAudioDeviceCatalogSupport.hasOutputStreams($0) }

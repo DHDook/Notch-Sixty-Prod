@@ -19,7 +19,7 @@ struct StoredCrossoverBlockCard: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
+                    .selectableText(actionError ?? block.localizedDescription)
                 if !block.needsReview {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 10) { buttons(block) }
