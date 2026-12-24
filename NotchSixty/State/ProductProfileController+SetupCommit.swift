@@ -30,6 +30,29 @@ struct SpeakerSetupCommitResult: Equatable {
     var unavailableDevices: [String] = []
 }
 
+extension SpeakerSetupCommitResult {
+    /// Why the setup is not as asked, or nil.
+    var failure: String? {
+        switch outcome {
+        case .refused(let reason), .rolledBack(let reason), .stopped(let reason): return reason
+        case .committed:
+            return notRestored.isEmpty ? nil : "These settings could not be put back: \(notRestored.joined(separator: ", "))."
+        }
+    }
+}
+
+/// The last change a page made, for every page that shows the setup.
+struct SetupChangeStatus: Equatable {
+    var revision = 0
+    /// Why the setup is not the one that was asked for, when that came out after playback had to start again.
+    var failure: String?
+}
+
+struct SetupChangeFailedError: LocalizedError, Equatable {
+    var reason: String
+    var errorDescription: String? { reason }
+}
+
 /// The earlier setup could not be put back completely.
 struct SetupPartsNotRestoredError: LocalizedError, Equatable {
     var reason: String
@@ -129,6 +152,25 @@ extension ProductProfileController {
         do { return await finishSetup(try writeSetup(to, intent: intent, lowersHighPass: lowersHighPass)) } catch {
             reportSetupFailure(error)
             return SpeakerSetupCommitResult(outcome: .refused(error.localizedDescription))
+        }
+    }
+
+    /// The change of a page that edits in place (E39 S6h): checked and written at once, so a refusal is thrown with nothing
+    /// changed. When playback has to start again, that ends in `setupChangeTask`; `setupChangeStatus` then says that the
+    /// pages must read the setup again, and why when the earlier setup was put back.
+    func changeSetup(
+        _ to: SpeakerSetupState, intent: SpeakerSetupPlanner.Intent = .change, lowersHighPass: Bool = false
+    ) throws {
+        let write = try writeSetup(to, intent: intent, lowersHighPass: lowersHighPass)
+        if let result = finishSetupIfNothingToStart(write) {
+            setupChangeStatus = SetupChangeStatus(revision: setupChangeStatus.revision + 1)
+            if let failure = result.failure { throw SetupChangeFailedError(reason: failure) }
+            return
+        }
+        setupChangeTask = Task {
+            let result = await finishSetup(write)
+            setupChangeTask = nil
+            setupChangeStatus = SetupChangeStatus(revision: setupChangeStatus.revision + 1, failure: result.failure)
         }
     }
 

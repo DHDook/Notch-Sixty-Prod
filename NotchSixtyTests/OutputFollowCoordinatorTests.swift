@@ -28,6 +28,7 @@ final class OutputFollowCoordinatorTests: XCTestCase {
         var selectedOutputUID: String? = "a"
         var isFailed = false
         var setupChangeRunning = false
+        var playsOutputGroup = false
         var rates: [String: Double] = [:]
         var runningRate: Double?
         var failApply = false
@@ -234,6 +235,25 @@ final class OutputFollowCoordinatorTests: XCTestCase {
         r.coordinator.exclusionEnded()
         XCTAssertEqual(r.engine.selectedOutputUID, "b")
         XCTAssertEqual(r.log.lines.last, "start b @\(Int(r.engine.rates["b"] ?? 0))")
+    }
+
+    /// E39 S6h (Q15): a group is not taken apart by a new macOS default output, and the page says why nothing happens.
+    func testAGroupIsLeftAloneUntilTheOutputIsOneDeviceAgain() {
+        let r = rig()
+        r.coordinator.setFollowing(true)
+        r.log.lines.removeAll()
+        XCTAssertFalse(r.coordinator.isHeldByOutputGroup)
+        r.engine.playsOutputGroup = true
+        XCTAssertTrue(r.coordinator.isHeldByOutputGroup)
+        change(r, to: "b")
+        XCTAssertEqual(r.log.lines, [], "nothing stops and nothing is selected")
+        XCTAssertEqual(r.engine.selectedOutputUID, "a")
+        r.engine.playsOutputGroup = false
+        r.coordinator.exclusionEnded()
+        XCTAssertEqual(r.engine.selectedOutputUID, "b")
+        r.coordinator.setFollowing(false)
+        r.engine.playsOutputGroup = true
+        XCTAssertFalse(r.coordinator.isHeldByOutputGroup)
     }
 
     func testBoundProfileAppliesOnEachOfTheEightRates() {

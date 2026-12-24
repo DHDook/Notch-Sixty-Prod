@@ -16,6 +16,9 @@ struct OutputFollowMenuSection: View {
         if follow.isFollowing {
             Button("Stop following") { follow.setFollowing(false) }
         }
+        if follow.isHeldByOutputGroup {
+            Text("The output is a group of devices, so Follow macOS output does not change it. Stop following to choose one device.")
+        }
         if profiles.selectedSystemProfile != nil {
             Button("Use for \(currentDeviceName)") { follow.useSelectedSystemForCurrentOutput() }
         }

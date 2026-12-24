@@ -8,6 +8,8 @@ import SwiftUI
 
 struct ProductionClockDoctorCard: View {
     var engine: AudioIOEngine
+    /// E39 S6h: a group's leader is part of its setup, so the change goes through the profile controller.
+    var profiles: ProductProfileController?
     /// E37 S5: the drift meter shared with the drift card (one poller). The doctor configures and polls it with the clock
     /// master as the reference, and reads each satellite's drift from it.
     var meter: ClockDriftMeter?
@@ -22,10 +24,11 @@ struct ProductionClockDoctorCard: View {
     @Environment(\.openSignalPath) private var openSignalPath
 
     init(
-        engine: AudioIOEngine, meter: ClockDriftMeter? = nil, model: ClockDoctorModel? = nil,
+        engine: AudioIOEngine, profiles: ProductProfileController? = nil, meter: ClockDriftMeter? = nil, model: ClockDoctorModel? = nil,
         reportSource: (() -> [SatelliteReport])? = nil
     ) {
         self.engine = engine
+        self.profiles = profiles
         self.meter = meter
         self.reportSource = reportSource
         _model = StateObject(wrappedValue: model ?? ClockDoctorModel())
@@ -124,11 +127,22 @@ struct ProductionClockDoctorCard: View {
         }
     }
 
+    /// Set while the output is a group: its leader may change while it plays.
+    private var groupProfiles: ProductProfileController? { engine.activeOutputGroup == nil ? nil : profiles }
+
     @ViewBuilder
     private func recommendation(name: String, uid: String) -> some View {
         Text("The device with the most main speaker drivers is \(name); it keeps the sharpest sound unresampled.")
             .font(DesignType.caption.font).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         Button("Use \(name) as master") {
+            if let groupProfiles {
+                do {
+                    try groupProfiles.makeGroupLeader(uid)
+                    actionError = nil
+                    refresh()
+                } catch { actionError = error.localizedDescription }
+                return
+            }
             do {
                 try engine.useAsClockMaster(uid: uid)
                 actionError = nil
@@ -137,7 +151,7 @@ struct ProductionClockDoctorCard: View {
                 actionError = "Stop playback first: the master can change only while stopped."
             }
         }
-        .disabled(engine.lifecycleState != .idle)
+        .disabled(engine.lifecycleState != .idle && groupProfiles == nil)
     }
 }
 

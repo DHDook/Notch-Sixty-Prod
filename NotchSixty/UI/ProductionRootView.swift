@@ -663,7 +663,8 @@ struct ProductionRootView: View {
                         entryCard: setupEntryCard)
                 } else {
                     ProductionDashboardView(
-                        engine: engine, entryCard: setupEntryCard, processingOff: product.processingOffSilence)
+                        engine: engine, entryCard: setupEntryCard, processingOff: product.processingOffSilence,
+                        profiles: product.profiles)
                 }
             }
         case .equalizer:
