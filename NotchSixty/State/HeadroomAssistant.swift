@@ -46,9 +46,15 @@ struct HeadroomAssistantEvidence: Equatable, Sendable {
     var loudestOutput: Int?
     var maximumLimiterGainReductionDB = 0.0
     var maximumSustainedLimiterGainReductionDB = 0.0
+    /// The sustained reduction with Dynamic Gain Rider's share added; the advice uses this one. It can read high on music with
+    /// strong hits (G184), never lower than the limiter's own.
+    var maximumPreRiderSustainedGainReductionDB = 0.0
     var maximumGainRiderAttenuationDB = 0.0
     var safetyClampSamples: UInt64 = 0
     var truePeakGuardObserved = false
+
+    /// Dynamic Gain Rider lowered the level during the observation by an amount the card can show.
+    var gainRiderTookPart: Bool { maximumGainRiderAttenuationDB >= 0.05 }
 
     var hasProgramEvidence: Bool {
         guard let peak = maximumPreRiderTruePeakDBTP else {
@@ -64,89 +70,42 @@ struct HeadroomAssistantEvidence: Equatable, Sendable {
             && truePeakGuardObserved
     }
 
-    mutating func ingest(
-        inputTruePeakLinear: Float,
-        outputTruePeakLinear: Float,
-        limiterGainReductionDB: Float,
-        sustainedLimiterGainReductionDB: Float,
-        gainRiderAttenuationDB: Float,
-        truePeakGuardActive: Bool,
-        cumulativeSafetyClampSamples: UInt64,
-        initialSafetyClampSamples: UInt64,
-        elapsedSeconds: Double
-    ) {
+    /// The sustained reduction follows the limiter over about a second, so what played before the observation still shows in
+    /// it at first. It counts from here on (then less than 1 % of the earlier value is left); the peaks count from the start.
+    static let sustainedReductionSettleSeconds = 5.0
+
+    /// E38 S44 (G169), S46 (G172): the highest reading of every output so far. The peak and the sustained reduction
+    /// the advice uses are those without Dynamic Gain Rider, which lowers the level in front of the limiter: advice on Headroom must not lean on the rider.
+    mutating func ingest(_ observed: LimiterPeakObservation, elapsedSeconds: Double) {
         guard elapsedSeconds.isFinite, elapsedSeconds >= 0 else {
             return
         }
         observationSeconds = max(observationSeconds, elapsedSeconds)
-        truePeakGuardObserved =
-            truePeakGuardObserved || truePeakGuardActive
-
-        let rider = max(
-            gainRiderAttenuationDB.isFinite
-                ? Double(gainRiderAttenuationDB)
-                : 0,
-            0
-        )
-        maximumGainRiderAttenuationDB =
-            max(maximumGainRiderAttenuationDB, rider)
-
-        if let measured = Self.decibels(inputTruePeakLinear) {
+        truePeakGuardObserved = truePeakGuardObserved || observed.guardActive
+        if let measured = Self.decibels(observed.inputTruePeakLinear) {
             sampleCount += 1
-            maximumMeasuredInputTruePeakDBTP = maxOptional(
-                maximumMeasuredInputTruePeakDBTP,
-                measured
-            )
-            // Gain Rider attenuation is applied before the protection
-            // detector. Add it back so static-headroom advice reflects the
-            // upstream peak that the rider is currently helping to contain.
-            maximumPreRiderTruePeakDBTP = maxOptional(
-                maximumPreRiderTruePeakDBTP,
-                measured + rider
-            )
+            maximumMeasuredInputTruePeakDBTP = maxOptional(maximumMeasuredInputTruePeakDBTP, measured)
         }
-
-        if let output = Self.decibels(outputTruePeakLinear) {
-            maximumOutputTruePeakDBTP = maxOptional(
-                maximumOutputTruePeakDBTP,
-                output
-            )
+        if let ahead = Self.decibels(observed.preRiderTruePeakLinear) {
+            maximumPreRiderTruePeakDBTP = maxOptional(maximumPreRiderTruePeakDBTP, ahead)
         }
-
-        if limiterGainReductionDB.isFinite {
-            maximumLimiterGainReductionDB = max(
-                maximumLimiterGainReductionDB,
-                max(Double(limiterGainReductionDB), 0)
-            )
+        if let output = Self.decibels(observed.outputTruePeakLinear) {
+            maximumOutputTruePeakDBTP = maxOptional(maximumOutputTruePeakDBTP, output)
         }
-        if sustainedLimiterGainReductionDB.isFinite {
+        maximumLimiterGainReductionDB = max(maximumLimiterGainReductionDB, Self.reduction(observed.gainReductionDB))
+        maximumGainRiderAttenuationDB = max(maximumGainRiderAttenuationDB, Self.reduction(observed.gainRiderAttenuationDB))
+        if elapsedSeconds >= Self.sustainedReductionSettleSeconds {
             maximumSustainedLimiterGainReductionDB = max(
-                maximumSustainedLimiterGainReductionDB,
-                max(Double(sustainedLimiterGainReductionDB), 0)
-            )
+                maximumSustainedLimiterGainReductionDB, Self.reduction(observed.sustainedGainReductionDB))
+            maximumPreRiderSustainedGainReductionDB = max(
+                maximumPreRiderSustainedGainReductionDB, Self.reduction(observed.preRiderSustainedGainReductionDB))
         }
-
-        safetyClampSamples =
-            cumulativeSafetyClampSamples >= initialSafetyClampSamples
-                ? cumulativeSafetyClampSamples
-                    - initialSafetyClampSamples
-                : cumulativeSafetyClampSamples
+        safetyClampSamples = observed.safetyClampEvents
+        loudestOutput = observed.loudestOutput ?? loudestOutput
     }
 
-    /// E38 S44 (G169): the highest reading of every output so far. Dynamic Gain Rider is refused while observing, and the
-    /// graph does not report a sustained reduction (G172), so neither is added.
-    mutating func ingest(_ observed: LimiterPeakObservation, elapsedSeconds: Double) {
-        ingest(
-            inputTruePeakLinear: observed.inputTruePeakLinear,
-            outputTruePeakLinear: observed.outputTruePeakLinear,
-            limiterGainReductionDB: observed.gainReductionDB,
-            sustainedLimiterGainReductionDB: 0,
-            gainRiderAttenuationDB: 0,
-            truePeakGuardActive: observed.guardActive,
-            cumulativeSafetyClampSamples: observed.safetyClampEvents,
-            initialSafetyClampSamples: 0,
-            elapsedSeconds: elapsedSeconds)
-        loudestOutput = observed.loudestOutput ?? loudestOutput
+    private static func reduction(_ value: Float) -> Double {
+        value.isFinite ? max(Double(value), 0) : 0
     }
 
     private static func decibels(_ linear: Float) -> Double? {
@@ -234,7 +193,7 @@ struct HeadroomAssistantRecommendation: Equatable, Sendable {
 
         let peakNeed = max(peak - safeTarget, 0)
         let limiterNeed = max(
-            evidence.maximumSustainedLimiterGainReductionDB
+            evidence.maximumPreRiderSustainedGainReductionDB
                 - toleratedSustainedLimiterReductionDB,
             0
         )
@@ -306,7 +265,7 @@ enum HeadroomAssistantError: Error, LocalizedError, Equatable {
     case processingRequired
     case multichannelSession
     case headphoneSession
-    case gainRiderActive
+    case limiterNotReportedYet
     case authoritativeTruePeakUnavailable
     case processingChanged
     case abComparisonActive
@@ -323,8 +282,8 @@ enum HeadroomAssistantError: Error, LocalizedError, Equatable {
             return "Measured headroom covers stereo sessions only, and this one has more outputs, a subwoofer or an active crossover. Use Output headroom on the Dynamics page instead."
         case .headphoneSession:
             return "Measured headroom covers stereo speaker sessions only. It cannot measure a session that renders for headphones."
-        case .gainRiderActive:
-            return "Dynamic Gain Rider lowers the level ahead of the limiter by an amount that cannot be read back, so the advice could come out too small. With it off on the Dynamics page, stop and start processing, then observe."
+        case .limiterNotReportedYet:
+            return "True Peak Guard is on, but the limiter has not reported since the last change. Wait a moment while something plays, then start the observation again."
         case .authoritativeTruePeakUnavailable:
             return "Authoritative true-peak telemetry is unavailable. Enable the limiter's True Peak Guard on the Dynamics page and start a new observation."
         case .processingChanged:
@@ -408,8 +367,7 @@ final class HeadroomAssistantController: ObservableObject {
             throw HeadroomAssistantError.processingRequired
         }
         if let refusal = Self.refusal(
-            session: engine.measuredHeadroomSession,
-            gainRiderEnabled: engine.gainRiderAffectsLimiterPeaks) {
+            session: engine.measuredHeadroomSession) {
             throw refusal
         }
         // The meters take what the core gathered so far; then the observation starts from nothing.
@@ -417,8 +375,10 @@ final class HeadroomAssistantController: ObservableObject {
         guard engine.beginLimiterPeakObservation(),
               engine.limiterPeakObservation()?.guardActive == true else {
             engine.endLimiterPeakObservation()
-            throw HeadroomAssistantError
-                .authoritativeTruePeakUnavailable
+            // A graph that has not rendered since an edit reads as if the guard were off (G176).
+            throw engine.limiterGuardIsPublished
+                ? HeadroomAssistantError.limiterNotReportedYet
+                : HeadroomAssistantError.authoritativeTruePeakUnavailable
         }
 
         observationTask?.cancel()
@@ -547,8 +507,7 @@ final class HeadroomAssistantController: ObservableObject {
             return
         }
         if let refusal = Self.refusal(
-            session: engine.measuredHeadroomSession,
-            gainRiderEnabled: engine.gainRiderAffectsLimiterPeaks) {
+            session: engine.measuredHeadroomSession) {
             invalidate(refusal)
             return
         }
@@ -571,12 +530,12 @@ final class HeadroomAssistantController: ObservableObject {
         refreshRecommendation()
     }
 
-    /// Sessions and settings it cannot measure honestly; nil means it can. nil session = none yet, left to the peak check.
-    static func refusal(session: MeasuredHeadroomSession?, gainRiderEnabled: Bool) -> HeadroomAssistantError? {
+    /// Sessions it cannot measure honestly; nil means it can. nil session = none yet, left to the peak check.
+    static func refusal(session: MeasuredHeadroomSession?) -> HeadroomAssistantError? {
         switch session {
         case .multichannel: return .multichannelSession
         case .headphones: return .headphoneSession
-        case .stereo, nil: return gainRiderEnabled ? .gainRiderActive : nil
+        case .stereo, nil: return nil
         }
     }
 

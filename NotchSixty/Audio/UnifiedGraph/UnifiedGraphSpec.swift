@@ -23,6 +23,9 @@ struct UnifiedGraphStageSpec: Equatable {
     /// source lanes, so the programme passes unchanged (the Quiet Zone feed with no Audio Unit rack inside it). False is the
     /// safe reading: the callback may change the programme, so nobody can bound it.
     var externalPassesProgramme = false
+    /// E38 S46 (G178): Swift only, never passed to the core. This EXTERNAL stage is the Quiet Zone feed, with or without an
+    /// Audio Unit rack inside it; an export names both.
+    var externalIsQuietZoneFeed = false
 }
 
 /// E6 S8d (ABI v9): what the kernel's denoiser sees while it is off, so a graph without the stage keeps
@@ -119,6 +122,14 @@ struct UnifiedGraphOutputProtection: Equatable, Sendable {
     static let hardLimitParameters: [Float] = [1, hardLimitCeilingDB, 1, 100, 0, 0, 1]
     static let hardLimitStageBase: UInt32 = 4_000
     static let userLaneStageBase: UInt32 = 4_100
+
+    /// The output lanes with a protection stage of their own in `spec`: every one with Independent per output on.
+    static func userLanes(in spec: UnifiedGraphSpec) -> [UInt32] {
+        spec.stages.filter {
+            $0.kind == N60_STAGE_PROTECTION.rawValue
+                && (userLaneStageBase..<(userLaneStageBase + UInt32(N60_GRAPH_MAX_CHANNELS))).contains($0.stageId)
+        }.map { $0.stageId - userLaneStageBase }
+    }
 
     /// The user ceiling never exceeds the hard ceiling.
     static func clampedUserParameters(_ params: [Float]) -> [Float] {
@@ -383,11 +394,6 @@ extension UnifiedGraphSpec {
         N60_STAGE_PEQ, N60_STAGE_DYN_EQ, N60_STAGE_MS_DECODE, N60_STAGE_FIR, N60_STAGE_COMPRESSOR,
         N60_STAGE_EXPANDER, N60_STAGE_DYN_RESTORE_HPR, N60_STAGE_METER_OUT,
     ].reduce(into: Set<UInt32>()) { $0.insert($1.rawValue) }
-
-    /// Dynamic Gain Rider is on in a limiter stage (`UnifiedGraphConfiguration.protectionParameters`, value 14).
-    var runsGainRider: Bool {
-        stages.contains { $0.kind == N60_STAGE_PROTECTION.rawValue && $0.params.count > 14 && $0.params[14] >= 0.5 }
-    }
 
     /// A copy with the AU rack's EXTERNAL stage on lanes 0..<laneCount (both stereo lanes by default; every program lane
     /// for Virtual Speakers, E23 K1c), at the rack seam (rank 12.5: after program EQ and dynamics, before bass management

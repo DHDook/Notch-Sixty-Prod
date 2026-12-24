@@ -182,8 +182,10 @@ enum SignalPathNames {
 
     /// The app's own Quiet Zone feed uses the same kind of stage as an Audio Unit rack (E38 S42, G167).
     static func name(of stage: UnifiedGraphStageSpec) -> String {
-        stage.externalPassesProgramme ? "Quiet Zone feed" : name(kind: stage.kind)
+        stage.externalPassesProgramme ? quietZoneFeed : name(kind: stage.kind)
     }
+
+    static let quietZoneFeed = "Quiet Zone feed"
 
     private static let names: [UInt32: String] = [
         N60_STAGE_SANITISE.rawValue: "Input check",

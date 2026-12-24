@@ -80,12 +80,13 @@ struct Case {
 
 struct Result {
     std::vector<float> out;
-    std::vector<float> read;  // per lane: grMax, grNow, in peak, out peak
+    std::vector<float> read;  // ten readback values per lane, grMax first
     long allocs = 0;
     bool ok = false;
 };
 
 static bool gAutoRelease = false;  // E33 S14: the trailing word carries auto release
+static bool gPlain = false;        // E38 S46: only the 7 limiter parameters, as the app publishes them without clipper and rider
 
 static Result render(const Case &c, double rate, uint32_t workers, bool absent) {
     Result res;
@@ -99,7 +100,7 @@ static Result render(const Case &c, double rate, uint32_t workers, bool absent) 
     st.stageId = 1;
     st.laneA = N60_LANE_ALL;
     st.params = p;
-    st.paramCount = gAutoRelease ? 19 : 18;
+    st.paramCount = gPlain ? 7 : gAutoRelease ? 19 : 18;
     n60_graph_desc d{};
     d.structSize = sizeof d;
     d.abiVersion = N60_GRAPH_ABI_VERSION;
@@ -150,6 +151,11 @@ static Result render(const Case &c, double rate, uint32_t workers, bool absent) 
         res.read.push_back(rb.inTruePeak);
         res.read.push_back(rb.outTruePeak);
         res.read.push_back(rb.effectiveReleaseMs);
+        res.read.push_back(rb.riderNowDb);
+        res.read.push_back(rb.riderMaxDb);
+        res.read.push_back(rb.sustainedNowDb);
+        res.read.push_back(rb.inTruePeakPreRider);
+        res.read.push_back(rb.sustainedPreRiderDb);
     }
     n60_graph_parallel_stats ps{};
     ps.structSize = sizeof ps;
@@ -209,11 +215,28 @@ int main() {
         }
     }
     gAutoRelease = false;
+    // E38 S46: without the v12 parameters the sustained reduction has a follower of its own, the same in both stages.
+    gPlain = true;
+    for (const Case &c : cases) {
+        if (c.rider || c.clipper) continue;
+        for (double rate : rates) {
+            const Result ref = render(c, rate, 0, false);
+            CHECK(ref.ok, "plain %s %.0f Hz: serial render failed", c.name, rate);
+            if (!ref.ok) continue;
+            CHECK((ref.read[7] > 0.0f) == (c.ampl > 1.0f), "plain %s %.0f Hz: sustained reduction %f", c.name, rate, ref.read[7]);
+            for (uint32_t w = 1; w <= 3; w++) {
+                const Result r = render(c, rate, w, false);
+                CHECK(r.ok && same(r.out, ref.out), "plain %s %.0f Hz: output differs at %u workers", c.name, rate, w);
+                CHECK(r.ok && same(r.read, ref.read), "plain %s %.0f Hz: readbacks differ at %u workers", c.name, rate, w);
+            }
+        }
+    }
+    gPlain = false;
     // sanity: the limiter really limited (the comparison above would pass trivially on silence)
     const Result loud = render(cases[0], 48000, 0, false);
     float peak = 0.0f, grMax = 0.0f;
     for (float v : loud.out) peak = std::fmax(peak, std::fabs(v));
-    for (size_t k = 0; k + 4 < loud.read.size(); k += 5) grMax = std::fmax(grMax, loud.read[k]);
+    for (size_t k = 0; k + 9 < loud.read.size(); k += 10) grMax = std::fmax(grMax, loud.read[k]);
     CHECK(peak > 0.5f && peak < 1.0f && grMax > 1.0f, "limiter case not exercising the limiter (peak %f, grMax %f dB)", peak, grMax);
     if (failures == 0) std::puts("protection parallel: ok");
     return failures == 0 ? 0 : 1;

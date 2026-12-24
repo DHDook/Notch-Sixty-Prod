@@ -52,6 +52,7 @@ extern "C" {
 #define N60_HEADROOM_GRID_STEPS_PER_OCTAVE 48u
 #define N60_HEADROOM_MIN_HZ 10.0
 #define N60_HEADROOM_MAX_FRACTION 0.45 /* of the sample rate */
+#define N60_HEADROOM_TOP_FRACTION 0.4999 /* of the sample rate: the last point; a peak there has no frequency of its own, the gain still rises */
 
 #define N60_HEADROOM_STAGE_GAIN 1u     /* params[0] = linear gain (negative inverts polarity); count 1 */
 #define N60_HEADROOM_STAGE_PEQ 2u      /* 4 per section: type 0..8, 16..20, 23 or 24, Hz, dB, Q; count 4..64 */

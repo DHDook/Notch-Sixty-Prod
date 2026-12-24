@@ -1652,7 +1652,8 @@ struct ProductionOutputProtectionSection: View {
             return "headroom: estimate incomplete (\(result.incomplete.joined(separator: ", ")))" + (result.hasOwnTrim ? "  ·  Apply skips it" : "")
         }
         var text = result.isSilent ? "no signal reaches this output now"
-            : String(format: "peak gain %+.1f dB at %.0f Hz", result.peakGainDB, result.peakHz)
+            : String(format: "peak gain %+.1f dB at ", result.peakGainDB)
+                + (result.peakIsAtBandTop ? "the top of the band" : String(format: "%.0f Hz", result.peakHz))
         if result.neededDB > 0.05 { text += String(format: "  ·  needs %.1f dB", result.neededDB) }
         if result.currentTrimDB < 0 { text += String(format: "  ·  trim %.1f dB", result.currentTrimDB) }
         if result.programmeIsSilent && !result.isSilent { text += "  ·  no programme here now, only an added correction" }

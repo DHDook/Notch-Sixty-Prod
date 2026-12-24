@@ -597,6 +597,9 @@ struct ProtLane {
     std::atomic<uint32_t> outTpBits;  // and at its output
     std::atomic<uint32_t> grMaxBits;  // deepest limiter reduction (dB) since the last read (the same on every lane)
     std::atomic<uint32_t> grNowBits;  // reduction at the end of the last block
+    // ABI v68, since the last read (every lane keeps its own, so reading one lane leaves the others whole):
+    std::atomic<uint32_t> preTpBits;         // peak at the limiter input with the rider's attenuation taken out
+    std::atomic<uint32_t> riderMaxBits;      // most the rider took (dB)
     // followed by float ring[laHigh + 2]
 };
 struct ProtShared {
@@ -606,8 +609,13 @@ struct ProtShared {
     double sustain;                          // ABI v46: auto-release sustain, 0 (a single peak) .. 1 (held limiting)
     std::atomic<uint32_t> effRelBits;        // ABI v46: effective release time (ms, float bits) at the end of the last block; 0 when off
     double riderSustained, riderAtten;       // ABI v12: sustained limiter reduction and rider attenuation (dB)
+    double sustainedRead;                    // ABI v68, readback only: the sustained reduction (dB), also followed on a stage without the v12 parameters
+    double needRead;                         // ABI v68, readback only: how far (dB) the programme ahead of the rider recently rose above the ceiling; 0 while the rider is idle
     float seenCeil, seenAtk, seenRel, seenWord;  // protCfg inputs the cached cfg was derived from
     std::atomic<uint32_t> guardActive;       // ABI v8: 1 when the limiter runs with oversampling or the true-peak guard is on (E32 G10: also at factor 1)
+    std::atomic<uint32_t> riderNowBits;      // ABI v68: rider attenuation (dB, float bits) at the end of the last block
+    std::atomic<uint32_t> sustainedNowBits;  // ABI v68: sustained limiter reduction (dB, float bits) at the end of the last block
+    std::atomic<uint32_t> sustainedPreBits;  // ABI v68: the same with the rider's needed share added
     std::atomic<uint32_t> clamps;            // ABI v43: safety-clamp events since the last read (relaxed; read and reset by the control thread)
     ProtCfg cfg;                              // cached: pow/exp are not redone every block
     // followed by float val[cap]; uint64_t idx[cap]
@@ -2456,6 +2464,43 @@ void protClampPass(ProtShared &sh, const ProtCfg &c, uint32_t n, float *const *h
     }
 }
 
+// The 1 s follower of the limiter reduction on a stage without the v12 parameters (ABI v68): once per block, from the mean gain
+// of its frames, so the audio loop only adds. Readback only: `riderSustained`, which feeds the rider, is not touched.
+double protFollowSustained(const ProtShared &sh, double gainSum, uint32_t frames, double rate) N60_RT_NONBLOCKING {
+    const double mean = frames == 0 ? 1.0 : gainSum / static_cast<double>(frames);
+    const double inst = mean < 1.0 ? -20.0 * std::log10(std::fmax(mean, 1e-12)) : 0.0;
+    const double held = inst + std::exp(-static_cast<double>(frames) / std::fmax(1.0, rate)) * (sh.sustainedRead - inst);
+    return held < 1e-6 ? 0.0 : held;
+}
+
+// Rider and sustained-reduction readbacks of one block (ABI v68). `attenMax` is the most the rider took from any frame of it.
+// The rider lets go over seconds, so in a quiet passage it can hold more than the programme needs. Its share therefore counts
+// only up to the recent peak above the ceiling (instant rise, 1 s fall, so the block size does not matter).
+// Relaxed stores and bounded read-modify-writes only; nothing here feeds the audio path.
+void protStoreRider(ProtShared &sh, const ProtCfg &c, ProtLane *const *pl, uint32_t n, const float *inPeak, double atten,
+                    double attenMax, uint32_t frames, double rate) N60_RT_NONBLOCKING {
+    const double sustained = sh.sustainedRead;
+    const float maxDb = static_cast<float>(attenMax);
+    const float undo = attenMax > 0.0 ? dbToLin(maxDb) : 1.0f;
+    sh.riderNowBits.store(floatToBits(static_cast<float>(atten)), std::memory_order_relaxed);
+    sh.sustainedNowBits.store(floatToBits(static_cast<float>(sustained)), std::memory_order_relaxed);
+    double ahead = sustained;
+    if (c.limiter && attenMax > 0.0) {
+        float peak = 0.0f;
+        for (uint32_t l = 0; l < n; ++l) peak = std::fmax(peak, inPeak[l] * undo);
+        const double over = peak > c.ceilLin ? 20.0 * std::log10(static_cast<double>(peak) / static_cast<double>(c.ceilLin)) : 0.0;
+        sh.needRead = std::fmax(over, sh.needRead * std::exp(-static_cast<double>(frames) / std::fmax(1.0, rate)));
+        ahead = std::fmax(sustained, std::fmin(sustained + atten, sh.needRead));
+    } else {
+        sh.needRead = 0.0;
+    }
+    sh.sustainedPreBits.store(floatToBits(static_cast<float>(ahead)), std::memory_order_relaxed);
+    for (uint32_t l = 0; l < n; ++l) {
+        atomicMaxFloat(pl[l]->preTpBits, inPeak[l] * undo);
+        atomicMaxFloat(pl[l]->riderMaxBits, maxDb);
+    }
+}
+
 void runProtection(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) {
     const float *p = paramsOf(h, r);
     ProtShared &sh = *reinterpret_cast<ProtShared *>(sharedState(h, r));
@@ -2475,8 +2520,13 @@ void runProtection(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fra
         // as the kernel's bypass does.
         sh.riderSustained = 0.0;
         sh.riderAtten = 0.0;
+        sh.sustainedRead = 0.0;
+        sh.needRead = 0.0;
         sh.guardActive.store(0u, std::memory_order_relaxed);
         sh.effRelBits.store(0u, std::memory_order_relaxed);
+        sh.riderNowBits.store(0u, std::memory_order_relaxed);
+        sh.sustainedNowBits.store(0u, std::memory_order_relaxed);
+        sh.sustainedPreBits.store(0u, std::memory_order_relaxed);
         for (uint32_t l = 0; l < r.laneCount; ++l) {
             reinterpret_cast<ProtLane *>(laneState(h, r, l))->grNowBits.store(0u, std::memory_order_relaxed);
         }
@@ -2522,6 +2572,8 @@ void runProtection(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fra
     }
     double sustained = sh.riderSustained;
     double atten = sh.riderAtten;
+    double attenMax = atten;  // readback only: the attenuation carried in still sits in the oversampler's history
+    double gainSum = 0.0;     // readback only (`protFollowSustained`)
     double gainAtten = -1.0;
     float riderGain = 1.0f;
     for (uint32_t i = 0; i < frames; ++i) {
@@ -2536,6 +2588,7 @@ void runProtection(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fra
                 desired = std::fmin(static_cast<double>(c.riderMax), std::fmax(0.0, atten + (sustained - static_cast<double>(c.riderTarget))));
             }
             atten = desired + c.riderRespCoef * (atten - desired);
+            attenMax = std::fmax(attenMax, atten);
             if (atten < 1e-6) atten = 0.0;  // idle cutoff: below 1e-6 dB the rider is off (skips the lane multiply), not a denormal flush
             if (atten != 0.0) {
                 // The rider moves over seconds: redo the pow only after a 1e-4 dB change (a 1e-5 relative gain error).
@@ -2546,6 +2599,8 @@ void runProtection(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fra
                 const float g = riderGain;
                 for (uint32_t l = 0; l < n; ++l) ptr[l][i] *= g;
             }
+        } else {
+            gainSum += c.limiter ? sh.gain : 1.0;
         }
         if (c.factor == 1) {
             for (uint32_t l = 0; l < n; ++l) hi[l][0] = ptr[l][i];
@@ -2616,6 +2671,9 @@ void runProtection(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fra
         atomicMaxFloat(pl[l]->grMaxBits, grMax);
         pl[l]->grNowBits.store(floatToBits(grNow), std::memory_order_relaxed);
     }
+    sh.sustainedRead = c.riderCfg ? sustained : protFollowSustained(sh, gainSum, frames, h->sampleRate);
+    // Without the v12 parameters nothing is attenuated, whatever an earlier snapshot left in `riderAtten`.
+    protStoreRider(sh, c, pl, n, inPeak, c.riderCfg ? atten : 0.0, c.riderCfg ? attenMax : 0.0, frames, h->sampleRate);
 }
 
 // ---- lane-parallel protection (E20 S10b, G33) ---------------------------------------------------
@@ -2767,6 +2825,7 @@ bool systemProtectionParallel(SnapHeader *h, StageRec &r, float *const *lanes, u
     double minGain = 1.0;
     double sustained = sh.riderSustained;
     double lastGain = -1.0, lastInst = 0.0;
+    double gainSum = 0.0;  // readback only, as in the serial stage
     float inPeak[kMaxLanes] = {}, outPeak[kMaxLanes] = {};
     double gainA[kProtParRow];
     x.gainA = gainA;
@@ -2793,10 +2852,15 @@ bool systemProtectionParallel(SnapHeader *h, StageRec &r, float *const *lanes, u
                     }
                 });
             } else {
+                const double gainBefore = sh.gain;
                 protGainPass(sh, c, attackStep, x.n, hp, chunk * c.factor, val, idx, minGain, gainA, NoPerFrame{});
+                gainSum += gainBefore;  // the serial stage adds the gain each frame starts with
+                for (uint32_t i = 1; i < chunk; ++i) gainSum += gainA[i * c.factor - 1u];
             }
         } else if (c.riderCfg) {
             for (uint32_t i = 0; i < chunk; ++i) sustained = 0.0 + c.riderMeasCoef * (sustained - 0.0);
+        } else {
+            gainSum += static_cast<double>(chunk);
         }
         if (c.limiter) {
             jobHostRunPhase(jobs, 2, &x, x.n);  // look-ahead delay and gain, per lane
@@ -2825,6 +2889,8 @@ bool systemProtectionParallel(SnapHeader *h, StageRec &r, float *const *lanes, u
         atomicMaxFloat(x.pl[l]->grMaxBits, grMax);
         x.pl[l]->grNowBits.store(floatToBits(grNow), std::memory_order_relaxed);
     }
+    sh.sustainedRead = c.riderCfg ? sustained : protFollowSustained(sh, gainSum, frames, h->sampleRate);
+    protStoreRider(sh, c, x.pl, x.n, inPeak, 0.0, 0.0, frames, h->sampleRate);
     return true;
 }
 
@@ -3036,8 +3102,12 @@ uint64_t systemRiderCarry(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING {
             ProtShared &b = *reinterpret_cast<ProtShared *>(sharedState(to, dst[i]));
             b.riderSustained = a.riderSustained;
             b.riderAtten = a.riderAtten;
+            // Readback only: a stage without the v12 parameters does not follow `riderSustained`, so when they come back the shown
+            // sustained value restarts from there and settles within a second.
+            b.sustainedRead = a.sustainedRead;
+            b.needRead = a.needRead;
             b.sustain = a.sustain;  // G67: the auto-release sustain survives an unrelated rebuild
-            bytes += 3 * sizeof(double);
+            bytes += 5 * sizeof(double);
             break;
         }
     }
@@ -3082,6 +3152,11 @@ bool readProtectionDynamics(SnapHeader *h, const StageRec &r, uint32_t lane, n60
     out->guardActive = sh.guardActive.load(std::memory_order_relaxed);
     out->reserved = sh.clamps.exchange(0u, std::memory_order_relaxed);
     out->effectiveReleaseMs = bitsToFloat(sh.effRelBits.load(std::memory_order_relaxed));
+    out->riderNowDb = bitsToFloat(sh.riderNowBits.load(std::memory_order_relaxed));
+    out->riderMaxDb = bitsToFloat(pl.riderMaxBits.exchange(0, std::memory_order_relaxed));
+    out->sustainedNowDb = bitsToFloat(sh.sustainedNowBits.load(std::memory_order_relaxed));
+    out->sustainedPreRiderDb = bitsToFloat(sh.sustainedPreBits.load(std::memory_order_relaxed));
+    out->inTruePeakPreRider = bitsToFloat(pl.preTpBits.exchange(0, std::memory_order_relaxed));
     return true;
 }
 
