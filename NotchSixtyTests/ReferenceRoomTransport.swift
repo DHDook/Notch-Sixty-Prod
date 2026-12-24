@@ -303,7 +303,8 @@ struct OfflineSetupRig {
     static let secondInputUID = "e24-reference-mic-b"
 
     init(rate: Double, permission: MicrophonePermissionStatus = .authorized, seats: Int = 3, secondMicrophone: Bool = false,
-         outputChannels: Int = 6, extraOutputs: [(uid: String, name: String, channels: Int, rates: [Double]?)] = []) throws {
+         outputChannels: Int = 6, extraOutputs: [(uid: String, name: String, channels: Int, rates: [Double]?)] = [],
+         eventMonitor: any AudioHardwareEvents = AudioHardwareEventMonitor()) throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("NotchSixty-E24S0-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -325,7 +326,7 @@ struct OfflineSetupRig {
                 availableSampleRateRanges: extra.rates.map { $0.map { AudioSampleRateRange(minimum: $0, maximum: $0) } } ?? ranges,
                 outputChannelCount: UInt32(extra.channels))
         }
-        engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: [output] + extras))
+        engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: [output] + extras), eventMonitor: eventMonitor)
         _ = try engine.refreshOutputDevices()
         try engine.selectOutput(uid: Self.outputUID)
         profiles = ProductProfileController(engine: engine, storageURL: root.appendingPathComponent("profiles.json"))

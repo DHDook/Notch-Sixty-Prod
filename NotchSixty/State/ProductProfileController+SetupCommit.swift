@@ -220,6 +220,9 @@ extension ProductProfileController {
             if keepsGroup {
                 state.systemArrangement = system.systemArrangement
                 state.associatedOutputUID = live.associatedOutputUID
+                // The group's alignment and joint bass belong together (G57).
+                state.roomCorrection = system.roomCorrection
+                state.roomCorrectionCalibration = system.roomCorrectionCalibration
             }
             return state
         }

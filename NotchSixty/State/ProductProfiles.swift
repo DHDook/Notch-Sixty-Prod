@@ -2359,6 +2359,7 @@ final class ProductProfileController: ObservableObject {
             throw ProductProfileError.selectedSystemProfileRequired
         }
         try engine.requireNoSetupChange()
+        if let block = storedCrossoverBlock { throw block }  // E39 S6f (G53): as for the output device profile
         if let summary, summary.schemaVersion != RoomCorrectionCalibrationSummary.currentSchemaVersion {
             throw ProductProfileError.roomCorrectionCalibrationVersion(summary.schemaVersion)
         }

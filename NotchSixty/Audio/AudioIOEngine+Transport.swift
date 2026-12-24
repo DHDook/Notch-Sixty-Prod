@@ -13,7 +13,7 @@ extension AudioIOEngine {
             throw error
         }
         try requireOutputGroupPresent()  // E39 S5
-        if !transport.processingOffHold { try requireStoredCrossover() }  // E39 S6d: refused from idle, nothing opened
+        if !transport.processingOffHold { try requireStoredCrossoverForStart() }  // E39 S6d: refused from idle, nothing opened
 
         if resetProcessingSessionCounters {
             transport.resetProcessingSessionCounters()

@@ -622,8 +622,9 @@ final class SetupCommitTests: XCTestCase {
                 try app.engine.stoppingForCrossoverChange(to: Self.retuned) {
                     app.engine.restoreSpeakerRoutingConfiguration(Self.retuned)
                 }
+                XCTAssertEqual(app.engine.transport.setupRestartsPending, 1)
                 app.engine.stop()
-                try await Task.sleep(for: .milliseconds(400))
+                await restartsEnd(app)
             }
             XCTAssertEqual(app.engine.lifecycleState, .idle, "via commit: \(viaCommit)")
             XCTAssertEqual(app.builds.graphs.count, builds, "nothing was started")
@@ -633,6 +634,13 @@ final class SetupCommitTests: XCTestCase {
         try await app.engine.transport.setupChangeStart?(stops)
         XCTAssertEqual(app.engine.lifecycleState, .running, "with no Stop it starts")
         withExtendedLifetime(product) {}
+    }
+
+    /// Waits until the restarts the product was asked for have ended, for the result and not for a time.
+    private func restartsEnd(_ app: App, line: UInt = #line) async {
+        let end = Date().addingTimeInterval(120)
+        while app.engine.transport.setupRestartsPending > 0, Date() < end { try? await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(app.engine.transport.setupRestartsPending, 0, "the restart has not ended", line: line)
     }
 
     func testNothingIsArmedByAChange() async throws {
@@ -764,7 +772,8 @@ final class SetupCommitTests: XCTestCase {
                 do { try await start(app.engine.transport.userStops); XCTFail("started") } catch {}
             } else {
                 app.engine.transport.setupChangeRestart?()
-                try await Task.sleep(for: .milliseconds(400))
+                XCTAssertEqual(app.engine.transport.setupRestartsPending, 1)
+                await restartsEnd(app)
             }
             XCTAssertEqual(app.engine.masterVolumeConfiguration.level, 0.2, accuracy: 1e-9, "via commit: \(viaCommit)")
             XCTAssertNotEqual(app.engine.lifecycleState, .running)

@@ -54,9 +54,17 @@ extension AudioIOEngine {
         transportSession != nil || nChannelTransportSession != nil || binauralHeadphoneTransportSession != nil
     }
 
+    /// The first check of a tool that plays straight to the outputs (a tone, a sweep). It is refused while a setup change
+    /// runs or playback is about to start again after one (E39 S6f, G56): it would meet that start, and make it give up.
+    func requireStoredCrossover() throws {
+        if transport.setupRestartsPending > 0 { throw SpeakerSetupRefusal.changeRunning }
+        try requireNoSetupChange()
+        try requireStoredCrossoverForStart()
+    }
+
     /// Refuses audible playback while the stored crossover is missing. A silent processing-off session is exempt: it
     /// renders zeros and its tap keeps other apps off the same speakers. Resuming it checks again.
-    func requireStoredCrossover() throws {
+    func requireStoredCrossoverForStart() throws {
         guard let error = transport.storedCrossoverBlock?() else { return }
         setLastError(error.localizedDescription)
         throw error
@@ -64,15 +72,16 @@ extension AudioIOEngine {
 
     /// The check at the one place every session is built (start, rate change, wake, a returned output, a plug-in
     /// rebuild). An enabled headphone profile plays the output as plain stereo, whatever the routing says, so it is
-    /// refused on a device the routing's crossover feeds.
+    /// refused on a device the routing's crossover feeds. An output group is built across all its devices (G54).
     func requireCrossoverForBuild(output: AudioOutputDevice) throws {
         if headphoneDeviceProfileConfiguration?.enabled == true, let routing = speakerRoutingConfiguration,
-           ActiveSpeakerFailsafe.crossoverDeviceUIDs(routing).contains(output.uid) {
-            let error = HeadphoneProfileOverCrossoverError(outputName: output.name)
+           let uid = ([output.uid] + (activeOutputGroup?.deviceUIDs ?? []))
+               .first(where: ActiveSpeakerFailsafe.crossoverDeviceUIDs(routing).contains) {
+            let error = HeadphoneProfileOverCrossoverError(outputName: outputDevices.first { $0.uid == uid }?.name ?? output.name)
             setLastError(error.localizedDescription)
             throw error
         }
-        if !transport.processingOffHold { try requireStoredCrossover() }
+        if !transport.processingOffHold { try requireStoredCrossoverForStart() }
     }
 
     /// Sets the routing of a Playback System being applied, in one step from the old one to the new one. With no session

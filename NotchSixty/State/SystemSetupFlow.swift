@@ -31,6 +31,8 @@ enum SystemSetupDesignKind: String, Codable, Sendable {
 
 enum SystemSetupDesignStage: String, Codable, Sendable {
     case alignment, bass, correction
+    /// The order they are applied in: each builds on the one before.
+    static let inOrder: [SystemSetupDesignStage] = [.alignment, .bass, .correction]
 }
 
 /// E38 S22: a step preset. `simple` needs no microphone and measures nothing: Output, Speakers, Levels by ear

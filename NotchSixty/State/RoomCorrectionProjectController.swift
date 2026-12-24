@@ -917,7 +917,8 @@ final class RoomCorrectionProjectController: ObservableObject {
     /// E38 S23 (I9, G86): `deploySelectedDesign` with the verification off the main actor. The deploy itself (checks,
     /// filter and profile write) stays on the main actor and finds the report by its inputs; a project change while the
     /// verification runs throws `designInputsChanged` and deploys nothing.
-    func deploySelectedDesignOffMain() async throws {
+    /// `beforeWrite` (E39 S6f): the caller's own checks, asked after the wait and right before the write.
+    func deploySelectedDesignOffMain(beforeWrite: (() throws -> Void)? = nil) async throws {
         guard let design = selectedDesign else {
             throw RoomCorrectionProjectControllerError.designVerificationRequired
         }
@@ -928,6 +929,7 @@ final class RoomCorrectionProjectController: ObservableObject {
                 throw RoomCorrectionProjectControllerError.designInputsChanged
             }
         }
+        try beforeWrite?()
         try deploySelectedDesign()
     }
 
