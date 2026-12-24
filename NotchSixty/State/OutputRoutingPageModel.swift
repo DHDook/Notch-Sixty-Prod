@@ -395,6 +395,12 @@ final class OutputRoutingPageModel: ObservableObject {
 
     // MARK: Writing
 
+    /// E39 S6h: a change of the setup has ended; `failure` says why the earlier setup is in place again.
+    func setupChanged(devices: [AudioOutputDevice], offsets: [String: OutputGroupOffsetStatus], failure: String?) {
+        reload(devices: devices, offsets: offsets)
+        if let failure { errorText = failure }
+    }
+
     func clearError() { errorText = nil }
 
     private func fail(_ error: Error) { errorText = error.localizedDescription }

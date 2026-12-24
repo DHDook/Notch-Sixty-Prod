@@ -30,6 +30,15 @@ extension AudioIOEngine {
         return uids
     }
 
+    /// E39 S6h (G95): what a stop that nothing follows leaves open, said where the app stops by itself. nil without a crossover.
+    var crossoverExposureWarning: String? {
+        let uids = crossoverFedDeviceUIDs
+        guard !uids.isEmpty else { return nil }
+        let names = outputDevices.filter { uids.contains($0.uid) }.map(\.name)
+        return "Until you start again, other apps can play to \(names.isEmpty ? "these speakers" : names.formatted(.list(type: .and)))"
+            + " without the crossover. Turn the amplifier down or pause them."
+    }
+
     /// Stops for a change that starts the session again: the gap then lasts until that start has run or
     /// `endCrossoverGap()` says there will be none, whatever fails in between.
     func stopForSetupChange(cause: TransportTeardownCause) {

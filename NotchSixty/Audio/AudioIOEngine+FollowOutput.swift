@@ -28,7 +28,10 @@ extension AudioIOEngine {
 
     func switchFollowedOutput(to uid: String, resume: Bool, prepare: () throws -> Void) throws {
         let wasActive = lifecycleState != .idle
-        if wasActive { stop(cause: .followOutput) }
+        // E39 S6h (G95): when playback starts again, an output that feeds drivers through a crossover is muted until it does.
+        // A paused Follow is a Stop: macOS plays the new output, and the earlier one is as a Stop leaves it.
+        if wasActive, resume { stopForSetupChange(cause: .followOutput) } else if wasActive { stop(cause: .followOutput) }
+        defer { if wasActive, resume { endCrossoverGap() } }
         try refreshOutputDevices()
         try selectOutput(uid: uid)
         try prepare()

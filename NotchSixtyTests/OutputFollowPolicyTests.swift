@@ -78,7 +78,7 @@ final class OutputFollowPolicyTests: XCTestCase {
     }
 
     func testExcludedStatesHoldThePendingDefault() {
-        for block in [OutputFollowBlock.safeLaunch, .hardwareAcceptance, .measurementCapture, .engineFailed] {
+        for block in [OutputFollowBlock.safeLaunch, .hardwareAcceptance, .measurementCapture, .engineFailed, .setupChange, .outputGroup] {
             var s = state(selected: builtIn)
             s.blocks = [block]
             XCTAssertEqual(policy(at: 1).decide(event: change(usb), state: s), .defer(.blocked(block)))

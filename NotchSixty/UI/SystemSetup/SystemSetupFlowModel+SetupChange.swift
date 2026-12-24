@@ -150,42 +150,13 @@ extension SystemSetupFlowModel {
                 choices: speakerChoices, keeping: arrangement, group: nil)
             flow.choices.arrangement = arrangement
         }
-        let live = SpeakerSetupState.capture(engine: engine, profiles: profiles)
-        let liveGroup = live.group.value ?? nil
-        let levels = PlayedLevels(now: live, before: earlierSetup?.setup)
-        let leader = group?.leaderUID ?? device.uid
-        let layout = arrangement.layout
-        let liveRouting = live.routing.value ?? nil
-        var oneDeviceRouting = group == nil ? keptRouting(on: leader, live: liveRouting, leavesGroup: liveGroup != nil) : nil
-        if oneDeviceRouting != liveRouting { oneDeviceRouting = try levels.keeping(in: oneDeviceRouting, layout) }
-        if group == nil, oneDeviceRouting?.enabled != true, arrangement.outputs.channelsInUse == 2 {
-            arrangement.stereoAlignment = try levels.keeping(in: arrangement.stereoAlignment, on: device.uid)
-            flow.choices.arrangement = arrangement
-        }
-        let (compiled, state) = try SystemArrangementApplier.target(
-            for: arrangement, base: base, topologyPreset: topologyPreset, allowsOutputGroups: true)
-
-        var target = SpeakerSetupState()
-        target.arrangement = .captured(arrangement)
-        target.group = .captured(group)
-        target.selectedOutputUID = .captured(leader)
-        let sameSingleDevice = group == nil && liveGroup == nil && (live.selectedOutputUID.value ?? nil) == leader
-        target.associatedOutputUID = sameSingleDevice ? live.associatedOutputUID : .captured(leader)
-        target.stereoAlignment = .captured(compiled.stereoAlignment)
-        let routing = try group == nil ? oneDeviceRouting : levels.keeping(in: compiled.speakerRouting, layout)
-        target.routing = .captured(routing)
-        var bass = state.bassManagement
-        var profile = state.outputDeviceProfile
-        if group == nil, routing?.enabled != true { profile = try levels.keeping(in: profile) }
-        if group == nil, let routing, routing.enabled {
-            // A kept crossover plays, not the profile: it decides the bass switch (G39), and the profile must fit it.
-            bass.enabled = SpeakerSetupState.subLaneCount(routing) > 0
-            profile = [profile, live.outputDeviceProfile.value ?? nil].compactMap { $0 }.first {
-                !$0.enabled || (try? $0.validateStructure(bassManagementEnabled: bass.enabled)) != nil
-            }
-        }
-        target.bass = .captured(bass)
-        target.outputDeviceProfile = .captured(profile)
+        let liveGroup = SpeakerSetupState.capture(engine: engine, profiles: profiles).group.value ?? nil
+        let speakers = try SpeakerSetupTargets.speakers(
+            arrangement, base: base, topologyPreset: topologyPreset, chosenOutput: device.uid, earlier: earlierSetup?.setup,
+            engine: engine, profiles: profiles)
+        flow.choices.arrangement = speakers.arrangement
+        var target = speakers.target
+        let routing = target.routing.value ?? nil
 
         let before = trialDevices ?? Set(liveGroup?.deviceUIDs ?? [])
         let after = Set(group?.deviceUIDs ?? [])
@@ -207,24 +178,6 @@ extension SystemSetupFlowModel {
             target.roomCorrectionCalibration = .captured(base.roomCorrectionCalibration)
         }
         return SpeakersChange(target: target, endsTrial: true, keepsCorrection: keeps)
-    }
-
-    /// The crossover one device keeps: the one that plays, or, when a group is left, the one from before it. A routing with
-    /// an output on another device cannot stay; the setup change then refuses when a driver would lose its filters (G37).
-    private func keptRouting(on uid: String, live: SpeakerRoutingConfiguration?, leavesGroup: Bool) -> SpeakerRoutingConfiguration? {
-        var candidates = [live]
-        if leavesGroup {
-            // Without a crossover the group's own routing is only how a group plays; one device does not need it.
-            let hasCrossover = live?.speakers.contains { $0.ways.count > 1 } == true
-            candidates = [earlierSetup?.setup.routing.value ?? nil, hasCrossover ? live : nil]
-        }
-        let kept = candidates.compactMap { $0 }.first { routing in
-            let outputs = routing.speakers.flatMap { $0.ways.map(\.endpoint) } + routing.matrix.map(\.output)
-            return !routing.enabled || outputs.allSatisfy { $0.deviceUID == uid }
-        }
-        guard var kept else { return nil }
-        if kept.outputGroup != nil { kept.outputGroup = nil }
-        return kept
     }
 
     /// Ends a setup change: at once, or after playback has started again.

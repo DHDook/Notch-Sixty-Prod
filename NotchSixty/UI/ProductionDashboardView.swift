@@ -9,6 +9,9 @@ struct ProductionDashboardView: View {
     var entryCard = AnyView(EmptyView())
     /// E38 I6 (G12): the processing-off line on this legacy Dashboard (`e12.dashboard-remote` off); nil when the flag is off.
     var processingOff: ProcessingOffSilenceCoordinator?
+    /// E39 S6h: with a group of devices as the output, choosing another one is a setup change.
+    var profiles: ProductProfileController?
+    @State private var leavingGroup: OutputGroupLeave?
     @AppStorage(PreferenceKeys.Application.volumeStepResolution)
     private var storedVolumeStepResolution = ApplicationVolumeStepResolution.standard.rawValue
     @State private var actionError: String?
@@ -221,6 +224,13 @@ struct ProductionDashboardView: View {
         return "No correction filter loaded."
     }
 
+    private var playsGroup: Bool { profiles != nil && engine.activeOutputGroup != nil }
+
+    private func chooseOutput(_ uid: String?) throws {
+        guard let profiles else { return try engine.selectOutput(uid: uid) }
+        leavingGroup = try profiles.chooseOutput(uid)
+    }
+
     private var audioControls: some View {
         VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
             HStack {
@@ -234,7 +244,7 @@ struct ProductionDashboardView: View {
             HStack(spacing: DesignSpacing.m.pt) {
                 Picker("Output Device", selection: Binding(
                     get: { engine.routeConfiguration.selectedOutputUID },
-                    set: { uid in perform { try engine.selectOutput(uid: uid) } }
+                    set: { uid in perform { try chooseOutput(uid) } }
                 )) {
                     Text("No Output").tag(String?.none)
                     ForEach(engine.outputDevices) { device in
@@ -243,7 +253,7 @@ struct ProductionDashboardView: View {
                 }
                 .labelsHidden()
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .disabled(engine.lifecycleState != .idle || followingMacOS)
+                .disabled((engine.lifecycleState != .idle && !playsGroup) || followingMacOS)
 
                 Button {
                     perform { try engine.refreshOutputDevices() }
@@ -255,6 +265,7 @@ struct ProductionDashboardView: View {
                 .help("Refresh Outputs")
                 .disabled(engine.lifecycleState != .idle)
             }
+            .leaveOutputGroupDialog($leavingGroup, profiles: profiles, error: $actionError)
             WirelessOutputNotes(engine: engine)
             OutputFormatPicker(engine: engine)
             if let error = engine.lastErrorDescription {

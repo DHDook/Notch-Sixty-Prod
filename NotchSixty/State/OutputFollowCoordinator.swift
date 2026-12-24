@@ -18,6 +18,8 @@ protocol OutputFollowSwitching: AnyObject {
     var isFailed: Bool { get }
     /// A speaker-setup change is running (E39 S6f, G91): the output must not be switched under it.
     var setupChangeRunning: Bool { get }
+    /// The output is a group of devices (E39 S6h): Follow leaves it alone.
+    var playsOutputGroup: Bool { get }
     func switchFollowedOutput(to uid: String, resume: Bool, prepare: () throws -> Void) throws
     /// E15 S4 (G7): starts processing on the already selected output (after a paused output got a binding).
     func start() throws
@@ -27,6 +29,7 @@ protocol OutputFollowSwitching: AnyObject {
 }
 
 extension OutputFollowSwitching {
+    var playsOutputGroup: Bool { false }
     func eqFollowDesignPlan(toUID uid: String, system: PlaybackSystemState?, requiresActive: Bool) -> EQFollowDesignPlan? { nil }
     func prepareEQFollowDesign(_ plan: EQFollowDesignPlan) async {}
 }
@@ -34,6 +37,7 @@ extension OutputFollowSwitching {
 extension AudioIOEngine: OutputFollowSwitching {
     var isFailed: Bool { lifecycleState == .failed }
     var setupChangeRunning: Bool { transport.setupChangeRunning }
+    var playsOutputGroup: Bool { activeOutputGroup != nil }
 }
 
 /// What the coordinator needs from the Playback System store.
@@ -287,6 +291,9 @@ final class OutputFollowCoordinator: ObservableObject, OutputFollowEngineControl
         profiles.unbindOutput(key)
     }
 
+    /// Following is on but the output is a group of devices, which it does not change (E39 S6h).
+    var isHeldByOutputGroup: Bool { isFollowing && engine.playsOutputGroup }
+
     func dismissAnnouncement() {
         announcement = nil
         pausedKey = nil
@@ -309,6 +316,7 @@ final class OutputFollowCoordinator: ObservableObject, OutputFollowEngineControl
         var blocks = externalBlocks()
         if engine.isFailed { blocks.insert(.engineFailed) }
         if engine.setupChangeRunning { blocks.insert(.setupChange) }
+        if engine.playsOutputGroup { blocks.insert(.outputGroup) }
         state.blocks = blocks
         return state
     }
