@@ -678,7 +678,7 @@ struct PR31NoiseHumValidationView: View {
                         HStack(spacing: 12) {
                             Button("Detect") {
                                 _ = try? engine.applyDetectedMainsHum()
-                                mainsDiagnostics = engine.diagnosticsSnapshot().renderKernelDiagnostics
+                                mainsDiagnostics = engine.diagnosticsSnapshot().dynamicsReadout
                             }
                             Toggle("Continuous Tracking", isOn: trackingBinding).toggleStyle(.switch)
                         }
@@ -795,10 +795,10 @@ struct PR31NoiseHumValidationView: View {
             .padding(20)
         }
         .frame(minWidth: 880, minHeight: 700)
-        .onAppear { mainsDiagnostics = engine.diagnosticsSnapshot().renderKernelDiagnostics }
+        .onAppear { mainsDiagnostics = engine.diagnosticsSnapshot().dynamicsReadout }
         .onReceive(trackingTimer) { _ in
             guard engine.lifecycleState == .running else { return }
-            mainsDiagnostics = engine.diagnosticsSnapshot().renderKernelDiagnostics
+            mainsDiagnostics = engine.diagnosticsSnapshot().dynamicsReadout
             if engine.dynamicsConfiguration.mainsNotch.continuousTracking {
                 engine.pollMainsHumTracking()
             }
