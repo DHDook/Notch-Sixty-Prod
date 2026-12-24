@@ -873,7 +873,10 @@ final class RoomCorrectionProjectController: ObservableObject {
             algorithmVersion: design.algorithmVersion,
             measurementContext: design.measurementContext
         )
-        let preset = seatPresetsEnabled ? current.seatPresets?.first { $0.designID == design.id } : nil
+        // E30 G52: also a preset's design of an earlier strength, which a restore brings back.
+        let presets = everydayEnabled
+            ? current.seatPresets(atStrength: design.parameters.strength ?? 1) : current.seatPresets ?? []
+        let preset = seatPresetsEnabled ? presets.first { $0.designID == design.id } : nil
         if everydayEnabled, design.effectiveKind != .timingOnly { summary.designStrength = design.parameters.strength ?? 1 }
         summary.seatPresetID = preset?.id
         summary.seatPresetName = preset?.name

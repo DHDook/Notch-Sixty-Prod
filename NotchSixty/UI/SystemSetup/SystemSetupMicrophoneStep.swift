@@ -27,7 +27,7 @@ struct SystemSetupMicrophoneStep: View {
             calibrationFile
             Divider()
             Text("Set the level").font(DesignType.sectionTitle.font)
-            Text("Set each channel on its own, then use All channels as a combined check (the bass-only channel is left out unless you choose the including mode). The test noise starts very quietly at \(Int(SystemSetupLevelPlan.startLevelDB)) \(SystemSetupTerm.dBFS.technicalName). Press Set the level for me, or raise it a step at a time yourself, until the meter reads about \(Int(SystemSetupLevelPlan.targetSPLdBC)) \(SystemSetupTerm.dBC.technicalName) at your main seat. It never goes above \(Int(SystemSetupLevelPlan.ceilingDB)) \(SystemSetupTerm.dBFS.technicalName).")
+            Text("Set each channel on its own, then use All channels as a combined check (the bass-only channel is left out unless you choose the including mode). The test noise starts very quietly at \(Int(SystemSetupLevelPlan.startLevelDB)) \(SystemSetupTerm.dBFS.technicalName). \(Self.levelInstruction(calibrated: model.levelReadsLoudness)) It never goes above \(Int(SystemSetupLevelPlan.ceilingDB)) \(SystemSetupTerm.dBFS.technicalName).")
                 .font(DesignType.label.font).foregroundStyle(.secondary)
             let channels = model.noiseChannels
             Picker("Channel", selection: Binding<Int>(
@@ -62,7 +62,7 @@ struct SystemSetupMicrophoneStep: View {
                         .accessibilityIdentifier("setup.level.meter")
                 }
             }
-            if monitor.reading != nil, !monitor.isCalibrated {
+            if microphone.selectedInputDevice != nil, !model.levelReadsLoudness || (monitor.reading != nil && !monitor.isCalibrated) {
                 Text(Self.uncalibratedNote).font(DesignType.caption.font).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -71,7 +71,8 @@ struct SystemSetupMicrophoneStep: View {
                     Button("Stop automatic level") { model.stopAutoLevel() }
                 } else {
                     Button("Set the level for me") { model.startAutoLevel() }
-                        .disabled(microphone.selectedInputDevice == nil)
+                        .disabled(microphone.selectedInputDevice == nil || !model.levelReadsLoudness)
+                        .accessibilityIdentifier("setup.level.auto")
                         .help("Plays the noise and raises it a step at a time until the meter reads about \(Int(SystemSetupLevelPlan.targetSPLdBC)) dB(C). It never goes above the top level.")
                 }
             }
@@ -80,9 +81,10 @@ struct SystemSetupMicrophoneStep: View {
                 Button(monitor.isRunning ? "Stop meter" : "Start meter") { toggleMeter() }
                     .disabled(microphone.selectedInputDevice == nil)
                 Button("Use this level for the sweep") {
-                    if let reading = monitor.reading { model.acceptSweepLevel(measuredSPLdBC: reading.slowDB) }
+                    model.acceptSweepLevel(measuredSPLdBC: monitor.reading?.slowDB)
                 }
-                .disabled(monitor.reading == nil)
+                .disabled(model.levelReadsLoudness ? monitor.reading == nil : !model.noiseIsPlaying)
+                .accessibilityIdentifier("setup.level.useForSweep")
                 if let sweep = model.choices.sweepLevelDBFS {
                     Text("Sweep level \(sweep, specifier: "%.0f") dBFS").font(DesignType.caption.font)
                 }
@@ -98,7 +100,14 @@ struct SystemSetupMicrophoneStep: View {
     }
 
     static let uncalibratedNote = "The microphone is not calibrated, so the meter shows its digital level (dBFS), not the "
-        + "loudness in the room. It does not reach \(Int(SystemSetupLevelPlan.targetSPLdBC)): set a comfortable level by ear or with a sound level meter."
+        + "loudness in the room, and Notch Sixty cannot set the level for you. Raise the noise to a comfortable level by ear or with a "
+        + "sound level meter; the sweep then plays at that level."
+
+    static func levelInstruction(calibrated: Bool) -> String {
+        calibrated
+            ? "Press Set the level for me, or raise it a step at a time yourself, until the meter reads about \(Int(SystemSetupLevelPlan.targetSPLdBC)) \(SystemSetupTerm.dBC.technicalName) at your main seat."
+            : "Raise it a step at a time until it is as loud as you want the measurement at your main seat, then use that level for the sweep."
+    }
 
     /// E12 S29: the microphone's calibration file is imported here, not in a tab the sheet blocks.
     private var calibrationFile: some View {

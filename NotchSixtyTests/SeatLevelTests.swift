@@ -212,6 +212,160 @@ final class SeatLevelTests: XCTestCase {
         }
     }
 
+    /// G14: what the graph turns down before or after the contour is not at the seat, so the contour counts it: the gain
+    /// controls, the balance and the speaker trims, as the mean power of the two speakers.
+    func testTheStereoSeatLevelCountsTheGraphsOwnGainAtEveryRate() throws {
+        for rate in Self.rates {
+            volume.snapshots = [:]
+            let engine = try makeEngine(rate: rate)
+            engine.setSeatLevelCalibration(record(deviceDB: 0))
+            try useContour(.calibrated, on: engine)
+            func seat() throws -> Double { Double(try loudnessBlock(engine, rate: rate)[33]) }
+            let base = try seat()
+            try engine.replaceGainConfiguration(DSPGainConfiguration(inputPreampDB: 3, headroomAttenuationDB: -5, outputGainDB: -4))
+            XCTAssertEqual(try seat(), base - 6, accuracy: 1e-3, "at \(rate)")
+            try engine.replaceGainConfiguration(DSPGainConfiguration())
+
+            var playback = engine.playbackControlConfiguration
+            playback.balance = 1
+            try engine.replacePlaybackControlConfiguration(playback)
+            XCTAssertEqual(try seat(), base - 10 * log10(2), accuracy: 1e-3, "one speaker is silent at \(rate)")
+            playback.balance = 0
+            try engine.replacePlaybackControlConfiguration(playback)
+
+            var alignment = StereoBassAlignment()
+            alignment.left.trimDB = -6
+            alignment.right.trimDB = -6
+            try engine.applyStereoAlignment(alignment)
+            XCTAssertEqual(try seat(), base - 6, accuracy: 1e-3, "speaker trims at \(rate)")
+            alignment.right.trimDB = 0
+            try engine.applyStereoAlignment(alignment)
+            XCTAssertEqual(try seat(), base + 10 * log10((1 + pow(10, -0.6)) / 2), accuracy: 1e-3, "their mean power at \(rate)")
+            try engine.applyStereoAlignment(nil)
+            XCTAssertEqual(try seat(), base, accuracy: 1e-6)
+        }
+    }
+
+    /// An output trim is edited in one step with the graph that applies it, so the seat level must use the new one at once.
+    func testAnOutputTrimAndTheSeatLevelArriveTogetherAtEveryRate() throws {
+        try requireGraduated(.outputProtection)
+        let flags = FeatureFlags()
+        flags.setEnabled(true, for: .outputProtection)
+        UnifiedGraphOutputProtection.refresh(flags, settings: OutputProtectionSettings())
+        defer {
+            flags.resetOverrides()
+            UnifiedGraphOutputProtection.refresh(flags, settings: OutputProtectionSettings())
+        }
+        for (rate, routed) in Self.rates.flatMap({ [($0, false), ($0, true)] }) {
+            volume.snapshots = [:]
+            let engine = try makeEngine(rate: rate)
+            if routed { try engine.selectOutput(uid: "fixture") }
+            engine.setSeatLevelCalibration(record(deviceDB: 0))
+            try engine.setMasterVolumeLevel(1)
+            var stop = {}
+            defer { stop() }
+            var host: UnifiedGraphHost?
+            if routed {
+                try useContour(.calibrated, on: engine)
+                host = try startRouted(engine, rate: rate)
+                stop = { engine.removeTestingNChannelSession() }
+            } else {
+                let session = try CoreAudioTransportSession(
+                    testingSelectedOutput: try XCTUnwrap(engine.selectedOutputDevice), sampleRate: rate)
+                session.markIOStartedForTesting()
+                try engine.installTestingStereoSession(session)
+                stop = { session.stop(fadeOut: false) }
+                try useContour(.calibrated, on: engine)
+                host = session.unifiedGraphReadback
+            }
+            let running = try XCTUnwrap(host)
+            func stage(_ id: UInt32) throws -> [Float] {
+                XCTAssertTrue(running.waitForDeferredBuilds())
+                return try XCTUnwrap(running.spec.stages.first { $0.stageId == id }).params
+            }
+            let gainStage = UInt32(N60_LSTAGE_OUTPUT_GAIN)
+            let base = try stage(UnifiedGraphConfiguration.loudnessStageId)[33], gain = try stage(gainStage)[0]
+            var dynamics = engine.dynamicsConfiguration
+            var protection = OutputProtectionSettings()
+            for lane in 0..<2 { protection.lanes[lane] = .init(trimDB: -6) }
+            dynamics.outputProtection = protection
+            try engine.replaceDynamicsConfiguration(dynamics)
+            XCTAssertEqual(try stage(gainStage)[0] / gain, Float(pow(10, -0.3)), accuracy: 1e-4, "\(rate), routed \(routed)")
+            XCTAssertEqual(
+                try stage(UnifiedGraphConfiguration.loudnessStageId)[33], base - 6, accuracy: 1e-3, "\(rate), routed \(routed)")
+            if routed {
+                let resolved = engine.resolvingSeatLevel(dynamics, wide: true, virtualSpeakers: true)
+                XCTAssertEqual(
+                    Float(try XCTUnwrap(resolved.loudnessContour.calibratedSeatLevelDB)), base, accuracy: 1e-3,
+                    "Virtual Speakers have no output trims")
+            }
+        }
+    }
+
+    /// A two-way speaker pair on four channels of "fixture", as `buildRoutedTransport` builds it.
+    private func startRouted(_ engine: AudioIOEngine, rate: Double) throws -> UnifiedGraphHost? {
+        let output = AudioOutputDevice(
+            deviceID: 77, uid: "fixture", name: "fixture", nominalSampleRate: rate,
+            availableSampleRateRanges: [AudioSampleRateRange(minimum: 44_100, maximum: 384_000)], outputChannelCount: 4)
+        let routing = try XCTUnwrap(SpeakerRoutingTemplate.twoWay.build(
+            mains: [.init(lane: 0, name: "Left", endpoints: [0, 1].map { PhysicalOutputEndpoint(deviceUID: "fixture", channelIndex: $0) }),
+                    .init(lane: 1, name: "Right", endpoints: [2, 3].map { PhysicalOutputEndpoint(deviceUID: "fixture", channelIndex: $0) })],
+            crossoverHz: [2_000]))
+        let plan = try routing.makeLivePlan(
+            programLayout: .stereo, availableDevices: [output], sampleRate: rate, selectedOutputUID: "fixture", bassManagementEnabled: false)
+        let renderGraph = try LiveNChannelRenderGraphCompiler.makeGraph(
+            routePlan: plan, sampleRate: rate, gainConfiguration: DSPGainConfiguration(),
+            bassManagementConfiguration: engine.bassManagementConfiguration)
+        let descriptions = [kAudioChannelLabel_Left, kAudioChannelLabel_Right].map {
+            AudioChannelDescription(mChannelLabel: $0, mChannelFlags: [], mCoordinates: (0, 0, 0))
+        }
+        var inputMap = N60ProgramInputMap()
+        XCTAssertTrue(descriptions.withUnsafeBufferPointer {
+            N60ProgramInputMapCompile($0.baseAddress!, UInt32($0.count), renderGraph.programLayout, &inputMap)
+        })
+        engine.transport.setSpeakerRoutingConfiguration(routing)
+        let configuration = try engine.makeRoutedGraphConfiguration(
+            routing: routing, routePlan: plan, sampleRate: rate, inputs: engine.currentLiveGraphInputs)
+        let session = try CoreAudioNChannelTransportSession(
+            testingSelectedOutput: output, routePlan: plan, renderGraph: renderGraph, inputMap: inputMap, sampleRate: rate,
+            unifiedGraphConfiguration: configuration)
+        try engine.installTestingNChannelSession(session)
+        return session.unifiedGraphReadback
+    }
+
+    /// The same in a running wide graph, where a gain change is one posted parameter. The balance is applied but not
+    /// counted, as a volume step posts the level without it.
+    func testARunningWideSeatLevelFollowsTheGainControlsAtEveryRate() throws {
+        for rate in Self.rates {
+            volume.snapshots = [:]
+            let engine = try makeEngine(rate: rate)
+            try engine.selectOutput(uid: "fixture")
+            engine.setSeatLevelCalibration(record(deviceDB: 0))
+            try engine.setMasterVolumeLevel(1)
+            var bass = BassManagementConfiguration()
+            bass.enabled = true
+            try engine.replaceBassManagementConfiguration(bass)
+            let session = try makeWideSession(device: try XCTUnwrap(engine.selectedOutputDevice), rate: rate)
+            try engine.installTestingNChannelSession(session)
+            defer { engine.removeTestingNChannelSession() }
+            try useContour(.calibrated, on: engine)
+            func seat() throws -> Double {
+                let host = try XCTUnwrap(session.unifiedGraphReadback)
+                XCTAssertTrue(host.waitForDeferredBuilds())
+                return Double(try XCTUnwrap(host.spec.stages.first { $0.stageId == UnifiedGraphConfiguration.loudnessStageId }).params[33])
+            }
+            let base = try seat()
+            try engine.replaceGainConfiguration(DSPGainConfiguration(inputPreampDB: 3, headroomAttenuationDB: -5, outputGainDB: -4))
+            XCTAssertEqual(try seat(), base - 6, accuracy: 1e-3, "at \(rate)")
+            try engine.replaceGainConfiguration(DSPGainConfiguration())
+            XCTAssertEqual(try seat(), base, accuracy: 1e-6, "and back at \(rate)")
+            var playback = engine.playbackControlConfiguration
+            playback.balance = 1
+            try engine.replacePlaybackControlConfiguration(playback)
+            XCTAssertEqual(try seat(), base, accuracy: 1e-6, "a wide seat level leaves the balance out at \(rate)")
+        }
+    }
+
     /// N-channel with Automatic Headroom: the seat level and the reserved gain move together, both ways across the reference
     /// and through Forget and an unreadable volume. A (disarmed) treatment stage accepts posts only, so none may rebuild.
     /// Without Automatic Headroom the same changes take the one-parameter post where they can.
@@ -268,12 +422,12 @@ final class SeatLevelTests: XCTestCase {
                 return (params[9], Double(params[33]), 20 * log10(Double(gain)))
             }
             let topology = try XCTUnwrap(session.unifiedGraphReadback).spec
-            for (deviceDB, reserve) in [(0.0, 0.0), (-40, -7.5), (0, 0), (-40, -7.5)] {
+            for (deviceDB, reserve) in [(0.0, 0.0), (-40, -10), (0, 0), (-40, -10)] {
                 volume.snapshots[deviceID] = FakeVolumeController.device(level: 0.5, dB: deviceDB)
                 engine.handleMasterVolumeDeviceChange()
                 let now = try state("\(deviceDB) dB")
                 XCTAssertEqual(now.source, 2)
-                XCTAssertEqual(now.seat, reference + 10 + deviceDB, accuracy: 1e-3)
+                XCTAssertEqual(now.seat, reference + 10 + deviceDB + (headroom ? reserve : 0), accuracy: 1e-3)
                 XCTAssertEqual(now.reserveDB, headroom ? reserve : 0, accuracy: 1e-3)
             }
             let calibration = engine.seatLevelCalibration
@@ -285,7 +439,7 @@ final class SeatLevelTests: XCTestCase {
             engine.setSeatLevelCalibration(calibration)
             now = try state("Store")
             XCTAssertEqual(now.source, 2, "a stored calibration plays at \(rate), headroom \(headroom)")
-            XCTAssertEqual(now.seat, reference - 30, accuracy: 1e-3)
+            XCTAssertEqual(now.seat, reference - (headroom ? 40 : 30), accuracy: 1e-3)
             volume.inspectFails = true
             engine.handleMasterVolumeDeviceChange()
             now = try state("an unreadable volume")
@@ -295,7 +449,7 @@ final class SeatLevelTests: XCTestCase {
             engine.handleMasterVolumeDeviceChange()
             now = try state("the volume readable again")
             XCTAssertEqual(now.source, 2)
-            XCTAssertEqual(now.seat, reference - 30, accuracy: 1e-3)
+            XCTAssertEqual(now.seat, reference - (headroom ? 40 : 30), accuracy: 1e-3)
             XCTAssertTrue(try XCTUnwrap(session.unifiedGraphReadback).spec.hasSameTopology(as: topology), "only posts at \(rate)")
             XCTAssertEqual(session.mimoStageAttached, treated)
         }
@@ -347,7 +501,8 @@ final class SeatLevelTests: XCTestCase {
         XCTAssertEqual(host.spec.stages.first { $0.stageId == UnifiedGraphConfiguration.loudnessStageId }?.params[9], 0)
     }
 
-    /// Automatic Headroom reserves the calibrated boost: 30 dB under the reference is 7.5 dB, less the software volume after it.
+    /// Automatic Headroom reserves the calibrated boost. 30 dB under the reference is 7.5 dB of it, but the reserve itself
+    /// makes the programme quieter, so the two settle at 40 dB under and 10 dB (G14).
     func testAutomaticHeadroomCoversTheCalibratedBoost() throws {
         let engine = try makeEngine()
         let reference = engine.dynamicsConfiguration.loudnessContour.referencePhons
@@ -364,7 +519,8 @@ final class SeatLevelTests: XCTestCase {
         dynamics.automaticHeadroom.enabled = true
         try engine.replaceDynamicsConfiguration(dynamics)
         XCTAssertNil(engine.calibratedLevelHeadroomNote)
-        XCTAssertEqual(try headroomDB(), -7.5, accuracy: 1e-3)
+        XCTAssertEqual(try headroomDB(), -10, accuracy: 1e-3)
+        XCTAssertEqual(Double(try loudnessBlock(engine, rate: 48_000)[33]), reference - 40, accuracy: 1e-3)
         try useContour(.systemVolume, on: engine)
         XCTAssertEqual(try headroomDB(), 0, accuracy: 1e-5, "today's sources reserve nothing, as before")
     }

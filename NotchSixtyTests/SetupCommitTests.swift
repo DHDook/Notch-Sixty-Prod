@@ -283,6 +283,26 @@ final class SetupCommitTests: XCTestCase {
         return .capture(engine: app.engine, profiles: app.profiles)
     }
 
+    /// E30 G45: a change that starts while a rate is being written, also with processing stopped, is refused with the
+    /// reason and changes nothing; the same change goes through afterwards.
+    func testAChangeIsRefusedWhileARateIsBeingWritten() async throws {
+        for row in Self.rows {
+            for stopped in [true, false] {
+                let (app, _) = try await playing(row)
+                if stopped { app.engine.stop() }
+                let before = SpeakerSetupState.capture(engine: app.engine, profiles: app.profiles)
+                app.engine.recovery.setUserRateChangeInFlight(true)
+                let refused = await app.profiles.commit(row.to)
+                guard case .refused(let reason) = refused.outcome else { XCTFail("\(row.name): \(refused.outcome)"); continue }
+                XCTAssertEqual(reason, OutputSampleRateError.rateChanging.localizedDescription, row.name)
+                XCTAssertEqual(.capture(engine: app.engine, profiles: app.profiles), before, row.name)
+                app.engine.recovery.setUserRateChangeInFlight(false)
+                let result = await app.profiles.commit(row.to)
+                XCTAssertEqual(result.outcome, .committed, "\(row.name): once the rate stands")
+            }
+        }
+    }
+
     // MARK: The table, whole
 
     func testEveryChangeEndsInTheNewSetupPlayingAndSavedOnce() async throws {

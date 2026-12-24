@@ -208,6 +208,7 @@ final class ProcessingOffBinauralHoldTests: XCTestCase {
             N60BinauralHeadphoneBridgeSetOutputGainImmediate(bridge, 0.25)
             let frames = Int(n60_host_gain_ramp_frames(rate))
             XCTAssertEqual(frames, Int((rate * 0.05).rounded()))
+            let rise = frames * Int(N60_HOST_GAIN_RISE_FACTOR)  // E30 G23: up is slower than down
             var time = 0
             func play(_ count: Int) -> [Float] {
                 defer { time += count }
@@ -224,21 +225,21 @@ final class ProcessingOffBinauralHoldTests: XCTestCase {
                 N60BinauralHeadphoneBridgeSetOutputGain(bridge, gain)
                 let out = play(count)
                 let steps = zip([before] + out, out).map { $1 - $0 }
-                XCTAssertLessThanOrEqual(steps.map(abs).max() ?? 1, full * abs(gain - from) / Float(frames) + 1e-6, "step at \(rate)")
+                XCTAssertLessThanOrEqual(steps.map(abs).max() ?? 1, full * abs(gain - from) / Float(gain > from ? rise : frames) + 1e-6, "step at \(rate)")
                 XCTAssertTrue(steps.allSatisfy { gain > from ? $0 >= -1e-6 : $0 <= 1e-6 }, "one way at \(rate)")
                 last = out.last
                 return try XCTUnwrap(last)
             }
             var last: Float? = quiet
-            XCTAssertEqual(try glide(to: 1, from: 0.25, frames: frames + Self.block), full, accuracy: 1e-6)
+            XCTAssertEqual(try glide(to: 1, from: 0.25, frames: rise + Self.block), full, accuracy: 1e-6)
             let partWay = try glide(to: 0, from: 1, frames: frames / 2)
             XCTAssertGreaterThan(partWay, full * 0.2)
             XCTAssertLessThan(partWay, full * 0.8)
-            XCTAssertEqual(try glide(to: 1, from: 0, frames: frames + Self.block), full, accuracy: 1e-6)
+            XCTAssertEqual(try glide(to: 1, from: 0, frames: rise + Self.block), full, accuracy: 1e-6)
 
             // Quit part-way up, with a louder volume asked for after it: only down, to silence.
             _ = try glide(to: 0.25, from: 1, frames: frames + Self.block)
-            _ = try glide(to: 1, from: 0.25, frames: frames / 2)
+            _ = try glide(to: 1, from: 0.25, frames: rise / 2)
             let fade = Int(rate * 0.02)
             N60BinauralHeadphoneBridgeRequestShutdownFade(bridge, UInt32(fade))
             let before = try XCTUnwrap(last)

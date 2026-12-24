@@ -245,12 +245,24 @@ static float glideBlock(N60LiveNChannelBridge *b, float prev, float limit, int d
     return prev;
 }
 
+/* A whole rise to `target` output: no step above its own slope, still short of the target one block before its own
+ * length (so a rise at the falling length fails here), and exactly on it at the end. */
+static float riseToEnd(N60LiveNChannelBridge *b, float prev, float limit, float target, uint32_t rise, double rate,
+                       const char *what) {
+    for (uint32_t i = 0; i < rise / MAXB - 1u; ++i) prev = glideBlock(b, prev, limit, 1, rate, what);
+    CHECK(prev < target, "%s: at its end early, %.8f at %.0f", what, prev, rate);
+    for (uint32_t i = 0; i < 2u; ++i) prev = glideBlock(b, prev, limit, 1, rate, what);
+    CHECK(prev == target, "%s ends at %.8f at %.0f", what, prev, rate);
+    return prev;
+}
+
 static void outputGainGlideCase(double rate) {
     n60_graph *graph = NULL;
     N60LiveNChannelBridge *b = makeBridge(rate, &graph);
     if (!b) return;
     const uint32_t frames = n60_host_gain_ramp_frames(rate);
-    const uint32_t blocks = frames / MAXB + 1u;
+    const uint32_t rise = frames * N60_HOST_GAIN_RISE_FACTOR;  /* E30 G23: up is slower than down */
+    const uint32_t blocks = frames / MAXB + 1u, riseBlocks = rise / MAXB + 1u;
     /* Set before IO: the first block plays at that gain (0.4 in, gain 0.5), with no glide from 1. */
     N60LiveNChannelBridgeSetOutputGainImmediate(b, 0.5f);
     float buf[MAXB];
@@ -265,14 +277,12 @@ static void outputGainGlideCase(double rate) {
     /* Up to 1, down to 0.1, and turned round half-way: no step above the ramp's own slope, and an exact end. */
     float prev = 0.2f;
     N60LiveNChannelBridgeSetOutputGain(b, 1.0f);
-    for (uint32_t i = 0; i < blocks; ++i) prev = glideBlock(b, prev, 0.4f * 0.5f / (float)frames, 1, rate, "up");
-    CHECK(prev == 0.4f, "up ends at %.8f at %.0f", prev, rate);
+    prev = riseToEnd(b, prev, 0.4f * 0.5f / (float)rise, 0.4f, rise, rate, "up");
     N60LiveNChannelBridgeSetOutputGain(b, 0.1f);
     for (uint32_t i = 0; i < blocks / 2u; ++i) prev = glideBlock(b, prev, 0.4f * 0.9f / (float)frames, -1, rate, "down");
     CHECK(prev > 0.05f && prev < 0.4f, "half-way at %.4f at %.0f", prev, rate);
     N60LiveNChannelBridgeSetOutputGain(b, 1.0f);
-    for (uint32_t i = 0; i < blocks; ++i) prev = glideBlock(b, prev, 0.4f * 0.9f / (float)frames, 1, rate, "turned");
-    CHECK(prev == 0.4f, "turned ends at %.8f at %.0f", prev, rate);
+    prev = riseToEnd(b, prev, 0.4f * 0.9f / (float)rise, 0.4f, rise, rate, "turned");
 
     /* A volume change during the processing-off hold stays silent, and is there when the hold lets go. */
     N60LiveNChannelBridgeSetProcessingOffHold(b, true, 0u);
@@ -296,7 +306,7 @@ static void outputGainGlideCase(double rate) {
     prev = 0.4f;
     for (uint32_t i = 0; i < blocks; ++i) prev = glideBlock(b, prev, 0.4f * 0.75f / (float)frames, -1, rate, "quieter");
     N60LiveNChannelBridgeSetOutputGain(b, 1.0f);
-    for (uint32_t i = 0; i < blocks / 2u; ++i) prev = glideBlock(b, prev, 0.4f * 0.75f / (float)frames, 1, rate, "louder");
+    for (uint32_t i = 0; i < riseBlocks / 2u; ++i) prev = glideBlock(b, prev, 0.4f * 0.75f / (float)rise, 1, rate, "louder");
     const uint32_t shutdownFrames = (uint32_t)(rate * 0.020);
     N60LiveNChannelBridgeRequestShutdownFade(b, shutdownFrames);
     const float slope = prev / (float)shutdownFrames;

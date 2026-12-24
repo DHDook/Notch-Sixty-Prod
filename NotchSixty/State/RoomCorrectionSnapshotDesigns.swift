@@ -27,6 +27,32 @@ struct SnapshotCorrectionNames: Equatable, Sendable {
     }
 }
 
+extension RoomCorrectionProject {
+    var storedSeatPresets: [RoomCorrectionSeatPreset] { seatPresets ?? [] }
+
+    /// E30 G52: the seat presets as they stand at `strength`. A restore brings back an earlier strength with the design made
+    /// at it, while the preset is stored with the design of the later strength. When a kept design was that same preset at
+    /// `strength` (the same seats, settings, source and target), the preset stands for it: nothing is designed again, and
+    /// the name goes with what plays. Nothing is stored, so a restore that is rolled back needs no second step.
+    func seatPresets(atStrength strength: Double) -> [RoomCorrectionSeatPreset] {
+        func design(_ id: UUID?) -> RoomCorrectionDesign? { designs.first { $0.id == id } }
+        return storedSeatPresets.map { preset in
+            guard let own = design(preset.designID), (own.parameters.strength ?? 1) != strength else { return preset }
+            let kept = snapshotDesigns?.last { entry in
+                guard let was = entry.preset, let made = design(entry.designID) else { return false }
+                return was.id == preset.id && (made.parameters.strength ?? 1) == strength && was.seats == preset.seats
+                    && was.kind == preset.kind && was.parameters == preset.parameters
+                    && was.magnitudeSourceID == preset.magnitudeSourceID && made.target == own.target
+            }
+            guard let kept, let was = kept.preset else { return preset }
+            var standing = preset
+            standing.designID = kept.designID
+            standing.stamp = was.stamp
+            return standing
+        }
+    }
+}
+
 extension RoomCorrectionProjectController {
     /// The designs the page lists: all but the kept ones, unless a kept one plays or is selected.
     var listedDesigns: [RoomCorrectionDesign] {
@@ -95,8 +121,11 @@ extension RoomCorrectionProjectController {
         let inUse = Set(profiles.systemProfiles.compactMap(\.state.roomCorrectionCalibration?.activeDesignID)
             + [profiles.playingCorrectionCalibration?.activeDesignID, updated.selectedDesignID].compactMap(\.self)
             + (updated.seatPresets ?? []).compactMap(\.designID))
+        // G52: one a preset stands for now stays until the strength moves on, so at most one for each preset.
+        let standing = Set(standingSeatPresets(updated).compactMap(\.designID))
         let left = withoutCopies(kept.filter { entry in
-            updated.designs.first { $0.id == entry.designID }.map { isNamedBySnapshot($0, names: names) } ?? false
+            standing.contains(entry.designID)
+                || updated.designs.first { $0.id == entry.designID }.map { isNamedBySnapshot($0, names: names) } ?? false
         }, in: updated, names: names)
         guard left != kept else { return }
         let gone = Set(kept.map(\.designID)).subtracting(left.map(\.designID)).subtracting(inUse)

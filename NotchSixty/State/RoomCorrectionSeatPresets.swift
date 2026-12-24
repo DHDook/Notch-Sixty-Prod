@@ -194,7 +194,13 @@ extension RoomCorrectionProjectController {
         let stamp: SystemCalibrationStamp
     }
 
-    var seatPresets: [RoomCorrectionSeatPreset] { seatPresetsEnabled ? project?.seatPresets ?? [] : [] }
+    var seatPresets: [RoomCorrectionSeatPreset] { seatPresetsEnabled ? project.map(standingSeatPresets) ?? [] : [] }
+
+    /// `source`'s presets with the design each stands for at the Playback System's strength (E30 G52).
+    func standingSeatPresets(_ source: RoomCorrectionProject) -> [RoomCorrectionSeatPreset] {
+        let strength = profiles.systemProfiles.first { $0.id == source.playbackSystemID }?.state.effectiveCorrectionStrength
+        return everydayEnabled ? source.seatPresets(atStrength: strength ?? 1) : source.seatPresets ?? []
+    }
     /// A preset is being designed or switched, or the page is designing something else.
     var isSeatPresetBusy: Bool { seatPresetInProgress || isDesigning }
 
@@ -342,7 +348,7 @@ extension RoomCorrectionProjectController {
     func renameSeatPreset(id: UUID, to name: String, now: Date = Date()) throws {
         guard !isSeatPresetBusy else { throw RoomCorrectionSeatPresetError.busy }
         try profiles.engine.requireNoSetupChange()  // the stored summary is refused meanwhile (E39 S6f)
-        var preset = try requiredSeatPreset(id)
+        var preset = try requiredSeatPreset(id, as: \.storedSeatPresets)  // only the name changes, not the design (G52)
         preset.name = try availableSeatPresetName(name, except: id)
         try storeSeatPreset(preset, now: now)
         if var summary = installedSeatPresetSummary(id) {
@@ -373,7 +379,7 @@ extension RoomCorrectionProjectController {
     var seatPresetEditState: RoomCorrectionSeatPresetEditState {
         RoomCorrectionSeatPresetEditState(
             systemID: profiles.selectedSystemProfileID, projectID: project?.id, stamp: profiles.currentCalibrationStamp(),
-            presets: seatPresets, correction: profiles.playingCorrection,
+            presets: seatPresetsEnabled ? project?.storedSeatPresets ?? [] : [], correction: profiles.playingCorrection,
             summary: profiles.playingCorrectionCalibration, seats: project?.currentSeats ?? [],
             selectedDesignID: project?.selectedDesignID, magnitudeSourceID: activeMagnitudeSourceID,
             strength: correctionStrength)
@@ -499,7 +505,7 @@ extension RoomCorrectionProjectController {
     /// The preset `summary` names, in whichever project holds it, while the summary's design is still the preset's.
     private func seatPreset(named summary: RoomCorrectionCalibrationSummary) -> RoomCorrectionSeatPreset? {
         let source = project?.id == summary.projectID ? project : storedProject(summary.projectID)
-        return source?.seatPresets?.first { $0.id == summary.seatPresetID && $0.designID == summary.activeDesignID }
+        return source.map(standingSeatPresets)?.first { $0.id == summary.seatPresetID && $0.designID == summary.activeDesignID }
     }
 
     /// True when `summary` names a preset its project no longer has. A deleted preset's design is an ordinary design
@@ -598,7 +604,12 @@ extension RoomCorrectionProjectController {
         }
         var moved = previous
         moved.designID = new.id
+        let stored = project?.storedSeatPresets.first { $0.id == previous.id }
         try storeSeatPreset(moved, now: new.createdAt)
+        // E30 G52: after a restore the preset stood for the restored design; the one it was stored with is replaced too.
+        if let stored, stored.designID != old.id, let left = project?.designs.first(where: { $0.id == stored.designID }) {
+            retire(left, preset: stored)
+        }
         return previous
     }
 
@@ -678,9 +689,13 @@ extension RoomCorrectionProjectController {
         }
     }
 
-    private func requiredSeatPreset(_ id: UUID) throws -> RoomCorrectionSeatPreset {
+    /// `path`: read the preset as it is stored; nil, with the design it stands for now.
+    private func requiredSeatPreset(
+        _ id: UUID, as path: KeyPath<RoomCorrectionProject, [RoomCorrectionSeatPreset]>? = nil
+    ) throws -> RoomCorrectionSeatPreset {
         guard seatPresetsEnabled else { throw RoomCorrectionSeatPresetError.off }
-        guard let preset = try requiredProject().seatPresets?.first(where: { $0.id == id }) else {
+        let source = try requiredProject()
+        guard let preset = (path.map { source[keyPath: $0] } ?? standingSeatPresets(source)).first(where: { $0.id == id }) else {
             throw RoomCorrectionSeatPresetError.notFound
         }
         return preset

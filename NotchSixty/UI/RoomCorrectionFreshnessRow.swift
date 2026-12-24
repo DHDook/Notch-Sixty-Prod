@@ -17,7 +17,7 @@ struct RoomCorrectionFreshnessRow: View {
                 VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) { row(report) }
             }
             if let note = report.note {
-                Text(note).font(DesignType.caption.font).foregroundStyle(StatusLevel.attention.color)
+                Text(note).font(DesignType.caption.font).foregroundStyle(StatusLevel.attention.color).selectableText(note)
             }
         }
     }

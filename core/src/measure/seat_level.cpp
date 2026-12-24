@@ -89,6 +89,21 @@ double n60_measure_seat_contour_headroom_db(double seatDb, double masterGain, do
     return std::max(0.0, boost + masterDb);
 }
 
+double n60_measure_seat_level_at_stage_db(double seatDb, double gainDb, double masterGain, double referencePhons,
+                                          double strength, double maxBoostDb, double otherReserveDb, double maxReserveDb) {
+    if (!std::isfinite(gainDb) || !(otherReserveDb >= 0.0) || !std::isfinite(otherReserveDb) || !(maxReserveDb >= 0.0)
+        || !std::isfinite(maxReserveDb)
+        || std::isnan(n60_measure_seat_contour_headroom_db(seatDb, masterGain, referencePhons, strength, maxBoostDb))) return kNaN;
+    double level = std::clamp(seatDb + gainDb, 0.0, N60_MEASURE_SEAT_LEVEL_MAX);
+    if (maxReserveDb == 0.0) return level;
+    // A contraction: each round shrinks the error to at most kLowDbPerPhon of itself, so 24 rounds leave less than 1e-11 dB.
+    for (int i = 0; i < 24; ++i) {
+        const double boost = n60_measure_seat_contour_headroom_db(level, masterGain, referencePhons, strength, maxBoostDb);
+        level = std::clamp(seatDb + gainDb - std::min(maxReserveDb, otherReserveDb + boost), 0.0, N60_MEASURE_SEAT_LEVEL_MAX);
+    }
+    return level;
+}
+
 // ---- Volume safety (E30 S5) ----
 
 double n60_measure_volume_limit_level(double level, double limitDb) {

@@ -18,7 +18,7 @@ extension ProductProfileController {
               volumeSafety.returnsToUndo[now.outputUID] == nil else { return }  // G24: nobody chose the level it is still at
         let existing = Set(systemProfileIDs.map(\.uuidString))
         var volumes = volumeSafety.systemVolumes.filter { existing.contains($0.key) }
-        if let undone = volumeSafety.undoneSystem, undone.id == id, undone.playing.matches(now) {} else { volumes[id.uuidString] = now }
+        if let undone = volumeSafety.undoneSystems[now.outputUID], undone.id == id, undone.playing.matches(now) {} else { volumes[id.uuidString] = now }
         volumeSafety.setSystemVolumes(volumes)
     }
 
@@ -61,7 +61,7 @@ extension ProductProfileController {
         // The volume path clears the message on success; the reason for the refused start stays on show (G27).
         if engine.lastErrorDescription == nil, let reason { engine.setLastError(reason) }
         if volumeSafety.returnsToUndo[now.outputUID] == nil, let id = selectedSystemProfileID, let playing = engine.currentSystemVolume {
-            volumeSafety.undoneSystem = (id, playing)
+            volumeSafety.undoneSystems[playing.outputUID] = (id, playing)
         }
     }
 
@@ -72,7 +72,7 @@ extension ProductProfileController {
         if change.restored.controlMode == MasterVolumeControlMode.device.rawValue {
             engine.oweReturn(of: change.restored.outputUID, change: change, systemID: id)
         } else if engine.lowerStoredSoftwareVolume(change) {
-            volumeSafety.undoneSystem = (id, change.before)
+            volumeSafety.undoneSystems[change.before.outputUID] = (id, change.before)
         }
     }
 

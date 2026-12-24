@@ -585,6 +585,7 @@ extension AudioIOEngine {
             }
         }
         commitStereoAlignment(alignment, after: receipt)
+        refreshSeatLevelContour()  // E30 S7: the speaker trims move the level at the seat
         clearLastErrorUnlessHeld()
     }
 

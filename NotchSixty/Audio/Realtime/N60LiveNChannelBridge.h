@@ -627,7 +627,7 @@ static inline void N60LiveNChannelBridgeSetHostTimeSink(
     atomic_store_explicit(&bridge->hostTimeSinkFunction, (void *)function, memory_order_release);
 }
 
-/// Control plane. The callback glides to `gain` over N60_HOST_GAIN_RAMP_SECONDS from its next block (E30 S5). Allocation:
+/// Control plane. The callback glides to `gain` over N60_HOST_GAIN_RAMP_SECONDS (longer when it rises) from its next block (E30 S5). Allocation:
 /// none. Synchronisation: one release store. A later value replaces the target; the glide continues from the gain reached.
 static inline void N60LiveNChannelBridgeSetOutputGain(
     N60LiveNChannelBridge * _Nullable bridge,
@@ -659,7 +659,7 @@ static inline void N60LiveNChannelBridgeFollowOutputGain(N60LiveNChannelBridge *
     const float reached = bridge->outputGainRamp.currentGain;
     n60_host_ramp_follow(
         &bridge->outputGainRamp, bridge->shutdownFadeTotal != 0u && wanted > reached ? reached : wanted,
-        bridge->outputGainRampFrames);
+        wanted > reached ? bridge->outputGainRampFrames * N60_HOST_GAIN_RISE_FACTOR : bridge->outputGainRampFrames);
 }
 
 static inline void N60LiveNChannelBridgeSetMeteringDemand(

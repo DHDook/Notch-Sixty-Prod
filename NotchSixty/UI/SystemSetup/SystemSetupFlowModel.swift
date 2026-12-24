@@ -812,11 +812,20 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
 
     func stopLevelMeter() { levelMonitor.stop() }
 
+    /// E30 G51: the meter reads loudness in the room only while the chosen microphone channel has an absolute calibration.
+    /// Without one its reading cannot be compared with a dB(C) target. With the flag off every reading counts, as before.
+    var levelReadsLoudness: Bool {
+        guard engine.masterVolume.seatLevel.isEnabled else { return true }
+        guard let device = microphone.selectedInputDevice, let held = levelMonitor.absoluteCalibration else { return false }
+        return held.input == MeasurementInputKey(uid: device.uid, channel: microphone.selectedInputChannelIndex)
+    }
+
     /// Plays the noise and raises it in small steps until the meter reads the target. It never passes the plan's
     /// ceiling, stops when the reading does not rise, and stops on `stopAutoLevel`.
     func startAutoLevel() {
         guard !autoLevelRunning else { return }
         autoLevelStatus = nil
+        guard levelReadsLoudness else { return }  // the button is off and the step says why
         if !noiseIsPlaying { toggleNoise() }
         guard noiseIsPlaying else { return }
         startLevelMeter()
@@ -828,6 +837,10 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
                 try? await Task.sleep(for: settle)
                 guard let self, !Task.isCancelled, self.autoLevelRunning else { return }
                 guard self.noiseIsPlaying else { self.endAutoLevel("The noise stopped, so the automatic level stopped."); return }
+                guard self.levelReadsLoudness else {
+                    self.endAutoLevel("The microphone is no longer calibrated, so the automatic level stopped.")
+                    return
+                }
                 let reading = self.autoLevelReading?() ?? self.levelMonitor.reading?.slowDB
                 switch auto.decide(reading: reading, atCeiling: self.level.atCeiling) {
                 case .wait: continue
@@ -1084,6 +1097,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     func setCorrectionStrength(_ strength: Double) {
         guard correctionStrengthEnabled, strength.isFinite, !refusedForAnotherSystem() else { return }
         objectWillChange.send()
+        roomProjects.replaceStrengthChange()  // also for the stored value: a page change still designing would install its own (G50)
         profiles.setSelectedSystemCorrectionStrength(strength)
         correctionIsPrepared = false
     }
@@ -1502,8 +1516,17 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             try profiles.requireGroupCrossoverLoaded()
             if !correctionIsPrepared { prepareCorrection() }
             guard correctionIsPrepared else { return }
+            // E30 G50: this Apply is the later choice than a Room Correction page change that still designs; one made while
+            // this designs is later than the Apply.
+            roomProjects.replaceStrengthChange()
+            let strengthChanges = roomProjects.strengthRevision
+            func requireSameStrength() throws {
+                guard strengthChanges == roomProjects.strengthRevision else {
+                    throw RoomCorrectionProjectControllerError.designInputsChanged
+                }
+            }
             if effectiveCorrectionKind == .timingOnly {
-                try await applyTimingOnlyCorrection(for: run)
+                try await applyTimingOnlyCorrection(for: run, requireSameStrength: requireSameStrength)
                 flow.choices.correctionApplied = true
                 message = nil
                 return
@@ -1530,6 +1553,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
                 }
                 try profiles.requireGroupCrossoverLoaded() // the system can change while the design runs
                 try requireSameRun(run)
+                try requireSameStrength()
                 roomOnlyInstall = finalRoom
                 abxRooms = nil
                 try profiles.replaceSelectedSystemRoomCorrection(
@@ -1546,9 +1570,11 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
                     parameters: SystemSetupCorrectionPlan.parameters(limitHz: correctionLimitHz), name: "Guided Setup \(correctionTarget.title)")
                 let report = try await roomProjects.verificationOffMain(for: design)
                 try requireSameRun(run)
+                try requireSameStrength()
                 // Reuses the report above; a project change in between can still make it wait, so it asks again after it.
                 try await roomProjects.deploySelectedDesignOffMain {
                     try self.requireSameRun(run)
+                    try requireSameStrength()
                     try self.profiles.requireGroupCrossoverLoaded()
                 }
                 seatPredictions = SystemSetupSeatPrediction.make(from: report)
@@ -1569,7 +1595,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     /// E38 S5 (I2, note 6): timing only. Zero-dB grids with the seats' shared excess phase on the front lanes, composed
     /// with the Bass step's grids, planned at every output rate; only then is the profile changed. No video fallback:
     /// a plan that does not fit is refused with the reason and the previous correction stays.
-    private func applyTimingOnlyCorrection(for run: RunToken) async throws {
+    private func applyTimingOnlyCorrection(for run: RunToken, requireSameStrength: () throws -> Void) async throws {
         let included = includedSeatCount
         guard included >= SystemSetupTimingOnly.minimumSeats else {
             throw RoomCorrectionTimingOnlyError.needsThreeSeats(included: included)
@@ -1584,6 +1610,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         try await Task.detached(priority: .userInitiated) { try plans(install, rates, cache) }.value
         try profiles.requireGroupCrossoverLoaded()
         try requireSameRun(run)
+        try requireSameStrength()
         roomOnlyInstall = roomInstall
         abxRooms = nil
         try profiles.replaceSelectedSystemRoomCorrection(
@@ -2118,8 +2145,12 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
 
     func setProfileName(_ name: String) { flow.choices.profileName = name; persistSession() }
 
-    func acceptSweepLevel(measuredSPLdBC: Double) {
-        flow.choices.sweepLevelDBFS = level.sweepLevel(measuredSPLdBC: measuredSPLdBC)
+    /// The sweep level that reads the target at the main seat. Without a calibrated microphone, or with the noise stopped
+    /// (the meter then hears the room), it is the level the noise is set to (E30 G51; owner, 24 Dec 2026).
+    func acceptSweepLevel(measuredSPLdBC: Double?) {
+        let computes = levelReadsLoudness && (noiseIsPlaying || !engine.masterVolume.seatLevel.isEnabled)
+        flow.choices.sweepLevelDBFS = computes
+            ? measuredSPLdBC.map { level.sweepLevel(measuredSPLdBC: $0) } ?? level.levelDB : level.levelDB
     }
 
     func next() {
