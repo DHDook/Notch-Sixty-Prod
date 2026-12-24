@@ -281,7 +281,7 @@ final class RoomCorrectionStrengthTests: XCTestCase {
             XCTAssertEqual(controller.installedDesign?.parameters.strength, 0.8)
             XCTAssertEqual(controller.correctionStrength, 0.8)
             XCTAssertEqual(controller.designs.count, 1)
-            XCTAssertTrue(controller.strengthUnsettled.isEmpty)
+            XCTAssertTrue(controller.profiles.strengthUnsettled.isEmpty)
         }
     }
 
@@ -373,8 +373,47 @@ final class RoomCorrectionStrengthTests: XCTestCase {
                 XCTAssertEqual(on(controller), restoresOn, label)
                 XCTAssertEqual(controller.correctionStrength, 1, label)
                 XCTAssertEqual(controller.designs.map(\.id), designs, "no design is left behind, \(label)")
-                XCTAssertTrue(controller.strengthUnsettled.isEmpty, label)
+                XCTAssertTrue(controller.profiles.strengthUnsettled.isEmpty, label)
             }
+        }
+    }
+
+    /// While a new strength designs, the correction that plays still has the earlier one: that pair is what a snapshot holds
+    /// and what a setup change with another correction leaves (a restore that cannot start: `SetupCommitTests`).
+    func testWhileAStrengthDesignsTheOneThatPlaysIsKeptWithItsCorrection() async throws {
+        for end in ["snapshot", "setup change"] {
+            let (controller, gate, _) = try await playing(presets: false)
+            let profiles = controller.profiles, service = snapshots(controller)
+            let playing = profiles.engine.roomCorrectionConfiguration
+            gate.arm()
+            let change = Task { @MainActor in try await controller.setCorrectionStrength(0.5) }
+            try await until("checked, \(end)") { gate.held == 1 }
+            XCTAssertEqual(controller.correctionStrength, 0.5)
+            switch end {
+            case "snapshot":
+                let saved = service.save(named: "Meanwhile")
+                XCTAssertNil(saved.system.correctionStrength, "full, as it plays")
+                gate.open()
+                try await change.value
+                XCTAssertEqual(controller.correctionStrength, 0.5)
+                XCTAssertEqual(service.capture(name: "After").system.correctionStrength, 0.5)
+                _ = try service.restore(saved.id)
+            default:
+                var to = SpeakerSetupState(), other = playing
+                other.enabled = false
+                to.roomCorrection = .captured(other)
+                let result = await profiles.commit(to)
+                XCTAssertEqual(result.outcome, .committed)
+                XCTAssertFalse(on(controller))
+                gate.open()
+                try await change.value
+                XCTAssertFalse(on(controller), "the strength change installs nothing over it")
+                XCTAssertEqual(controller.correctionStrength, 1)
+                continue
+            }
+            XCTAssertEqual(controller.correctionStrength, 1, end)
+            XCTAssertEqual(profiles.engine.roomCorrectionConfiguration, playing, end)
+            XCTAssertTrue(profiles.strengthUnsettled.isEmpty, end)
         }
     }
 
@@ -437,6 +476,37 @@ final class RoomCorrectionStrengthTests: XCTestCase {
         model.follow(0.3)
         XCTAssertEqual(model.strength, 0.3, "a restore moves the slider")
         XCTAssertEqual(stored.asked, [0.5, 0.7])
+    }
+
+    func testAChangeJustBeforeThePageClosesIsStillApplied() async throws {
+        final class Asked { var all: [Double] = [] }
+        let asked = Asked()
+        var model: RoomCorrectionStrengthModel? = RoomCorrectionStrengthModel(delay: .milliseconds(20))
+        model?.change(to: 0, stored: { 0 }) { asked.all.append($0) }
+        let pending = model?.pending
+        model = nil
+        await pending?.value
+        XCTAssertEqual(asked.all, [0])
+    }
+
+    /// A change that fails after a newer one, or after another Playback System was selected, says nothing on the control.
+    func testAnOlderChangeThatFailsLateIsNotReported() async throws {
+        struct Broken: Error {}
+        for resets in [false, true] {
+            let model = RoomCorrectionStrengthModel(delay: .milliseconds(1))
+            var release: CheckedContinuation<Void, Never>?
+            model.change(to: 0.5, stored: { 0.2 }) { _ in await withCheckedContinuation { release = $0 }; throw Broken() }
+            let older = model.pending
+            try await until("handed over") { release != nil }
+            if resets { model.reset(to: 0.8) } else {
+                model.change(to: 0.8, stored: { 0.8 }) { _ in }
+                await model.pending?.value
+            }
+            release?.resume()
+            await older?.value
+            XCTAssertNil(model.errorText)
+            XCTAssertEqual(model.strength, 0.8)
+        }
     }
 
     func testAQuickDragHandsOverOnlyItsLastValue() async throws {

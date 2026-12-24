@@ -310,11 +310,7 @@ final class RoomCorrectionProjectController: ObservableObject {
     struct StrengthResume: Equatable { var visit: Int, offCount: Int }
     var strengthResume: StrengthResume?
     /// One change of the strength, from the control to what plays.
-    struct StrengthChange { var revision: Int, systemID: UUID, strength: Double, previous: Double, restores: Int }
-    /// E30 G43: per Playback System the newest change that is still running, and the strength from before it and the
-    /// changes it replaced.
-    struct UnsettledStrength { var revision: Int, settled: Double, restores: Int }
-    var strengthUnsettled: [UUID: UnsettledStrength] = [:]
+    struct StrengthChange { let id = UUID(); var revision: Int, systemID: UUID, strength: Double, previous: Double, restores: Int }
     /// E10 S11: named seat weightings (`RoomCorrectionSeatPresets.swift`). A stored value so a test can set it.
     var seatPresetsEnabled = FeatureFlags().isEnabled(.seatPresets)
     /// True while a seat preset is designed or switched; a second action is refused.

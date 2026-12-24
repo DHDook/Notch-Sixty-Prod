@@ -150,7 +150,7 @@ extension ProductProfileController {
     func writeSetup(
         _ to: SpeakerSetupState, intent: SpeakerSetupPlanner.Intent = .change, lowersHighPass: Bool = false
     ) throws -> SpeakerSetupWrite {
-        let stored = try requireSetupChangePossible()
+        var stored = try requireSetupChangePossible()
         let from = SpeakerSetupState.capture(engine: engine, profiles: self)
         let to = givingGroupAnArrangement(to, from: from)
         var facts = setupFacts
@@ -158,6 +158,8 @@ extension ProductProfileController {
         facts.highPassReferences = selectedHighPassReferences
         let plan = try SpeakerSetupPlanner.plan(from: from, to: to, facts: facts, intent: intent).get()
         let target = plan.target
+        // Another correction ends a strength change that still designs, so the strength from before it stays (E30 G43).
+        if target.roomCorrection != from.roomCorrection { stored.correctionStrength = settledCorrectionStrength }
         // Only what the change touches is written, so a part another page owns can never be reset on the way.
         func merge(into state: inout PlaybackSystemState, _ asked: SpeakerSetupState?) {
             if target.arrangement != from.arrangement || asked?.arrangement.isCaptured == true {
@@ -203,7 +205,9 @@ extension ProductProfileController {
     /// settings and content are part of the same write, so a refusal of any of them undoes all of it. What the selected
     /// system stores afterwards is what a restore stored before: the wiring, and with a group the arrangement and leader.
     func writeSnapshot(content: ContentPresetState, system: PlaybackSystemState) throws -> SpeakerSetupWrite {
-        let stored = try requireSetupChangePossible()
+        var stored = try requireSetupChangePossible()
+        // What a failed start goes back to: the strength of the correction that plays now, not one that still designs.
+        stored.correctionStrength = settledCorrectionStrength
         let from = SpeakerSetupState.capture(engine: engine, profiles: self)
         var to = SpeakerSetupState()
         to.arrangement = .captured(system.systemArrangement)

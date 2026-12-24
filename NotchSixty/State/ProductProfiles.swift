@@ -958,6 +958,19 @@ final class ProductProfileController: ObservableObject {
     var roomCorrectionOffCount = 0
     /// E30 G44: counts snapshot restores, which bring their own correction and strength.
     var correctionRestoreCount = 0
+    /// E30 G43: per Playback System the newest strength change that is still running, and the strength from before it and
+    /// the changes it replaced, which is the one of the correction that plays.
+    struct UnsettledStrength { var changeID: UUID, settled: Double, restores: Int }
+    var strengthUnsettled: [UUID: UnsettledStrength] = [:]
+    /// The strength of the selected system's correction as it plays, as stored in `PlaybackSystemState` (nil is 1): what a
+    /// snapshot, or a change that replaces the correction, keeps with it while a new strength still designs.
+    var settledCorrectionStrength: Double? {
+        guard let system = selectedSystemProfile else { return nil }
+        guard let running = strengthUnsettled[system.id], running.restores == correctionRestoreCount else {
+            return system.state.correctionStrength
+        }
+        return running.settled == 1 ? nil : running.settled
+    }
     /// What a design that waits compares: an Off or a restore since it began wins.
     var correctionChoice: [Int] { [roomCorrectionOffCount, correctionRestoreCount] }
     /// E10 S11: a snapshot's correction among the seat presets' stored designs, for the snapshot's system when it is being

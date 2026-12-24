@@ -24,6 +24,8 @@ final class RoomCorrectionStrengthModel: ObservableObject {
     private(set) var isWaiting = false
     private(set) var pending: Task<Void, Never>?
     private let delay: Duration
+    /// The newest change; what an older one reports, or one of another Playback System, is not shown.
+    private var generation = 0
 
     init(delay: Duration = .milliseconds(300)) { self.delay = delay }
 
@@ -34,7 +36,8 @@ final class RoomCorrectionStrengthModel: ObservableObject {
 
     /// Another Playback System: its value, and nothing of the earlier one.
     func reset(to stored: Double) {
-        pending?.cancel()
+        if isWaiting { pending?.cancel() }
+        generation += 1
         isWaiting = false
         errorText = nil
         strength = stored
@@ -48,13 +51,16 @@ final class RoomCorrectionStrengthModel: ObservableObject {
         // A change already handed over is not cancelled: the newer one replaces it when it arrives.
         if isWaiting { pending?.cancel() }
         isWaiting = true
-        pending = Task { @MainActor [weak self, delay] in
+        generation += 1
+        let mine = generation
+        // Holds the model: a change made just before the page closes is still applied.
+        pending = Task { @MainActor [self, delay] in
             try? await Task.sleep(for: delay)
-            guard !Task.isCancelled, let self else { return }
+            guard !Task.isCancelled else { return }
             self.isWaiting = false
             var failure: String?
             do { try await apply(value) } catch { failure = error.localizedDescription }
-            guard !self.isWaiting else { return }  // the hand is already further
+            guard mine == self.generation else { return }
             if let failure { self.errorText = failure }
             self.follow(stored())
         }
@@ -95,6 +101,11 @@ struct RoomCorrectionStrengthControl: View {
     }
 
     private func change(to value: Double) {
-        model.change(to: value, stored: { projects.correctionStrength }) { try await projects.setCorrectionStrength($0) }
+        let systemID = profiles.selectedSystemProfileID
+        model.change(to: value, stored: { projects.correctionStrength }) {
+            // The page can be gone by now, and another Playback System selected: that one keeps its own strength.
+            guard profiles.selectedSystemProfileID == systemID else { return }
+            try await projects.setCorrectionStrength($0)
+        }
     }
 }

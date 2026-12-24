@@ -234,6 +234,8 @@ final class ConfigurationSnapshotService: ObservableObject {
     func capture(name: String, id: UUID = UUID(), automatic: Bool = false) -> ConfigurationSnapshot {
         var system = profiles.captureSystemState()
         system.speakerRouting = engine.speakerRoutingConfiguration
+        // A new strength that still designs is not the one of the correction captured here.
+        system.correctionStrength = profiles.settledCorrectionStrength
         // Never captured: Quiet Zone settings (the arm and its authorisation are not stored anywhere) and ambient.
         system.activeQuietZone = nil
         system.ambientCompensation = nil
@@ -371,7 +373,7 @@ final class ConfigurationSnapshotService: ObservableObject {
         let keepsCorrection = snapshot.correction == nil
             && (stored.roomCorrection.filter != nil || stored.roomCorrection.lanes != nil)
         if !everydayEnabled || keepsCorrection || (!holds && system.correctionStrength == nil) {
-            system.correctionStrength = stored.correctionStrength
+            system.correctionStrength = profiles.settledCorrectionStrength
         }
         let hasGroup = system.storedOutputGroup != nil || stored.storedOutputGroup != nil
         if !hasGroup, !everydayEnabled || (!holds && system.systemArrangement == nil) {

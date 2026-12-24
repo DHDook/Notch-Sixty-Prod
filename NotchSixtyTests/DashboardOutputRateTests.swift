@@ -1027,6 +1027,19 @@ final class DashboardOutputRateTests: XCTestCase {
         XCTAssertFalse(undo.canRedo)
     }
 
+    func testAChangeThatEndsAfterTheDashboardWentAwayIsNoStepOfAnotherPage() async throws {
+        let rig = try makeRig(48_000)
+        let (model, undo) = undoable(rig)
+        rig.device.atWrite = { model.detachUndo() }
+        await choose(96_000, model)
+        XCTAssertEqual(model.current, 96_000)
+        XCTAssertFalse(undo.canUndo)
+        model.attachUndo(undo)
+        rig.device.atWrite = nil
+        await choose(88_200, model)
+        XCTAssertTrue(undo.canUndo, "shown again")
+    }
+
     func testWithTheFlagOffARateIsNoUndoStep() async throws {
         let rig = try makeRig(48_000), undo = UndoManager()
         let model = OutputSampleRatePickerModel(controller: rig.device)

@@ -43,10 +43,10 @@ extension RoomCorrectionProjectController {
         guard strength != previous, let systemID = profiles.selectedSystemProfileID else { return }
         strengthRevision += 1
         let restores = profiles.correctionRestoreCount
-        let earlier = strengthUnsettled[systemID].flatMap { $0.restores == restores ? $0.settled : nil }
-        strengthUnsettled[systemID] = .init(revision: strengthRevision, settled: earlier ?? previous, restores: restores)
+        let earlier = profiles.strengthUnsettled[systemID].flatMap { $0.restores == restores ? $0.settled : nil }
         let change = StrengthChange(
             revision: strengthRevision, systemID: systemID, strength: strength, previous: previous, restores: restores)
+        profiles.strengthUnsettled[systemID] = .init(changeID: change.id, settled: earlier ?? previous, restores: restores)
         do {
             settle(change, stands: try await apply(change))
         } catch {
@@ -58,8 +58,8 @@ extension RoomCorrectionProjectController {
     /// The last change of a Playback System's strength ends: it stands, or the strength from before the changes that
     /// did not get there comes back. A newer change, or a restore that brought its own strength, is left alone.
     private func settle(_ change: StrengthChange, stands: Bool) {
-        guard let unsettled = strengthUnsettled[change.systemID], unsettled.revision == change.revision else { return }
-        strengthUnsettled[change.systemID] = nil
+        guard let unsettled = profiles.strengthUnsettled[change.systemID], unsettled.changeID == change.id else { return }
+        profiles.strengthUnsettled[change.systemID] = nil
         guard !stands, profiles.correctionRestoreCount == change.restores else { return }
         profiles.putBackCorrectionStrength(unsettled.settled, over: change.strength, systemID: change.systemID)
     }
@@ -123,6 +123,11 @@ extension RoomCorrectionProjectController {
                 if !isNewest { return false }
                 if restored { return true }
                 if attempt == 2 { throw RoomCorrectionProjectControllerError.designInputsChanged }
+            } catch {
+                // A change that was replaced has nothing to say any more, also when it could not have worked.
+                if !isNewest { return false }
+                if restored { return true }
+                throw error
             }
         }
         guard let made else { return true }
@@ -157,6 +162,8 @@ extension RoomCorrectionProjectController {
         } catch {
             putBackSeatPreset(movedPreset, from: made)
             discard()
+            if !isNewest { return false }
+            if restored { return true }
             throw error
         }
         if made.id != installed.id, seatPreset(for: installed) == nil { try? deleteDesign(id: installed.id) }

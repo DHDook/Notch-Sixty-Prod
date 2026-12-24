@@ -20,6 +20,8 @@ final class OutputSampleRatePickerModel {
     /// E30 G29: undo of a chosen rate. Only what the user chose here is a step; a rate that changed elsewhere, another output
     /// or a refused undo clears it. An undo goes through `route`, so every refusal and the fade apply. Never in a snapshot.
     @ObservationIgnored let history = EditHistory<Double?>()
+    /// False while the Dashboard is not shown: a change that ends then is no step of the page that is.
+    @ObservationIgnored private var joinsUndo = false
     @ObservationIgnored private let queue = DispatchQueue(label: "notchsixty.output-rate", qos: .userInitiated)
     @ObservationIgnored private var requested: Double?
     /// E30 S6: how a chosen rate reaches the device. nil writes it straight away; with `e30.everyday` on the Dashboard sets the
@@ -70,11 +72,18 @@ final class OutputSampleRatePickerModel {
     /// Joins the window's undo. Without a route (the flag off) there is none.
     func attachUndo(_ undoManager: UndoManager?) {
         guard route != nil else { return }
+        joinsUndo = true
         history.configure(undoManager: undoManager, live: { [weak self] in self?.current ?? nil }, applyAsync: { [weak self] rate in
             guard let self, let rate, let route, let deviceID, !isSetting else { throw OutputSampleRateError.busy }
             begin(rate)
             try await run(rate, deviceID: deviceID, through: route, undoingFrom: nil)
         })
+    }
+
+    /// The Dashboard went away: no step stays, and a change still in flight adds none.
+    func detachUndo() {
+        joinsUndo = false
+        history.clear()
     }
 
     /// Sets `rate` on the device off the main thread, once. The engine's own rate listener rebuilds the graph. A rate above
@@ -114,7 +123,7 @@ final class OutputSampleRatePickerModel {
         guard stamp == generation else { return }
         finishSetting(failure: failure?.localizedDescription, generation: stamp)
         if let failure { throw failure }
-        if let before, before <= RateCapacity.supportedMaximumSampleRate, current == rate {
+        if joinsUndo, let before, before <= RateCapacity.supportedMaximumSampleRate, current == rate {
             history.record(before: before, after: rate, name: "Sample Rate")
         }
         history.observeLiveChange()

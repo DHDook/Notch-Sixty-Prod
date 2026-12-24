@@ -67,7 +67,7 @@ struct ProductionPlaybackControlsRow: View {
             rateModel.attachUndo(undoManager)
         }
         .onChange(of: undoManager.map(ObjectIdentifier.init)) { _, _ in rateModel.attachUndo(undoManager) }
-        .onDisappear { rateModel.history.clear() }
+        .onDisappear { rateModel.detachUndo() }
         .task(id: rateModel.isSetting) {
             showsRateChanging = false
             guard rateModel.isSetting, (try? await Task.sleep(for: .seconds(0.6))) != nil else { return }
