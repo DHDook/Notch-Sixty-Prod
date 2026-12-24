@@ -495,7 +495,11 @@ final class OutputGroupModelTests: XCTestCase {
         }
     }
 
+    /// The write without the flag; with it the devices must be connected (`E39SetupChangePagesTests`).
     func testControllerWritesTheArrangementGroupAndTheRoutingAndReadsThemBack() throws {
+        let flags = FeatureFlags()
+        flags.setEnabled(false, for: .multiDAC)
+        defer { flags.resetOverrides() }
         let rig = try OfflineSetupRig(rate: 48_000)
         defer { rig.tearDown() }
         let arrangement = twoDeviceSub()

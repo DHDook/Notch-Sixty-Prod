@@ -558,6 +558,21 @@ final class E39SetupChangePagesTests: XCTestCase {
             }
     }
 
+    /// Full setup's Next onto one device: the same rule as the Dashboard's question.
+    func testFullSetupDoesNotLeaveAGroupWithoutItsCrossover() async throws {
+        let app = try await app(.activeGroup)
+        let base = app.profiles.captureSystemState()
+        for uid in ["dac", "third"] {
+            let wanted = SystemSetupArrangementPlanner.arrangement(
+                deviceUID: uid, detectedChannelCount: 8, channelsInUse: 2, choices: SystemSetupSpeakerChoices(), keeping: nil)
+            XCTAssertThrowsError(try SpeakerSetupTargets.speakers(
+                wanted, base: base, topologyPreset: .current(from: base), chosenOutput: uid, engine: app.engine,
+                profiles: app.profiles), uid) {
+                    guard case SpeakerSetupRefusal.crossoverLost = $0 else { return XCTFail("\($0)") }
+                }
+        }
+    }
+
     /// Another page moves the leader and the undo puts it back: the next speaker edit still belongs to the whole group.
     func testAnEditAfterAnUndoOfTheLeaderKeepsTheGroup() async throws {
         for refreshed in [true, false] {

@@ -38,6 +38,11 @@ enum SpeakerSetupTargets {
                 on: device, live: liveRouting, earlier: earlier?.routing.value ?? nil, leavesGroup: leavesGroup,
                 arrangement: arrangement)
         }
+        // Q15, G37: the devices of a group are left for one without the crossover, so its speakers would get everything.
+        if leavesGroup, let liveRouting, liveRouting.enabled, let driver = SpeakerSetupPlanner.filteredDriver(in: liveRouting),
+           oneDeviceRouting.flatMap(SpeakerSetupPlanner.filteredDriver) == nil {
+            throw SpeakerSetupRefusal.crossoverLost(speaker: driver)
+        }
         if oneDeviceRouting != liveRouting { oneDeviceRouting = try levels.keeping(in: oneDeviceRouting, layout) }
         if group == nil, oneDeviceRouting?.enabled != true, arrangement.outputs.channelsInUse == 2, let device {
             arrangement.stereoAlignment = try levels.keeping(in: arrangement.stereoAlignment, on: device)
@@ -71,7 +76,7 @@ enum SpeakerSetupTargets {
 
     /// The routing one device keeps: the one that plays, or, when a group is left, the one from before it. A routing with an
     /// output on another device cannot stay. The setup change then refuses when an output that plays on would lose its filters
-    /// (G37); `leaveOutputGroup` refuses for every speaker, also on another device (Q15).
+    /// (G37); leaving a group for one without its crossover is refused on any device (Q15).
     private static func keptRouting(
         on uid: String, live: SpeakerRoutingConfiguration?, earlier: SpeakerRoutingConfiguration?, leavesGroup: Bool,
         arrangement: SystemArrangement
