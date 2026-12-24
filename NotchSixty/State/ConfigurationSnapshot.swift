@@ -32,6 +32,9 @@ struct ConfigurationSnapshot: Codable, Equatable, Identifiable, Sendable {
     /// The playback system, with the correction filter taken out (see `correction`) and no ANC or ambient settings.
     var system: PlaybackSystemState
     var correction: ConfigurationSnapshotCorrection?
+    /// E30 G41: true when `system` holds the correction strength and the arrangement, so that an unset one means the
+    /// default. Older snapshots have no value here, and an unset one leaves the stored setting as it is.
+    var holdsSystemSettings: Bool?
 
     /// Everything a restore sets, without the name, id and date; two captures of the same configuration are equal here.
     var configuration: ConfigurationSnapshotPayload {
@@ -216,6 +219,8 @@ final class ConfigurationSnapshotService: ObservableObject {
     private let profiles: ProductProfileController
     let store: ConfigurationSnapshotStore
     var now: () -> Date = { Date() }
+    /// E30 G41: off, a restore leaves the correction strength and the arrangement of a single device as they are.
+    var everydayEnabled = FeatureFlags().isEnabled(.everyday)
     /// E38 S29: bumped by every off-main restore; a restore superseded while it designed applies nothing.
     private var restoreRevision = 0
 
@@ -229,6 +234,8 @@ final class ConfigurationSnapshotService: ObservableObject {
     func capture(name: String, id: UUID = UUID(), automatic: Bool = false) -> ConfigurationSnapshot {
         var system = profiles.captureSystemState()
         system.speakerRouting = engine.speakerRoutingConfiguration
+        // A new strength that still designs is not the one of the correction captured here.
+        system.correctionStrength = profiles.settledCorrectionStrength
         // Never captured: Quiet Zone settings (the arm and its authorisation are not stored anywhere) and ambient.
         system.activeQuietZone = nil
         system.ambientCompensation = nil
@@ -238,7 +245,8 @@ final class ConfigurationSnapshotService: ObservableObject {
         return ConfigurationSnapshot(
             id: id, name: name, createdAt: now(), automatic: automatic,
             outputDeviceUID: engine.routeConfiguration.selectedOutputUID,
-            content: profiles.captureContentState(), system: system, correction: correction)
+            content: profiles.captureContentState(), system: system, correction: correction,
+            holdsSystemSettings: true)
     }
 
     @discardableResult
@@ -260,7 +268,7 @@ final class ConfigurationSnapshotService: ObservableObject {
             reasons.append(.differentOutput(snapshot: snapshot.outputDeviceUID, current: current))
         }
         if let correction = snapshot.correction, resolveCorrection(correction, in: snapshot) == nil {
-            if case .outOfDate(let name, let why)? = profiles.seatPresetSnapshotLookup?(correction, snapshot.system) {
+            if case .outOfDate(let name, let why)? = profiles.seatPresetSnapshotLookup?(correction, settledSystem(of: snapshot)) {
                 reasons.append(.seatPresetOutOfDate(name: name, reasons: why))
             } else {
                 reasons.append(.correctionMissing(label: correction.label))
@@ -338,7 +346,7 @@ final class ConfigurationSnapshotService: ObservableObject {
         if let block = profiles.storedCrossoverBlock { throw block }
         let reasons = refusals(for: snapshot)
         guard reasons.isEmpty else { throw ConfigurationSnapshotRestoreRefused(reasons: reasons) }
-        var system = snapshot.system
+        var system = settledSystem(of: snapshot)
         if let correction = snapshot.correction, let resolved = resolveCorrection(correction, in: snapshot) {
             system.roomCorrection.filter = resolved.filter
             system.roomCorrection.lanes = resolved.lanes
@@ -352,6 +360,25 @@ final class ConfigurationSnapshotService: ObservableObject {
     private func resolveCorrection(
         _ reference: ConfigurationSnapshotCorrection, in snapshot: ConfigurationSnapshot
     ) -> RoomCorrectionConfiguration? {
-        ConfigurationSnapshotHash.resolve(reference, engine: engine, profiles: profiles, restoring: snapshot.system)
+        ConfigurationSnapshotHash.resolve(reference, engine: engine, profiles: profiles, restoring: settledSystem(of: snapshot))
+    }
+
+    /// The snapshot's system with the strength and arrangement a restore gives it: the snapshot's, or the stored ones
+    /// where it holds none. Without a correction in the snapshot the strength stays with the stored correction, which the
+    /// On switch brings back.
+    private func settledSystem(of snapshot: ConfigurationSnapshot) -> PlaybackSystemState {
+        var system = snapshot.system
+        guard let stored = profiles.selectedSystemProfile?.state else { return system }
+        let holds = snapshot.holdsSystemSettings == true
+        let keepsCorrection = snapshot.correction == nil
+            && (stored.roomCorrection.filter != nil || stored.roomCorrection.lanes != nil)
+        if !everydayEnabled || keepsCorrection || (!holds && system.correctionStrength == nil) {
+            system.correctionStrength = profiles.settledCorrectionStrength
+        }
+        let hasGroup = system.storedOutputGroup != nil || stored.storedOutputGroup != nil
+        if !hasGroup, !everydayEnabled || (!holds && system.systemArrangement == nil) {
+            system.systemArrangement = stored.systemArrangement
+        }
+        return system
     }
 }

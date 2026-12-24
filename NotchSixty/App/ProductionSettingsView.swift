@@ -465,7 +465,7 @@ struct ProductionSettingsView: View {
             if let error = preferences.launchAtLoginError {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(StatusLevel.attention.color)
-                    .textSelection(.enabled)
+                    .selectableText(error)
             }
 
             if featureFlags.isEnabled(.settingsPage) {
@@ -659,7 +659,7 @@ struct ProductionSettingsView: View {
                 Text(backupMessage)
                     .font(DesignType.caption.font)
                     .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
+                    .selectableText(backupMessage)
             }
         }
     }

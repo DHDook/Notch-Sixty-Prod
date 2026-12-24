@@ -84,15 +84,15 @@ struct ProductionRoutingEditorView: View {
             ProductionClockDoctorCard(engine: engine, meter: driftMeter)
             if let refusal = model.roleRefusal {
                 Label(refusal, systemImage: "exclamationmark.shield.fill")
-                    .font(.callout).foregroundStyle(.orange).textSelection(.enabled)
+                    .font(.callout).foregroundStyle(.orange).selectableText(refusal)
             }
             if let refusal = model.failsafeRefusal {
                 Label(refusal, systemImage: "exclamationmark.shield.fill")
-                    .font(DesignType.label.font).foregroundStyle(StatusLevel.attention.color).textSelection(.enabled)
+                    .font(DesignType.label.font).foregroundStyle(StatusLevel.attention.color).selectableText(refusal)
             }
             if let actionError {
                 Label(actionError, systemImage: "exclamationmark.triangle.fill")
-                    .font(DesignType.label.font).foregroundStyle(StatusLevel.problem.color).textSelection(.enabled)
+                    .font(DesignType.label.font).foregroundStyle(StatusLevel.problem.color).selectableText(actionError)
             }
         }
         .onAppear {
@@ -530,7 +530,7 @@ struct ProductionRoutingEditorView: View {
             }
             if let message = commissioning.message {
                 Label(message, systemImage: "exclamationmark.triangle.fill")
-                    .font(DesignType.label.font).foregroundStyle(StatusLevel.attention.color).textSelection(.enabled)
+                    .font(DesignType.label.font).foregroundStyle(StatusLevel.attention.color).selectableText(message)
             }
         }
     }

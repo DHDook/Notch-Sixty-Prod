@@ -150,7 +150,7 @@ extension ProductProfileController {
     func writeSetup(
         _ to: SpeakerSetupState, intent: SpeakerSetupPlanner.Intent = .change, lowersHighPass: Bool = false
     ) throws -> SpeakerSetupWrite {
-        let stored = try requireSetupChangePossible()
+        var stored = try requireSetupChangePossible()
         let from = SpeakerSetupState.capture(engine: engine, profiles: self)
         let to = givingGroupAnArrangement(to, from: from)
         var facts = setupFacts
@@ -158,6 +158,8 @@ extension ProductProfileController {
         facts.highPassReferences = selectedHighPassReferences
         let plan = try SpeakerSetupPlanner.plan(from: from, to: to, facts: facts, intent: intent).get()
         let target = plan.target
+        // Another correction ends a strength change that still designs, so the strength from before it stays (E30 G43).
+        if target.roomCorrection != from.roomCorrection { stored.correctionStrength = settledCorrectionStrength }
         // Only what the change touches is written, so a part another page owns can never be reset on the way.
         func merge(into state: inout PlaybackSystemState, _ asked: SpeakerSetupState?) {
             if target.arrangement != from.arrangement || asked?.arrangement.isCaptured == true {
@@ -194,6 +196,7 @@ extension ProductProfileController {
         if written.failure == nil {
             noteHighPasses(from: from.routing.value ?? nil, to: target.routing.value ?? nil, references: references,
                            consent: intent == .restore ? .goingBack : lowersHighPass ? .confirmed : .ask)
+            if target.roomCorrection != from.roomCorrection, let room = target.roomCorrection.value { noteCorrectionPut(room) }
         }
         return written
     }
@@ -202,7 +205,9 @@ extension ProductProfileController {
     /// settings and content are part of the same write, so a refusal of any of them undoes all of it. What the selected
     /// system stores afterwards is what a restore stored before: the wiring, and with a group the arrangement and leader.
     func writeSnapshot(content: ContentPresetState, system: PlaybackSystemState) throws -> SpeakerSetupWrite {
-        let stored = try requireSetupChangePossible()
+        var stored = try requireSetupChangePossible()
+        // What a failed start goes back to: the strength of the correction that plays now, not one that still designs.
+        stored.correctionStrength = settledCorrectionStrength
         let from = SpeakerSetupState.capture(engine: engine, profiles: self)
         var to = SpeakerSetupState()
         to.arrangement = .captured(system.systemArrangement)
@@ -215,26 +220,42 @@ extension ProductProfileController {
         if Self.setupChangesEnabled { to.group = .captured(group) }
         to.selectedOutputUID = .captured(group?.leaderUID ?? engine.routeConfiguration.selectedOutputUID)
         let plan = try SpeakerSetupPlanner.plan(from: from, to: to, facts: setupFacts, intent: .restore).get()
-        let keepsGroup = Self.restoreWritesArrangement(of: system, over: stored)
+        let keepsGroup = Self.setupChangesEnabled && (system.storedOutputGroup != nil || stored.storedOutputGroup != nil)
+        let writesArrangement = Self.restoreWritesArrangement(of: system, over: stored)
+            && system.systemArrangement != stored.systemArrangement
         var written = try write(plan, engineState: system, content: content, stored: stored, bestEffort: false) { live in
             var state = stored
             if live.outputRouting?.enabled != true { state.speakerRouting = system.speakerRouting }
             if [stored, live].contains(where: Self.usesRouting) { Self.copyWiring(from: live, to: &state) }
-            if keepsGroup {
+            state.correctionStrength = system.correctionStrength
+            if keepsGroup { state.associatedOutputUID = live.associatedOutputUID }
+            if writesArrangement {
                 state.systemArrangement = system.systemArrangement
-                state.associatedOutputUID = live.associatedOutputUID
-                // The group's alignment and joint bass belong together (G57).
+                Self.copyWiring(from: live, to: &state)
+            }
+            // The group's alignment and joint bass belong together (G57), and so do a correction and its strength (E30 G41).
+            let hasCorrection = system.roomCorrection.filter != nil || system.roomCorrection.lanes != nil
+            let settingsMoved = writesArrangement || system.correctionStrength != stored.correctionStrength
+            if keepsGroup || (hasCorrection && settingsMoved) {
                 state.roomCorrection = system.roomCorrection
                 state.roomCorrectionCalibration = system.roomCorrectionCalibration
             }
             return state
         }
         written.callerThrowsFailure = written.failure != nil
+        if written.failure == nil { noteCorrectionPut(system.roomCorrection) }
         return written
     }
 
+    /// E30 G44: a restore or an undo put `correction` in place, so what still designs for the earlier one installs nothing.
+    private func noteCorrectionPut(_ correction: RoomCorrectionConfiguration) {
+        correctionRestoreCount += 1
+        if !correction.enabled { roomCorrectionOffCount += 1 }
+    }
+
+    /// Without a stored group a restore brings the arrangement (E30 G41); a group only while groups are in use.
     private static func restoreWritesArrangement(of system: PlaybackSystemState, over stored: PlaybackSystemState) -> Bool {
-        setupChangesEnabled && (system.storedOutputGroup != nil || stored.storedOutputGroup != nil)
+        setupChangesEnabled || (system.storedOutputGroup == nil && stored.storedOutputGroup == nil)
     }
 
     /// E10 S11: the arrangement the selected system has after `system` is restored.
