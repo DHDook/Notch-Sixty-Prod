@@ -69,8 +69,12 @@ struct LimiterPeakObservation: Equatable, Sendable {
 /// for the others. Control plane, under the host lock.
 struct DynamicsReadingShares {
     /// The meter hub, every other caller of the engine's diagnostics snapshot, the graph record of a session without a stereo
-    /// overlay, the per-output list and the check that ends an armed room-treatment probe when the hard limit acts.
-    enum Reader: CaseIterable, Sendable { case meters, snapshots, record, outputs, probe }
+    /// overlay (one each for those two, read beside their dynamics values), the per-output list and the check that ends an armed room-treatment probe when the hard limit acts.
+    enum Reader: CaseIterable, Sendable { case meters, snapshots, record, snapshotRecord, outputs, probe
+
+        /// The share of the graph record in a snapshot taken for this reader.
+        var graphRecord: Reader { self == .meters ? .record : .snapshotRecord }
+    }
 
     private struct Key: Hashable { var reader: Reader; var stageId: UInt32; var lane: UInt32 }
     private var pending: [Key: n60_dynamics_readback] = [:]

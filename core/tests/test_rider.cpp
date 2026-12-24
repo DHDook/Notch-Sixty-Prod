@@ -29,10 +29,11 @@ double lin(double db) { return std::pow(10.0, db / 20.0); }
 
 struct Setup {
     float ceiling = -10, attack = 1, release = 100, look = 5;
-    bool guard = false, clipper = false, autoRelease = false, rider = true, limiter = true;
+    bool guard = false, clipper = false, autoRelease = false, rider = true, limiter = true, riderBlock = true;
     float target = 2, max = 6;
     int speed = 0;
     std::vector<float> params() const {
+        if (!riderBlock) return {limiter ? 1.f : 0.f, ceiling, attack, release, look, guard ? 1.f : 0.f, 1};
         return {limiter ? 1.f : 0.f, ceiling, attack, release, look, guard ? 1.f : 0.f, 1,
                 clipper ? 1.f : 0.f, 6, -3, 0.5f, 0, 0, 0, rider ? 1.f : 0.f, target, max, float(speed), autoRelease ? 4.f : 0.f};
     }
@@ -260,6 +261,28 @@ void readsAsWithoutTheRider() {
 }
 
 // 4. Idle.
+// A block without the rider's values drops what it held for good: it never comes back with a later block that has them.
+void droppedWithItsParameters() {
+    for (double rate : kRates) {
+        Setup s;
+        s.target = 0.5f;
+        Rig r(rate, s);
+        r.until(3, [&](double) { return lin(-1); });
+        CHECK(r.read().riderNowDb > 1.5f, "%.0f Hz holds %.3f", rate, r.read().riderNowDb);
+        s.rider = false;
+        s.riderBlock = false;
+        r.publish(s);
+        r.until(3.5, [&](double) { return 0.02; });
+        s.riderBlock = true;
+        r.publish(s);
+        double worst = 0;
+        r.until(4, [&](double) { return 0.02; }, [&](double, float y) { worst = std::fmax(worst, std::fabs(20 * std::log10(std::fabs(y) / 0.02))); });
+        CHECK(worst < 0.01, "%.0f Hz: %.4f dB came back", rate, worst);
+        (void)r.read();
+        CHECK(r.read().riderNowDb == 0.0f && r.read().riderMaxDb == 0.0f, "%.0f Hz still reads a rider", rate);
+    }
+}
+
 void doesNotIdleWhileLettingGo() {
     for (double rate : kRates) {
         Setup s;
@@ -289,6 +312,7 @@ int main() {
     everySpeedStarts();
     letsGoOverItsOwnTime();
     readsAsWithoutTheRider();
+    droppedWithItsParameters();
     doesNotIdleWhileLettingGo();
     if (failures == 0) std::puts("n60core rider: ok");
     return failures == 0 ? 0 : 1;

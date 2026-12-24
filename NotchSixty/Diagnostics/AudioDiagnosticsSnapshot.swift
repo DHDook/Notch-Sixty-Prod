@@ -369,6 +369,7 @@ struct UnifiedGraphDiagnostics: Equatable, Sendable {
         fallbackReason: UnifiedGraphFallbackReason? = nil,
         stereoFinalReading: StereoMeterReading? = nil,
         stereoDynamicsReading: UnifiedGraphDynamicsReading? = nil,
+        reader: DynamicsReadingShares.Reader = .record,
         lastRefusal: UnifiedGraphFallbackReason? = nil,
         hostDeadline: HostDeadlineReading? = nil
     ) {
@@ -395,7 +396,7 @@ struct UnifiedGraphDiagnostics: Equatable, Sendable {
         self.rebuildState = host.rebuildState
         // Core gain reduction and true peaks are read-and-reset: reuse the stereo overlay's reading
         // of this snapshot rather than read the stages a second time.
-        self.dynamics = stereoDynamicsReading ?? host.dynamicsReadings()
+        self.dynamics = stereoDynamicsReading ?? host.dynamicsReadings(for: reader)
         var overRange: UInt64 = 0
         if let stereoFinalReading {
             overRange = stereoFinalReading.overRangeSamples

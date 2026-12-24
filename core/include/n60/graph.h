@@ -750,7 +750,8 @@ typedef int (*n60_external_process_fn)(void *context, const float *const *in, fl
  *  limiter; the rider (active only with the limiter on) scales each frame by the sustained limiter reduction
  *  before oversampling. Its state is carried across a rebuild.
  *  Switched off ([14] = 0 in a block that still carries it) the rider lets go over its own speed [17], also when the limiter
- *  is switched off at a factor above 1; a rebuild to a block without the v12 values drops what it held.
+ *  is switched off at a factor above 1; a rebuild to a block without the v12 values, or to the
+ *  bypass, drops what it held. The graph does not idle until less than 1e-6 dB is held (from 6 dB about 16 times the speed).
  * MUTE. params: [0] muted (0/1, live); 10 ms ramp.
  * ANC_GUARD (laneA = anti-noise lane, modified in place; the error and reference lanes are read-only).
  *  params: [0] error lane (-1 none), [1] reference lane (-1 none), [2] growth dB per 20 ms (0.5..40),

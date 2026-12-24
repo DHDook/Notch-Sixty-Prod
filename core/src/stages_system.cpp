@@ -2604,6 +2604,10 @@ void runProtection(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fra
             if (!(std::fabs(ptr[l][i]) <= 3.0e38f)) ptr[l][i] = 0.0f;
         }
     }
+    if (!c.riderCfg && sh.riderAtten != 0.0) {  // a block without the rider: what it held is dropped, never kept for a later one
+        sh.riderAtten = 0.0;
+        sh.preOn = 0;
+    }
     double sustained = sh.riderSustained;
     double atten = sh.riderAtten;
     double attenMax = atten;  // readback only: the attenuation carried in still sits in the oversampler's history

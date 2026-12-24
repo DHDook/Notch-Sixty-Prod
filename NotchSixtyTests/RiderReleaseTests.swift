@@ -201,6 +201,15 @@ final class RiderReleaseTests: XCTestCase {
                 XCTAssertEqual(second.compressorGainReductionDB, values[0], what)
                 XCTAssertEqual(second.limiterGainReductionDB, values[1], what)
                 XCTAssertEqual(try readout(rig, for: .snapshots).compressorGainReductionDB, 0, "nothing played since, \(what)")
+                // The Signal Path's graph record is another share: a snapshot for someone else takes nothing from the meters' one.
+                if kind != .stereo {
+                    try play(rig.host, rate: rate, seconds: 0.1, amplitude: 0.7)
+                    let other = try XCTUnwrap(rig.engine.diagnosticsSnapshot(for: .snapshots).unifiedGraph?.dynamics)
+                    let meters = try XCTUnwrap(rig.engine.diagnosticsSnapshot(for: .meters).unifiedGraph?.dynamics)
+                    XCTAssertGreaterThan(other.compressorGainReductionDB, 3, what)
+                    XCTAssertGreaterThanOrEqual(meters.compressorGainReductionDB, other.compressorGainReductionDB, what)
+                    XCTAssertGreaterThanOrEqual(meters.limiterGainReductionDB, other.limiterGainReductionDB, what)
+                }
             }
         }
     }

@@ -120,7 +120,7 @@ extension AudioIOEngine {
 
     @discardableResult
     func applyDetectedMainsHum(minimumConfidence: Float = 0.55) throws -> Bool {
-        guard let diagnostics = diagnosticsSnapshot().dynamicsReadout,
+        guard let diagnostics = diagnosticsSnapshot().renderKernelDiagnostics,
               diagnostics.mainsDetectedFrequencyHz.isFinite,
               diagnostics.mainsDetectionConfidence >= minimumConfidence,
               MainsNotchConfiguration.detectedFrequencyRange.contains(Double(diagnostics.mainsDetectedFrequencyHz)) else {
@@ -153,7 +153,7 @@ extension AudioIOEngine {
 
     func pollMainsHumTracking(minimumConfidence: Float = 0.70) {
         guard dynamicsConfiguration.mainsNotch.continuousTracking,
-              let diagnostics = diagnosticsSnapshot().dynamicsReadout,
+              let diagnostics = diagnosticsSnapshot().renderKernelDiagnostics,
               diagnostics.mainsDetectionConfidence >= minimumConfidence else { return }
         let detected = Double(diagnostics.mainsDetectedFrequencyHz)
         guard detected.isFinite,

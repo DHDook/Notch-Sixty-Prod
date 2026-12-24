@@ -181,6 +181,7 @@ extension AudioIOEngine {
                 fallbackReason: transportSession?.unifiedGraphFallbackReason,
                 stereoFinalReading: stereoFinalReading,
                 stereoDynamicsReading: stereoDynamicsReading,
+                reader: reader.graphRecord,
                 lastRefusal: transportSession?.lastGraphRefusal,
                 hostDeadline: transportSession?.hostDeadlineReading()
                     ?? nChannelTransportSession?.hostDeadlineReading()

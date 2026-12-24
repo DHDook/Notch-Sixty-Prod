@@ -1568,11 +1568,11 @@ final class UnifiedGraphHost: @unchecked Sendable {
 
     /// Gain reduction, true-peak and guard readings of the graph's compressor and protection
     /// stages for the diagnostics record; nil when no stage is present. Control plane.
-    func dynamicsReadings() -> UnifiedGraphDynamicsReading? {
+    func dynamicsReadings(for reader: DynamicsReadingShares.Reader = .record) -> UnifiedGraphDynamicsReading? {
         lock.lock(); defer { lock.unlock() }
         guard let graph else { return nil }
-        let comp = groupReading(graph, stageId: UnifiedGraphConfiguration.compressorStageId, for: .record)
-        let prot = programLimiterReading(graph, for: .record)
+        let comp = groupReading(graph, stageId: UnifiedGraphConfiguration.compressorStageId, for: reader)
+        let prot = programLimiterReading(graph, for: reader)
         guard comp != nil || prot != nil else { return nil }
         return UnifiedGraphDynamicsReading(
             compressorGainReductionDB: comp?.grMaxDb ?? 0,
