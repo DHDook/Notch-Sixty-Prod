@@ -34,6 +34,7 @@
 #include "dyn_law.hpp"
 #include "fft.hpp"
 #include "halfband.hpp"
+#include "shed.hpp"
 #include "simd/simd.hpp"
 #include "stages_system.hpp"
 #include "xtc/stage.hpp"
@@ -1014,6 +1015,8 @@ struct DnShared {
     float windowSum;
     bool adaptiveFresh, profileReady, captured, captureActive;
     bool history, pad[3];
+    // ABI v70 readback (realtime writes, the control thread reads; relaxed). Nothing here feeds the audio path.
+    std::atomic<uint32_t> flagBits, progressBits, noiseBits, meanBits, maxBits, framesRun;
 };
 
 struct DnLayout {
@@ -1137,6 +1140,15 @@ void dnUpdateProfile(DnView &V, double rate, float ceilingPower) {
     S.adaptiveFresh = true;
 }
 
+// The noise estimate of a ready profile, dBFS: the power of its bins, each one-sided (0 Hz and Nyquist count whole).
+float dnNoiseDb(const DnView &V) {
+    const DnShared &S = *V.s;
+    if (!S.profileReady) return -120.0f;
+    double sum = 0.0;
+    for (uint32_t b = 0; b < S.bins; ++b) sum += (b == 0 || b + 1 == S.bins ? 1.0 : 0.5) * static_cast<double>(V.noise[b]);
+    return static_cast<float>(10.0 * std::log10(std::max(sum, 1e-20)));
+}
+
 void dnFrame(SnapHeader *h, const StageRec &r, DnView &V, const float *p, const DnTuning &T,
              uint8_t *const *laneBase, uint32_t nLanes) {
     DnShared &S = *V.s;
@@ -1197,6 +1209,8 @@ void dnFrame(SnapHeader *h, const StageRec &r, DnView &V, const float *p, const 
         V.target[b] = std::clamp(target, T.minGain, 1.0f);
     }
     const int radius = static_cast<int>(T.radius);
+    float least = 1.0f;            // readback only, like the two sums
+    double takenDb = 0.0, power = 0.0;
     for (uint32_t b = 0; b < bins; ++b) {
         float target = V.target[b];
         if (radius > 0 && !isProtected(b)) {
@@ -1215,6 +1229,9 @@ void dnFrame(SnapHeader *h, const StageRec &r, DnView &V, const float *p, const 
         const float c = target < prev ? T.attack : T.release;
         const float gain = std::clamp(target + c * (prev - target), T.minGain, 1.0f);
         V.smooth[b] = gain;
+        least = std::min(least, gain);
+        power += static_cast<double>(V.linked[b]);
+        if (gain < 1.0f) takenDb += -20.0 * std::log10(static_cast<double>(std::max(gain, 1e-9f))) * static_cast<double>(V.linked[b]);
         V.prevEnh[b] = V.linked[b] * gain * gain;
         for (uint32_t l = 0; l < nLanes; ++l) {
             spec[l][b].re *= gain;
@@ -1226,6 +1243,10 @@ void dnFrame(SnapHeader *h, const StageRec &r, DnView &V, const float *p, const 
         }
     }
     S.history = S.profileReady;
+    S.noiseBits.store(floatToBits(dnNoiseDb(V)), std::memory_order_relaxed);
+    S.meanBits.store(floatToBits(power > 1e-20 ? static_cast<float>(takenDb / power) : 0.0f), std::memory_order_relaxed);
+    S.maxBits.store(floatToBits(least < 1.0f ? -20.0f * std::log10(std::max(least, 1e-9f)) : 0.0f), std::memory_order_relaxed);
+    S.framesRun.fetch_add(1u, std::memory_order_relaxed);
     for (uint32_t l = 0; l < nLanes; ++l) {
         fft::inverse(V.plan, spec[l]);
         for (uint32_t idx = 0; idx < n; ++idx) {
@@ -1282,6 +1303,11 @@ void runDenoiser(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frame
         }
         S.o = (S.o + 1) & (2 * n - 1);
     }
+    const float progress = S.captureActive && S.captureTarget > 0
+        ? std::min(1.0f, static_cast<float>(S.captureCollected) / static_cast<float>(S.captureTarget)) : (S.captured ? 1.0f : 0.0f);
+    S.progressBits.store(floatToBits(progress), std::memory_order_relaxed);
+    if (!S.profileReady) S.noiseBits.store(floatToBits(-120.0f), std::memory_order_relaxed);  // a reset profile, at once
+    S.flagBits.store((S.profileReady ? 1u : 0u) | (S.captured ? 2u : 0u) | (S.captureActive ? 4u : 0u), std::memory_order_relaxed);
 }
 
 // ---- program FIR -------------------------------------------------------------------
@@ -1568,6 +1594,30 @@ void rfDesignHalfband(float *hodd) { halfbandOddTaps(hodd); }
 
 // ---- public entry points -----------------------------------------------------------
 
+bool readDenoiser(SnapHeader *h, uint32_t stageId, n60_denoiser_readback *out) {
+    const StageRec *r = nullptr;
+    for (uint32_t i = 0; i < h->stageCount; ++i) {
+        if (stages(h)[i].id == stageId && stages(h)[i].kind == N60_STAGE_DENOISER) r = &stages(h)[i];
+    }
+    if (r == nullptr) return false;
+    const DnShared &S = *dnView(sharedState(h, *r)).s;
+    const uint32_t flags = S.flagBits.load(std::memory_order_relaxed);
+    // Shed, the stage does not run: nothing is taken from what is heard, whatever its last frame did.
+    const bool off = r->shedOff != 0 && shedOf(h, *r)->mirror.load(std::memory_order_relaxed) == N60_SHED_SHED;
+    out->fftSize = S.n;
+    out->hopSize = S.hop;
+    out->latencyFrames = S.n;
+    out->profileReady = flags & 1u;
+    out->capturedProfile = (flags >> 1) & 1u;
+    out->captureActive = (flags >> 2) & 1u;
+    out->captureProgress = bitsToFloat(S.progressBits.load(std::memory_order_relaxed));
+    out->estimatedNoiseDbfs = bitsToFloat(S.noiseBits.load(std::memory_order_relaxed));
+    out->meanSuppressionDb = off ? 0.0f : bitsToFloat(S.meanBits.load(std::memory_order_relaxed));
+    out->maxSuppressionDb = off ? 0.0f : bitsToFloat(S.maxBits.load(std::memory_order_relaxed));
+    out->framesProcessed = S.framesRun.load(std::memory_order_relaxed);
+    return true;
+}
+
 bool readDspDynamics(SnapHeader *h, const StageRec &r, uint32_t lane, n60_dynamics_readback *out) {
     if (r.kind != N60_STAGE_COMPRESSOR && r.kind != N60_STAGE_EXPANDER) return false;
     uint32_t k = 0;
@@ -1769,6 +1819,7 @@ void dspInit(SnapHeader *h, const StageRec &r) {
             s->bins = n / 2 + 1;
             s->hop = n / 2;
             s->adaptiveFresh = true;
+            s->noiseBits.store(floatToBits(-120.0f), std::memory_order_relaxed);
             const DnLayout L = dnLayout(n);
             fft::planInit(sh + L.plan, n);
             float *window = reinterpret_cast<float *>(sh + L.window);
@@ -2336,6 +2387,13 @@ bool dspDenoiserCarry(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING {
     D.captured = S.captured;
     D.captureActive = S.captureActive;
     D.history = false;  // the new stage's stream is fresh
+    // The readings go on from the old stage until this one has run its first frame (ABI v70).
+    D.flagBits.store(S.flagBits.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    D.progressBits.store(S.progressBits.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    D.noiseBits.store(S.noiseBits.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    D.meanBits.store(S.meanBits.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    D.maxBits.store(S.maxBits.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    D.framesRun.store(S.framesRun.load(std::memory_order_relaxed), std::memory_order_relaxed);
     const size_t bytes = sizeof(float) * S.bins;
     std::memcpy(dst.noise, src.noise, bytes);
     std::memcpy(dst.aMin, src.aMin, bytes);

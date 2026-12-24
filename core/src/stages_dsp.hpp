@@ -38,6 +38,8 @@ n60_status validateDspParam(const SnapHeader *h, const StageRec &r, uint32_t idx
 
 // Control thread. Gain-reduction readback of a COMPRESSOR or EXPANDER lane (ABI v8); false for other kinds.
 bool readDspDynamics(SnapHeader *h, const StageRec &r, uint32_t lane, n60_dynamics_readback *out);
+// Control thread, ABI v70: what a DENOISER stage does now; false for an id that is not one.
+bool readDenoiser(SnapHeader *h, uint32_t stageId, n60_denoiser_readback *out);
 
 // E33 S5a (ABI v41). Realtime thread, at adopt: an EXPANDER stage with a lookahead starts from the running state (gain,
 // filters, hold, smoothers and both rings) of the same-id stage in `from`. Bounded copy; returns the bytes copied.

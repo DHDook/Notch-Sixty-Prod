@@ -7,6 +7,7 @@
  *    reach 0.707 of the amplitude, its true peak is the full amplitude), limiter reduction and the
  *    guard flag,
  *  - over-range counts on a clipped burst,
+ *  - denoiser and pause gate state (ABI v70) against what comes out,
  *  - limiter switched off and on again during playback,
  *  - reset-on-read, argument validation.
  */
@@ -558,6 +559,128 @@ static void testMeterGating(double rate) {
     n60_graph_retire(on);
 }
 
+/* ---- ABI v70: denoiser and pause gate ---- */
+static float gateSignal(uint32_t lane, uint64_t i, double rate, const double *arg) {
+    (void)lane;
+    return (float)(arg[0] * sin(2.0 * M_PI * 500.0 * (double)i / rate));
+}
+static void testGate(double rate) {
+    const float p[5] = {-50, 6, 50, 20, 5};
+    n60_stage_desc st = stage(N60_STAGE_PAUSE_GATE, 31, 0, 3, p, 5);
+    n60_graph *g = build(rate, 2, &st, 1);
+    n60_gate_readback r;
+    memset(&r, 0, sizeof r);
+    CHECK(n60_graph_read_gate(g, 31, &r) == N60_STATUS_ABI_MISMATCH, "gate struct size");
+    r.structSize = sizeof r;
+    CHECK(n60_graph_read_gate(g, 31, &r) == N60_STATUS_OK && r.open == 1 && r.gain == 1.0f, "%.0f starts open: %u %.4f", rate, r.open, r.gain);
+    const double loud = 0.3, soft = 0.0005;
+    const uint64_t second = (uint64_t)rate;
+    run(g, 2, 0, second / 4, gateSignal, rate, &loud);
+    CHECK(n60_graph_read_gate(g, 31, &r) == N60_STATUS_OK && r.open == 1 && r.gain > 0.999f, "%.0f open: %u %.4f", rate, r.open, r.gain);
+    run(g, 2, 0, second / 2, gateSignal, rate, &soft);
+    CHECK(n60_graph_read_gate(g, 31, &r) == N60_STATUS_OK && r.open == 0 && r.gain < 0.001f, "%.0f closed: %u %.6f", rate, r.open, r.gain);
+    run(g, 2, 0, second / 10, gateSignal, rate, &loud);
+    CHECK(n60_graph_read_gate(g, 31, &r) == N60_STATUS_OK && r.open == 1 && r.gain > 0.99f, "%.0f open again: %u %.4f", rate, r.open, r.gain);
+    n60_denoiser_readback d;
+    d.structSize = sizeof d;
+    CHECK(n60_graph_read_denoiser(g, 31, &d) == N60_STATUS_BAD_ARGUMENT, "a gate is not a denoiser");
+    CHECK(n60_graph_read_gate(g, 30, &r) == N60_STATUS_BAD_ARGUMENT && n60_graph_read_gate(NULL, 31, &r) == N60_STATUS_BAD_ARGUMENT, "gate arguments");
+    n60_graph_retire(g);
+}
+
+/* Steady white noise; deterministic by index, so a rerun gives the same samples. */
+static float hiss(uint32_t lane, uint64_t i, double rate, const double *arg) {
+    (void)rate;
+    uint64_t z = (i + 1) * 0x9E3779B97F4A7C15ull + lane;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    z ^= z >> 31;
+    return (float)(arg[0] * ((double)(z >> 11) * (2.0 / 9007199254740992.0) - 1.0));
+}
+static double levelOut(n60_graph *g, uint32_t frames, double rate, double amplitude) {
+    float a[BLOCK], b[BLOCK];
+    double sum = 0;
+    for (uint32_t pos = 0; pos < frames; pos += BLOCK) {
+        for (uint32_t i = 0; i < BLOCK; i++) { a[i] = hiss(0, pos + i, rate, &amplitude); b[i] = hiss(1, pos + i, rate, &amplitude); }
+        float *io[2] = {a, b};
+        n60_graph_process(g, (const float *const *)io, io, BLOCK);
+        for (uint32_t i = 0; i < BLOCK; i++) sum += (double)a[i] * a[i];
+    }
+    return 10.0 * log10(sum / frames + 1e-30);
+}
+static n60_denoiser_readback denoiser(n60_graph *g) {
+    n60_denoiser_readback r;
+    memset(&r, 0, sizeof r);
+    r.structSize = sizeof r;
+    CHECK(n60_graph_read_denoiser(g, 30, &r) == N60_STATUS_OK, "denoiser read");
+    return r;
+}
+static void testDenoiser(double rate) {
+    float p[9] = {1, 0, 0.8f, -40, 0, 20, 20000, 0, 0};
+    n60_stage_desc st = stage(N60_STAGE_DENOISER, 30, N60_LANE_ALL, 0, p, 9);
+    n60_graph *g = build(rate, 2, &st, 1);
+    n60_denoiser_readback r;
+    memset(&r, 0, sizeof r);
+    CHECK(n60_graph_read_denoiser(g, 30, &r) == N60_STATUS_ABI_MISMATCH, "denoiser struct size");
+    r = denoiser(g);
+    CHECK(r.fftSize >= 256 && r.hopSize == r.fftSize / 2 && r.latencyFrames == r.fftSize && !r.profileReady && r.estimatedNoiseDbfs == -120.0f &&
+          r.meanSuppressionDb == 0.0f && r.maxSuppressionDb == 0.0f && r.framesProcessed == 0, "%.0f fresh denoiser", rate);
+    const double amp = 0.01;                                   /* uniform: RMS 0.01 / sqrt(3), about -44.8 dBFS in all */
+    const uint32_t second = ((uint32_t)rate / BLOCK) * BLOCK;
+    levelOut(g, second / 2, rate, amp);
+    r = denoiser(g);
+    CHECK(!r.profileReady && r.framesProcessed > 0 && r.maxSuppressionDb == 0.0f, "%.0f still learning", rate);
+    /* Capture: progress rises to 1 and the profile is there. */
+    n60_param_record cmd[2] = {{30, 7, 1.0f, 0}, {30, 8, 1.0f, 0}};
+    CHECK(n60_graph_post_params(g, cmd, 2) == N60_STATUS_OK, "capture");
+    levelOut(g, second / 2, rate, amp);
+    r = denoiser(g);
+    CHECK(r.captureActive && !r.capturedProfile && r.captureProgress > 0.3f && r.captureProgress < 0.7f, "%.0f capture %.3f", rate, r.captureProgress);
+    levelOut(g, 2 * second, rate, amp);
+    const double out = levelOut(g, second, rate, amp), in = 20.0 * log10(amp / sqrt(3.0));
+    r = denoiser(g);
+    CHECK(!r.captureActive && r.capturedProfile && r.profileReady && r.captureProgress == 1.0f, "%.0f captured %u %u %.3f", rate, r.capturedProfile, r.profileReady, r.captureProgress);
+    CHECK(fabs(r.estimatedNoiseDbfs - in) < 3.0, "%.0f noise estimate %.2f, the noise is %.2f dBFS", rate, r.estimatedNoiseDbfs, in);
+    CHECK(in - out > 3.0 && fabs(r.meanSuppressionDb - (in - out)) < 2.0 && r.maxSuppressionDb >= r.meanSuppressionDb,
+          "%.0f mean %.2f max %.2f dB, the output is %.2f dB down", rate, r.meanSuppressionDb, r.maxSuppressionDb, in - out);
+    /* A rebuild with the same FFT size goes on from the readings of the graph it replaces. */
+    const uint32_t frames = r.framesProcessed;
+    p[2] = 0.7f; p[7] = 1; p[8] = 1;
+    n60_graph_desc d;
+    memset(&d, 0, sizeof d);
+    d.structSize = sizeof d;
+    d.abiVersion = N60_GRAPH_ABI_VERSION;
+    d.sampleRate = rate;
+    d.maxBlockFrames = BLOCK;
+    d.inputChannels = d.outputChannels = 2;
+    d.stages = &st;
+    d.stageCount = 1;
+    CHECK(n60_graph_publish(g, &d) == N60_STATUS_OK, "publish");
+    levelOut(g, BLOCK, rate, amp);
+    r = denoiser(g);
+    CHECK(r.profileReady && r.capturedProfile && r.meanSuppressionDb > 3.0f && r.estimatedNoiseDbfs > -60.0f && r.framesProcessed >= frames, "%.0f after a rebuild %u %.2f %.2f", rate, r.profileReady, r.meanSuppressionDb, r.estimatedNoiseDbfs);
+    /* Shed: nothing is taken any more; the profile stays. */
+    levelOut(g, second, rate, amp);
+    n60_param_record shed = {30, N60_PARAM_SHED, 1.0f, 0};
+    CHECK(n60_graph_post_params(g, &shed, 1) == N60_STATUS_OK, "shed");
+    levelOut(g, second, rate, amp);
+    r = denoiser(g);
+    CHECK(r.profileReady && r.meanSuppressionDb == 0.0f && r.maxSuppressionDb == 0.0f, "%.0f shed: %.2f", rate, r.meanSuppressionDb);
+    shed.value = 0.0f;
+    CHECK(n60_graph_post_params(g, &shed, 1) == N60_STATUS_OK, "restore");
+    levelOut(g, second, rate, amp);
+    r = denoiser(g);
+    CHECK(r.profileReady && r.meanSuppressionDb > 3.0f, "%.0f restored: %.2f", rate, r.meanSuppressionDb);
+    /* Reset: gone at once. */
+    cmd[0].value = 2.0f;
+    cmd[1].value = 2.0f;
+    CHECK(n60_graph_post_params(g, cmd, 2) == N60_STATUS_OK, "reset");
+    levelOut(g, BLOCK, rate, amp);
+    r = denoiser(g);
+    CHECK(!r.profileReady && !r.capturedProfile && r.captureProgress == 0.0f && r.estimatedNoiseDbfs == -120.0f, "%.0f reset", rate);
+    n60_graph_retire(g);
+}
+
 int main(void) {
     for (unsigned i = 0; i < sizeof kRates / sizeof kRates[0]; i++) {
         testCompressor(kRates[i]);
@@ -567,12 +690,14 @@ int main(void) {
         testOverRange(kRates[i]);
         testLimiterBypassedDuringPlayback(kRates[i]);
         testMeterGating(kRates[i]);
+        testGate(kRates[i]);
+        testDenoiser(kRates[i]);
     }
     testArguments();
     if (failures) {
         fprintf(stderr, "%d failure(s)\n", failures);
         return 1;
     }
-    puts("n60core readbacks: dynamics, true-peak and over-range readbacks OK at 8 rates");
+    puts("n60core readbacks: dynamics, true-peak, over-range, denoiser and gate readbacks OK at 8 rates");
     return 0;
 }
