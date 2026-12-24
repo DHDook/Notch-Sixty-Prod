@@ -34,6 +34,8 @@ final class OutputRecoveryState {
     /// E39 S6f (G61): devices are muted between two sessions (`AudioIOEngine+CrossoverGapSilence.swift`). `owned`: a change
     /// will start the session again or end the gap itself.
     @ObservationIgnored var crossoverGap = (active: false, owned: false, generation: UInt64(0))
+    /// E39 S6i (G112): recovery waits for a lost group member with these devices muted (or tried); nil when it does not.
+    @ObservationIgnored var groupWait: (treated: Set<AudioDeviceID>, message: String?)?
     /// E39 S6f (G98): the same records on disk, for those of a setup change; the app sets it, and nothing is kept without it.
     @ObservationIgnored var muteRecords: SetupMuteRecordStore?
     /// G98: records of the last run whose device is still as that run left it, or was not seen yet: each is checked again

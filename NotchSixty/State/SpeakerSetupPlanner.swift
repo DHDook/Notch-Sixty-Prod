@@ -32,7 +32,8 @@ enum SpeakerSetupRefusal: Error, Equatable, Sendable, LocalizedError {
     case changeRunning
     /// A driver behind a crossover or high-pass would play without it. `speaker` reads like "Left tweeter".
     case crossoverLost(speaker: String)
-    /// A tweeter's high-pass goes down by more than an octave and the user has not confirmed it (G87).
+    /// A tweeter's high-pass goes down by more than an octave, a driver loses its low-pass or Full setup leaves a crossover
+    /// behind, and the user has not confirmed it (G87, G113, G114).
     case highPassLowered(HighPassLowering)
     case deviceNotConnected(String)
     case tooFewChannels(device: String, needed: Int, available: Int)
@@ -52,7 +53,7 @@ enum SpeakerSetupRefusal: Error, Equatable, Sendable, LocalizedError {
         case .crossoverLost(let speaker):
             return "\(speaker) would play without its crossover. Change that speaker's wiring first."
         case .highPassLowered(let lowering):
-            return lowering.message + " It was not changed: confirm it in the routing editor on the Speakers & Room page."
+            return lowering.refusal
         case .deviceNotConnected(let device):
             return "\(device) is not connected, so the setup cannot use it. Connect it or remove it from the setup."
         case .tooFewChannels(let device, let needed, let available):

@@ -2036,4 +2036,345 @@ final class SetupChangeGapTests: XCTestCase {
         XCTAssertEqual(app.engine.selectedOutputDevice?.nominalSampleRate, 96_000, "and works again afterwards")
         XCTAssertEqual(hardware.levels[70], 0.4)
     }
+
+    // MARK: S6i, G112: one device of a group is lost
+
+    /// Woofers on "dac", tweeters on "other"; "third" is in the group without a crossover.
+    private static let split: SpeakerRoutingConfiguration = {
+        var routing = active
+        for s in routing.speakers.indices {
+            for w in routing.speakers[s].ways.indices where routing.speakers[s].ways[w].highPass != nil {
+                routing.speakers[s].ways[w].endpoint.deviceUID = "other"
+            }
+        }
+        return routing
+    }()
+
+    private func playingGroup(on hardware: Volume? = nil, recordsMutes: Bool = false) async throws -> App {
+        try? FileManager.default.removeItem(at: store)
+        let app = try launch(on: hardware, recordsMutes: recordsMutes)
+        let made = await app.profiles.commit(Self.change {
+            $0.group = .captured(Self.group(["dac", "other", "third"]))
+            $0.routing = .captured(Self.split)
+        })
+        XCTAssertEqual(made.outcome, .committed)
+        try app.engine.start()
+        XCTAssertEqual(app.engine.lifecycleState, .running)
+        XCTAssertTrue(app.volume.muted.isEmpty)
+        return app
+    }
+
+    @discardableResult private func lose(_ uid: String, _ app: App) -> AudioOutputDevice {
+        let device = app.catalog.devices.first { $0.uid == uid }!
+        app.catalog.devices.removeAll { $0.uid == uid }
+        app.monitor.onDeviceListChanged?()
+        return device
+    }
+
+    private func giveBack(_ device: AudioOutputDevice, _ app: App) {
+        app.catalog.devices.append(device)
+        app.monitor.onDeviceListChanged?()
+        app.engine.performRecoveryAttempt(generation: app.engine.recoveryGeneration)
+    }
+
+    func testLosingADeviceOfAGroupMutesTheOthersThatNeedTheirCrossoverUntilItIsBack() async throws {
+        for hasMute in [true, false] {
+            let hardware = Volume()
+            hardware.hasMute = hasMute
+            hardware.levels = [70: 0.4, 71: 0.6, 72: 0.5]
+            let app = try await playingGroup(on: hardware)
+            let gone = lose("other", app)
+            XCTAssertEqual(app.engine.lifecycleState, .recoveringOutput)
+            XCTAssertTrue(hardware.isSilent(70), "mute control \(hasMute)")
+            XCTAssertFalse(hardware.isSilent(72), "no crossover, no mute")
+            app.engine.performRecoveryAttempt(generation: app.engine.recoveryGeneration)
+            let text = app.engine.lastErrorDescription ?? ""
+            XCTAssertTrue(text.contains("dac is muted until then") && text.contains("Stop ends the mute"), text)
+            XCTAssertFalse(text.contains("third"), text)
+            // The limit of a forgotten gap does not end a wait that can last for hours.
+            app.engine.crossoverGapLimitReached(app.engine.recovery.crossoverGap.generation)
+            XCTAssertTrue(hardware.isSilent(70))
+
+            giveBack(gone, app)
+            XCTAssertEqual(app.engine.lifecycleState, .running, app.engine.lastErrorDescription ?? "")
+            XCTAssertFalse(hardware.isSilent(70), "mute control \(hasMute)")
+            XCTAssertEqual(hardware.levels, [70: 0.4, 71: 0.6, 72: 0.5])
+            XCTAssertNil(app.engine.lastErrorDescription)
+            assertSettled(app, "mute control \(hasMute)")
+        }
+    }
+
+    /// Every other way out of the wait gives the device its sound back.
+    func testAGroupsMuteEndsWithStopQuitAFailureAndAnotherSetup() async throws {
+        for way in ["Stop", "Quit", "failure", "another setup"] {
+            let app = try await playingGroup(recordsMutes: true)
+            let gone = lose("other", app)
+            XCTAssertTrue(app.volume.isSilent(70), way)
+            switch way {
+            case "Stop": app.engine.stop()
+            case "Quit": app.engine.shutdownForTermination()
+            case "failure":
+                app.monitor.refusesListener = true
+                app.catalog.devices.append(gone)
+                for _ in 0..<40 where app.engine.lifecycleState == .recoveringOutput {
+                    XCTAssertTrue(app.volume.isSilent(70), "still being built")
+                    app.engine.performRecoveryAttempt(generation: app.engine.recoveryGeneration)
+                }
+                XCTAssertEqual(app.engine.lifecycleState, .failed)
+            default:
+                installStart(app) { XCTAssertTrue(app.volume.isSilent(70), "the change keeps the mute through its own gap") }
+                let result = await app.profiles.commit(Self.change {
+                    $0.group = .captured(nil)
+                    $0.selectedOutputUID = .captured("dac")
+                    $0.routing = .captured(Self.active)
+                })
+                XCTAssertEqual(result.outcome, .committed, way)
+                XCTAssertEqual(app.engine.lifecycleState, .running, way)
+            }
+            XCTAssertFalse(app.volume.isSilent(70), way)
+            XCTAssertFalse(app.engine.lastErrorDescription?.contains("muted until then") == true, app.engine.lastErrorDescription ?? "")
+            XCTAssertNil(app.engine.recovery.groupWait, way)
+            assertSettled(app, way)
+        }
+    }
+
+    func testTheNextLaunchPutsBackADeviceMutedForALostGroupMember() async throws {
+        let hardware = Volume()
+        hardware.levels[70] = 0.4
+        let crashed = try await playingGroup(on: hardware, recordsMutes: true)
+        lose("other", crashed)
+        XCTAssertTrue(hardware.isSilent(70))
+        XCTAssertEqual(Set(SetupMuteRecordStore(url: muteRecords).entries.keys), ["dac"])
+        let left = hardware.afterTheApp()
+        crashed.engine.recovery.muteRecords = nil  // the process is gone
+        let app = try launch(devices: ["dac", "third"], on: left, recordsMutes: true)
+        await finishLaunch(app)
+        XCTAssertFalse(left.isSilent(70))
+        XCTAssertEqual(left.levels[70], 0.4)
+        assertSettled(app, "relaunch")
+    }
+
+    /// Two devices go; the one that comes back first waits muted, and a second loss of a device does the same.
+    func testADeviceThatReturnsWhileAnotherIsAwayIsMutedToo() async throws {
+        let app = try await playingGroup()
+        let tweeters = lose("other", app), idle = lose("third", app)
+        XCTAssertTrue(app.volume.isSilent(70))
+        giveBack(tweeters, app)
+        XCTAssertEqual(app.engine.lifecycleState, .recoveringOutput)
+        XCTAssertTrue(app.volume.isSilent(71), "full range from other apps would reach its tweeters")
+        giveBack(idle, app)
+        XCTAssertEqual(app.engine.lifecycleState, .running, app.engine.lastErrorDescription ?? "")
+        XCTAssertTrue(app.volume.muted.isEmpty)
+        assertSettled(app, "both back")
+        // The wait can begin again.
+        lose("third", app)
+        XCTAssertEqual(app.volume.muted, [70, 71])
+        app.engine.stop()
+        XCTAssertTrue(app.volume.muted.isEmpty)
+    }
+
+    /// The user's own unmute stays, and a device that cannot be muted is named: both with the warning.
+    func testADeviceThatPlaysDuringTheWaitIsNamed() async throws {
+        let app = try await playingGroup()
+        lose("third", app)
+        XCTAssertEqual(app.volume.muted, [70, 71])
+        app.volume.muted = [71]
+        app.engine.performRecoveryAttempt(generation: app.engine.recoveryGeneration)
+        XCTAssertEqual(app.volume.muted, [71], "the user unmuted it")
+        let text = app.engine.lastErrorDescription ?? ""
+        XCTAssertTrue(text.contains("other is muted until then"), text)
+        XCTAssertTrue(text.contains("Other apps can play to dac without the crossover"), text)
+        app.engine.stop()
+
+        let bare = try await playingGroup()
+        bare.volume.hasMute = false
+        bare.volume.levels[70] = 0.4
+        bare.volume.loudest[70] = 0.8
+        lose("other", bare)
+        bare.engine.performRecoveryAttempt(generation: bare.engine.recoveryGeneration)
+        XCTAssertFalse(bare.volume.isSilent(70))
+        XCTAssertTrue(bare.engine.lastErrorDescription?.contains("Other apps can play to dac") == true, bare.engine.lastErrorDescription ?? "")
+        XCTAssertEqual(bare.volume.levels[70], 0.4)
+    }
+
+    /// A device lost during sleep, and one whose crossover is edited away while the group waits.
+    func testADeviceLostDuringSleepMutesTheOthersAfterTheWake() async throws {
+        let app = try await playingGroup()
+        app.monitor.onWillSleep?()
+        app.catalog.devices.removeAll { $0.uid == "other" }
+        app.monitor.onDidWake?()
+        app.engine.performRecoveryAttempt(generation: app.engine.recoveryGeneration)
+        XCTAssertEqual(app.engine.lifecycleState, .recoveringOutput)
+        XCTAssertTrue(app.volume.isSilent(70))
+        app.engine.stop()
+        XCTAssertFalse(app.volume.isSilent(70))
+        assertSettled(app, "sleep")
+    }
+
+    /// One device without a group: its loss mutes nothing, as before.
+    func testLosingTheOnlyDeviceMutesNothing() async throws {
+        let app = try playingActive()
+        lose("dac", app)
+        XCTAssertEqual(app.engine.lifecycleState, .recoveringOutput)
+        XCTAssertTrue(app.volume.muted.isEmpty)
+        XCTAssertNil(app.engine.recovery.groupWait)
+    }
+
+    // MARK: S6i, G106: the reference of small high-pass steps over a relaunch
+
+    func testSmallHighPassStepsCannotPassAnOctaveOverARelaunch() throws {
+        for multiDAC in [false, true] {
+            flags.setEnabled(multiDAC, for: .multiDAC)
+            try? FileManager.default.removeItem(at: store)
+            var app = try launch()
+            try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(4_000))
+            try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(2_500))
+            app = try launch()
+            XCTAssertThrowsError(try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(1_900))) {
+                assertAsks($0, "4000 Hz", "1900 Hz")
+            }
+            XCTAssertThrowsError(try app.profiles.replaceSelectedSystemSpeakerRouting(nil)) { assertAsks($0, "4000 Hz", nil) }
+            // A copy of the system has the same tweeters, so the same reference.
+            _ = app.profiles.saveCurrentSystemProfile(named: "Copy")
+            XCTAssertThrowsError(try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(1_900))) {
+                assertAsks($0, "4000 Hz", "1900 Hz")
+            }
+            // The confirmed corner is the reference from then on, over a relaunch as well.
+            try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(1_900), lowerHighPass: .confirmed)
+            app = try launch()
+            try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(1_000))
+        }
+    }
+
+    /// A change that is undone leaves the reference of before, in the file as well.
+    func testAChangeThatIsUndoneLeavesTheStoredReference() async throws {
+        for failing in ["the start", "the file"] {
+            let app = try playingActive(Self.corners(4_000))
+            let before = try XCTUnwrap(app.profiles.selectedSystemProfile?.highPassReferences)
+            XCTAssertEqual(Set(before.map(\.peakHz)), [4_000])
+            installStart(app, failing: failing == "the start" ? 1 : 0)
+            if failing == "the file" {
+                app.engine.transport.setupWriteObserverForTesting = { if $0 == "profile file" { throw Injected() } }
+            }
+            let result = await app.profiles.commit(
+                Self.change {
+                    $0.group = .captured(Self.group(["dac", "third"]))
+                    $0.routing = .captured(Self.corners(1_500))
+                }, lowersHighPass: true)
+            app.engine.transport.setupWriteObserverForTesting = nil
+            XCTAssertNotEqual(result.outcome, .committed, failing)
+            XCTAssertEqual(app.engine.speakerRoutingConfiguration, Self.corners(4_000), failing)
+            XCTAssertEqual(app.profiles.selectedSystemProfile?.highPassReferences, before, failing)
+            app.engine.stop()
+            let next = try launch()
+            XCTAssertEqual(next.profiles.selectedSystemProfile?.highPassReferences, before, failing)
+        }
+    }
+
+    /// A file from before S6i has no references, and a damaged one may hold values that are none.
+    func testAFileWithoutReferencesOrWithBadOnesLoads() throws {
+        for damaged in [false, true] {
+            try? FileManager.default.removeItem(at: store)
+            var app = try launch()
+            try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(4_000))
+            try editArchive { archive in
+                var systems = archive["systemProfiles"] as! [[String: Any]]
+                for i in systems.indices where systems[i]["highPassReferences"] != nil {
+                    if damaged {
+                        var stored = systems[i]["highPassReferences"] as! [[String: Any]]
+                        for j in stored.indices { stored[j]["peakHz"] = -5 }
+                        systems[i]["highPassReferences"] = stored
+                    } else {
+                        systems[i]["highPassReferences"] = nil
+                    }
+                }
+                archive["systemProfiles"] = systems
+            }
+            app = try launch()
+            XCTAssertEqual(app.engine.speakerRoutingConfiguration, Self.corners(4_000))
+            XCTAssertThrowsError(try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(1_900))) {
+                assertAsks($0, "4000 Hz", "1900 Hz")
+            }
+        }
+    }
+
+    // MARK: S6i, G113: a woofer's or midrange's low-pass
+
+    func testRemovingALowPassIsRefusedUntilConfirmed() throws {
+        for multiDAC in [false, true] {
+            flags.setEnabled(multiDAC, for: .multiDAC)
+            try? FileManager.default.removeItem(at: store)
+            let app = try launch()
+            try app.profiles.replaceSelectedSystemSpeakerRouting(Self.active)
+            let stored = app.profiles.selectedSystemProfile?.state
+            var open = Self.active
+            for w in open.speakers[0].ways.indices { open.speakers[0].ways[w].lowPass = nil }
+            XCTAssertThrowsError(try app.profiles.replaceSelectedSystemSpeakerRouting(open)) {
+                guard case SpeakerSetupRefusal.highPassLowered(let asked) = $0 else { return XCTFail("\($0)") }
+                XCTAssertEqual(asked.kind, .lowPass)
+                XCTAssertTrue(asked.removesFilter)
+                XCTAssertEqual(asked.title, "Remove the low-pass?")
+                XCTAssertTrue(asked.message.contains("Left Low has a low-pass at 2000 Hz"), asked.message)
+                XCTAssertTrue(asked.others.isEmpty)
+            }
+            XCTAssertEqual(app.engine.speakerRoutingConfiguration, Self.active)
+            XCTAssertEqual(app.profiles.selectedSystemProfile?.state, stored, "nothing was written")
+            // The whole matrix off: one question names every driver.
+            XCTAssertThrowsError(try app.profiles.replaceSelectedSystemSpeakerRouting(nil)) {
+                guard case SpeakerSetupRefusal.highPassLowered(let asked) = $0 else { return XCTFail("\($0)") }
+                XCTAssertEqual(asked.kind, .highPass)
+                XCTAssertEqual(asked.others.filter { $0.kind == .lowPass }.map(\.driver), ["Left Low", "Right Low"])
+                XCTAssertTrue(asked.message.contains("Also without a low-pass: Left Low"), asked.message)
+            }
+            // Another corner for a low-pass is no question.
+            var moved = Self.active
+            for w in moved.speakers[0].ways.indices { moved.speakers[0].ways[w].lowPass?.cornerHz = 5_000 }
+            try app.profiles.replaceSelectedSystemSpeakerRouting(moved)
+            try app.profiles.replaceSelectedSystemSpeakerRouting(open, lowerHighPass: .confirmed)
+            XCTAssertEqual(app.engine.speakerRoutingConfiguration, open)
+            XCTAssertEqual(app.profiles.selectedSystemProfile?.state.speakerRouting, open)
+        }
+    }
+
+    /// The editor of a group makes one checked change; its confirmation covers the low-pass there too.
+    func testRemovingALowPassInAGroupAsksAndTheAnswerIsOneChange() async throws {
+        let app = try await playingGroup()
+        installStart(app)
+        var open = try XCTUnwrap(app.engine.speakerRoutingConfiguration)
+        let low = try XCTUnwrap(open.speakers[0].ways.firstIndex { $0.lowPass != nil })
+        open.speakers[0].ways[low].lowPass = nil
+        open.speakers[0].ways[low].endpoint = Self.ep("third", 0)
+        let before = app.engine.speakerRoutingConfiguration
+        XCTAssertThrowsError(try app.profiles.changeGroupWiring(open, lowersHighPass: false)) {
+            guard case SpeakerSetupRefusal.highPassLowered(let asked) = $0 else { return XCTFail("\($0)") }
+            XCTAssertEqual(asked.kind, .lowPass)
+        }
+        XCTAssertEqual(app.engine.speakerRoutingConfiguration, before)
+        XCTAssertEqual(app.engine.lifecycleState, .running)
+        XCTAssertTrue(try app.profiles.changeGroupWiring(open, lowersHighPass: true))
+        for _ in 0..<200 where app.engine.lifecycleState != .running || app.engine.speakerRoutingConfiguration == before {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNil(app.engine.speakerRoutingConfiguration?.speakers[0].ways[low].lowPass)
+        XCTAssertEqual(app.engine.lifecycleState, .running)
+    }
+
+    /// A midrange counts; a tweeter's and a subwoofer's low-pass do not.
+    func testOnlyAWooferOrMidrangeIsAskedAboutItsLowPass() throws {
+        let three = SpeakerRoutingTemplate.threeWay.build(
+            mains: [.init(lane: 0, name: "Left", endpoints: [Self.ep("dac", 0), Self.ep("dac", 1), Self.ep("dac", 2)])],
+            crossoverHz: [400, 3_000])!
+        for w in three.speakers[0].ways.indices where three.speakers[0].ways[w].lowPass != nil {
+            var open = three
+            open.speakers[0].ways[w].lowPass = nil
+            let asked = HighPassLoweringCheck.lowered(from: three, to: open, references: [:])
+            XCTAssertEqual(asked?.kind, .lowPass, "way \(w)")
+            XCTAssertEqual(asked?.fromHz, three.speakers[0].ways[w].lowPass?.cornerHz)
+        }
+        var sub = Self.active
+        sub.speakers[0].source = RoutingSource(kind: .sub, index: 0)
+        var open = sub
+        open.speakers[0].ways[0].lowPass = nil
+        XCTAssertNil(HighPassLoweringCheck.lowered(from: sub, to: open, references: [:]))
+    }
 }

@@ -170,6 +170,18 @@ extension SpeakerSetupState {
 }
 
 extension PlaybackSystemState {
+    /// E39 S6i (G109): what a setup run stores beside the speakers: the correction strength, and the feeds and verification
+    /// it recorded. "I moved something" pressed since then stays.
+    mutating func takeSetupRecords(from earlier: PlaybackSystemState) {
+        correctionStrength = earlier.correctionStrength
+        let moved = calibrationRecord?.movedDate
+        calibrationRecord = earlier.calibrationRecord
+        guard let moved, earlier.calibrationRecord?.movedDate == nil else { return }
+        var record = calibrationRecord ?? SystemCalibrationRecord()
+        record.movedDate = moved
+        calibrationRecord = record
+    }
+
     /// Every part a system stores that `setup` captured.
     mutating func takeSetup(from setup: SpeakerSetupState) {
         if case .captured(let value) = setup.associatedOutputUID { associatedOutputUID = value }

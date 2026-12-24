@@ -745,19 +745,24 @@ struct PlaybackSystemProfile: Identifiable, Codable, Equatable, Sendable {
     var state: PlaybackSystemState
     /// E29 S2: the profile keeps only the ID of its room model; the model and its IRs live in `RoomModelStore`.
     var roomModelID: UUID?
+    /// E39 S6i (G106): what each tweeter's high-pass is compared with, so several small steps cannot pass an octave
+    /// without a question over a relaunch. No setting: neither shown nor restored. nil in older files.
+    var highPassReferences: [StoredHighPassReference]?
 
     init(
         schemaVersion: Int = PlaybackSystemProfile.currentSchemaVersion,
         id: UUID = UUID(),
         name: String,
         state: PlaybackSystemState,
-        roomModelID: UUID? = nil
+        roomModelID: UUID? = nil,
+        highPassReferences: [StoredHighPassReference]? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.id = id
         self.name = name
         self.state = state
         self.roomModelID = roomModelID
+        self.highPassReferences = highPassReferences
     }
 }
 
@@ -1362,7 +1367,8 @@ final class ProductProfileController: ObservableObject {
     /// What the load had to say, so a later restore, or its rollback, does not hide it.
     private var loadNotice: String?
     func dismissStorageNotice() { loadNotice = nil; storageNotice = nil }
-    /// E39 S6f (G87): what each tweeter's high-pass is compared with, for one system at a time. Not saved.
+    /// E39 S6f (G87): what each tweeter's high-pass is compared with, for the system changed last, with what an undo
+    /// needs. The part a relaunch needs is stored with each system (`PlaybackSystemProfile.highPassReferences`).
     private(set) var highPassReferences: (systemID: UUID?, corners: HighPassReferences) = (nil, [:])
 
     init(
@@ -1809,7 +1815,8 @@ final class ProductProfileController: ObservableObject {
         if let selectedSystemProfileID, setupChangeRefusal() != nil { return selectedSystemProfileID }
         let profile = PlaybackSystemProfile(
             name: uniqueSystemName(proposedName),
-            state: systemStateForSaving()
+            state: systemStateForSaving(),
+            highPassReferences: selectedSystemProfile?.highPassReferences
         )
         // E39 S6d (G67): a system the next launch would drop is not added; the selected one stays.
         do { try Self.requireReloadable([profile]) } catch {
@@ -2014,23 +2021,22 @@ final class ProductProfileController: ObservableObject {
         }
         let previousEngineConfiguration = engine.speakerRoutingConfiguration
         let previousState = systemProfiles[index].state
+        let previousReferences = notedHighPasses
         do {
             try engine.replaceSpeakerRoutingConfiguration(configuration)
-            let references = selectedHighPassReferences
-            defer {
-                if engine.speakerRoutingConfiguration == configuration {
-                    noteHighPasses(from: previousEngineConfiguration, to: configuration, references: references,
-                                   consent: lowerHighPass)
-                }
+            if engine.speakerRoutingConfiguration == configuration {
+                noteHighPasses(from: previousEngineConfiguration, to: configuration, references: selectedHighPassReferences,
+                               consent: lowerHighPass)
             }
             // An enabled legacy routing owns the outputs; the routing migrated from it stays stored beside it.
             guard engine.multiOutputRoutingConfiguration?.enabled != true,
-                  previousState.speakerRouting != configuration else { return }
+                  previousState.speakerRouting != configuration else { return saveNotedHighPasses(since: previousReferences) }
             systemProfiles[index].state.speakerRouting = configuration
             try persistThrowing()
             lastErrorDescription = nil
         } catch {
             systemProfiles[index].state = previousState
+            putBack(previousReferences)
             try? engine.replaceSpeakerRoutingConfiguration(previousEngineConfiguration)
             lastErrorDescription = error.localizedDescription
             throw error
@@ -2045,7 +2051,8 @@ final class ProductProfileController: ObservableObject {
     }
 
     var selectedHighPassReferences: HighPassReferences {
-        highPassReferences.systemID == selectedSystemProfileID ? highPassReferences.corners : [:]
+        if highPassReferences.systemID == selectedSystemProfileID { return highPassReferences.corners }
+        return StoredHighPassReference.references(selectedSystemProfile?.highPassReferences ?? [])
     }
 
     func noteHighPasses(
@@ -2054,6 +2061,34 @@ final class ProductProfileController: ObservableObject {
     ) {
         highPassReferences = (selectedSystemProfileID, HighPassLoweringCheck.updated(
             references, from: old, to: new, consent: consent))
+        guard let index = selectedSystemProfileIndex else { return }
+        let stored = StoredHighPassReference.stored(highPassReferences.corners)
+        systemProfiles[index].highPassReferences = stored.isEmpty ? nil : stored
+    }
+
+    /// The references as they are noted now, to go back to when the change they belong to is undone.
+    struct NotedHighPasses {
+        var systemID: UUID?
+        var corners: HighPassReferences
+        var stored: [StoredHighPassReference]?
+        fileprivate var memory: (systemID: UUID?, corners: HighPassReferences)
+    }
+
+    var notedHighPasses: NotedHighPasses {
+        NotedHighPasses(
+            systemID: selectedSystemProfileID, corners: selectedHighPassReferences,
+            stored: selectedSystemProfile?.highPassReferences, memory: highPassReferences)
+    }
+
+    func putBack(_ noted: NotedHighPasses) {
+        highPassReferences = noted.memory
+        guard let index = systemProfiles.firstIndex(where: { $0.id == noted.systemID }) else { return }
+        systemProfiles[index].highPassReferences = noted.stored
+    }
+
+    /// For a change that wrote no state of its own, so the references did not go to the file with it.
+    func saveNotedHighPasses(since noted: NotedHighPasses) {
+        if selectedSystemProfile?.highPassReferences != noted.stored { persist() }
     }
 
     /// E39 S6b: an output group's calibration and its room lanes in one store write; both are put back when anything refuses.
@@ -2089,16 +2124,22 @@ final class ProductProfileController: ObservableObject {
 
     /// E39 S6f: the one profile write of a setup change (`commit`). A failed write puts the earlier state back in memory,
     /// unless `keepOnFailure` (an undo, where the file could not follow what the engine already holds).
-    func storeSelectedSystemState(_ state: PlaybackSystemState, keepOnFailure: Bool = false) throws {
-        try storeSystemState(state, for: selectedSystemProfileID, keepOnFailure: keepOnFailure)
+    /// `highPassReferencesChanged`: the references go to the file in this write, so it is made with an equal state too.
+    func storeSelectedSystemState(
+        _ state: PlaybackSystemState, keepOnFailure: Bool = false, highPassReferencesChanged: Bool = false
+    ) throws {
+        try storeSystemState(state, for: selectedSystemProfileID, keepOnFailure: keepOnFailure,
+                             highPassReferencesChanged: highPassReferencesChanged)
     }
 
-    func storeSystemState(_ state: PlaybackSystemState, for id: UUID?, keepOnFailure: Bool) throws {
+    func storeSystemState(
+        _ state: PlaybackSystemState, for id: UUID?, keepOnFailure: Bool, highPassReferencesChanged: Bool = false
+    ) throws {
         guard let index = systemProfiles.firstIndex(where: { $0.id == id }) else {
             throw ProductProfileError.selectedSystemProfileRequired
         }
         let previous = systemProfiles[index].state
-        guard previous != state else { return }
+        guard previous != state || highPassReferencesChanged else { return }
         systemProfiles[index].state = state
         do {
             try engine.observeSetupWrite("profile file")
@@ -2574,6 +2615,13 @@ final class ProductProfileController: ObservableObject {
               systemProfiles[index].state.effectiveCorrectionStrength == changed else { return }
         systemProfiles[index].state.correctionStrength = strength == 1 ? nil : strength
         persist()
+    }
+
+    /// E39 S6i (G109): what a setup run stored beside the speakers goes back to what it was in `earlier`.
+    func putBackSetupRecords(from earlier: PlaybackSystemState) throws {
+        guard var state = selectedSystemProfile?.state else { return }
+        state.takeSetupRecords(from: earlier)
+        try storeSelectedSystemState(state)
     }
 
     /// Stores a passing verification of `designID` on the selected system, stamped with the live system. A new

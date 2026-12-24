@@ -44,13 +44,48 @@ extension SystemSetupFlowModel {
     /// Next on Speakers: the step is left only when the speakers are in use.
     func applySpeakersAndContinue(confirmed: HighPassLowering? = nil) {
         attempt {
+            noteCrossoverChoices()
+            let waiting = parkedRun.flatMap { Self.sameSpeakers($0.choices, flow.choices) ? $0 : nil }
             try applySpeakers(confirmed: confirmed) { [self] reason in
-                if let reason { message = reason } else { attempt { try advance() } }
+                if let reason { return message = reason }
+                if let waiting { return takeUp(waiting) }
+                parkedRun = nil  // measured with other speakers
+                attempt { try advance() }
             }
         }
     }
 
-    /// The user confirmed the question about the tweeter's high-pass (G87).
+    // MARK: A run that waits for a device (G108)
+
+    private static func sameSpeakers(_ a: SystemSetupChoices, _ b: SystemSetupChoices) -> Bool {
+        a.outputUID == b.outputUID && a.arrangement == b.arrangement && a.topology == b.topology
+            && a.crossoverHz == b.crossoverHz && a.crossoverSlope == b.crossoverSlope && a.crossoverPhase == b.crossoverPhase
+    }
+
+    /// A device the run plays on is not connected.
+    private func waitsForDevice(_ choices: SystemSetupChoices) -> Bool {
+        let group = choices.arrangement?.outputs.group
+        let uids = group.map { $0.isSingleDevice ? [] : $0.deviceUIDs } ?? []
+        return !Set(uids + [choices.outputUID].compactMap { $0 }).isSubset(of: engine.outputDevices.map(\.uid))
+    }
+
+    /// The speakers of the waiting run are in use again: it goes on where it was, with its measurements and its trial.
+    private func takeUp(_ waiting: SystemSetupFlow) {
+        var run = waiting
+        if let snapshot = flow.snapshot { run.rebase(on: snapshot) }
+        run.choices.confirmedLowering = flow.choices.confirmedLowering
+        if let device = chosenOutputDevice {
+            run.outputConfigurationChanged(outputUID: device.uid, sampleRate: device.nominalSampleRate)
+        }
+        parkedRun = nil
+        flow = run
+        message = nil
+        restoreKeptMeasurements()
+        finishResume()
+        persistSession()
+    }
+
+    /// The user confirmed the question about the tweeter's high-pass (G87) or the crossover that stays behind (G114).
     func confirmLowering() {
         let confirmed = askedLowering
         pendingLowering = nil
@@ -60,7 +95,7 @@ extension SystemSetupFlowModel {
     }
 
     private func attempt(_ work: () throws -> Void) {
-        do { try work() } catch SpeakerSetupRefusal.highPassLowered(let lowering) where !lowering.removesHighPass {
+        do { try work() } catch SpeakerSetupRefusal.highPassLowered(let lowering) where !lowering.removesFilter {
             message = nil
             askedLowering = lowering
             pendingLowering = lowering
@@ -84,16 +119,32 @@ extension SystemSetupFlowModel {
         try requireOwnSystem()
         guard let change = try speakersChange() else { return done(nil) }
         speakersPending = true  // until the change is in use: a later step must not open after a refusal
-        if let confirmed {
+        if let question = change.droppedCrossover, question != confirmed {
+            throw SpeakerSetupRefusal.highPassLowered(question)
+        }
+        var confirmed = confirmed
+        if case .crossover = confirmed?.kind {
+            if change.droppedCrossover == nil { confirmed = nil }  // nothing is left behind any more
+        } else if let confirmed {
             // The answer is for the drop that was shown; another one by now is asked again.
             do { try profiles.requireHighPassKept(by: change.target.routing.value ?? nil, consent: .ask) } catch
                 SpeakerSetupRefusal.highPassLowered(let now) where now == confirmed {}
         }
         let earlier = earlierSetup
-        try saveBeforeFirstWrite()
-        let write: SpeakerSetupWrite
-        do { write = try profiles.writeSetup(change.target, lowersHighPass: confirmed != nil) } catch {
+        let answered = flow.choices.confirmedLowering
+        flow.choices.confirmedLowering = confirmed
+        earlierSetup?.notePlayed(.capture(engine: engine, profiles: profiles))
+        do { try saveBeforeFirstWrite() } catch {
             earlierSetup = earlier
+            flow.choices.confirmedLowering = answered
+            throw error
+        }
+        let write: SpeakerSetupWrite
+        // The crossover answer says nothing about a high-pass: that is still refused.
+        let lowers = confirmed.map { $0.kind == .highPass } ?? false
+        do { write = try profiles.writeSetup(change.target, lowersHighPass: lowers) } catch {
+            earlierSetup = earlier
+            flow.choices.confirmedLowering = answered
             persistSession()
             throw error
         }
@@ -133,6 +184,7 @@ extension SystemSetupFlowModel {
         /// A group was joined, left or written anew, so a trial on the old speakers ends with this change.
         var endsTrial: Bool
         var keepsCorrection: Bool
+        var droppedCrossover: HighPassLowering?
     }
 
     /// The chosen speakers as a setup value. Nothing is written.
@@ -153,7 +205,7 @@ extension SystemSetupFlowModel {
         let liveGroup = SpeakerSetupState.capture(engine: engine, profiles: profiles).group.value ?? nil
         let speakers = try SpeakerSetupTargets.speakers(
             arrangement, base: base, topologyPreset: topologyPreset, chosenOutput: device.uid, earlier: earlierSetup?.setup,
-            engine: engine, profiles: profiles)
+            played: earlierSetup?.played ?? [], engine: engine, profiles: profiles)
         flow.choices.arrangement = speakers.arrangement
         var target = speakers.target
         let routing = target.routing.value ?? nil
@@ -161,7 +213,8 @@ extension SystemSetupFlowModel {
         let before = trialDevices ?? Set(liveGroup?.deviceUIDs ?? [])
         let after = Set(group?.deviceUIDs ?? [])
         guard !before.isEmpty || !after.isEmpty else {
-            return SpeakersChange(target: target, endsTrial: false, keepsCorrection: true)
+            return SpeakersChange(
+                target: target, endsTrial: false, keepsCorrection: true, droppedCrossover: speakers.droppedCrossover)
         }
         // E39 S6b: a correction stays when it was made for the same devices and lanes, without the bass step's grids.
         let fits = roomOnlyInstall.map { room in
@@ -177,7 +230,8 @@ extension SystemSetupFlowModel {
             target.roomCorrection = .captured(base.roomCorrection)
             target.roomCorrectionCalibration = .captured(base.roomCorrectionCalibration)
         }
-        return SpeakersChange(target: target, endsTrial: true, keepsCorrection: keeps)
+        return SpeakersChange(
+            target: target, endsTrial: true, keepsCorrection: keeps, droppedCrossover: speakers.droppedCrossover)
     }
 
     /// Ends a setup change: at once, or after playback has started again.
@@ -223,7 +277,7 @@ extension SystemSetupFlowModel {
             target.roomCorrectionCalibration = .notCaptured
         }
         do {
-            let write = try profiles.writeSetup(target, intent: .restore, storing: before?.stored)
+            let write = try profiles.writeSetup(target, intent: .restore, storing: before?.stored, records: snapshot)
             finish(write, text: "Putting your earlier settings back.") { [self] result in
                 if !result.notRestored.isEmpty {
                     // A missing part keeps audio off until the system is loaded again; setup is refused meanwhile.
@@ -242,9 +296,30 @@ extension SystemSetupFlowModel {
         }
     }
 
-    private static let keptForRetry = "This setup was kept: open Set Up My System again and cancel it to try once more."
-    private static let keptForRetryAfterLoading = "Audio stays off until you load the Playback System again on the Speakers"
-        + " & Room page. This setup was kept: open Set Up My System after that and cancel it to try once more."
+    private static let keptForRetry = "This setup was kept: try again now, or open Set Up My System later and cancel it."
+    private static let keptForRetryAfterLoading = "Audio stays off until this has worked. This setup was kept: try again"
+        + " now, or load the Playback System again on the Speakers & Room page, then open Set Up My System and cancel it."
+
+    /// "Try again" in the alert (G107). A missing part refuses every setup change, so the Playback System is loaded first.
+    func retryRestore() {
+        guard let retry = restoreRetry, !isLeaving else { return }
+        // An older run that is being set aside: the new one begins in this window, so nothing is being left.
+        let settingAside = !isRunning && flow.snapshot == nil
+        if settingAside { setupChangeText = "Putting your earlier settings back." } else { isLeaving = true }
+        restoreRetry = nil
+        restoreFailure = nil
+        Task {
+            try? await Task.sleep(for: .milliseconds(250))  // the alert closes first, or a second one would not open
+            if settingAside { setupChangeText = nil }
+            if outputGroupsEnabled, profiles.storedCrossoverBlock != nil,
+               startingSystem == nil || startingSystem?.id == profiles.selectedSystemProfileID,
+               let reason = profiles.loadStoredCrossoverAgain() {
+                return left(.failed("\(reason) " + Self.keptForRetryAfterLoading), retry: retry)
+            }
+            isLeaving = false
+            retry()
+        }
+    }
 
     /// G43: a session saved before S6g does not know the wiring it started with, so the wiring stays as it is now and
     /// everything else goes back. The bass switch and the profile belong to a wiring that stays.
@@ -299,15 +374,18 @@ extension SystemSetupFlowModel {
         keepForResume()
         persistSession()
         isLeaving = true
-        whenSettled { [self] in
-            putBack(snapshot, earlierSetup) { [self] outcome in
-                if case .done = outcome {
-                    sessions.delete(key: sessionKey)
-                    discardKeptMeasurements()
-                }
-                _ = try? flow.cancel()
-                left(outcome)
+        whenSettled { [self] in cancelRun(snapshot, earlierSetup) }
+    }
+
+    private func cancelRun(_ snapshot: PlaybackSystemState, _ before: SystemSetupEarlierSetup?) {
+        isLeaving = true
+        putBack(snapshot, before) { [self] outcome in
+            if case .done = outcome {
+                sessions.delete(key: sessionKey)
+                discardKeptMeasurements()
             }
+            _ = try? flow.cancel()
+            left(outcome) { [weak self] in self?.cancelRun(snapshot, before) }
         }
     }
 
@@ -320,24 +398,29 @@ extension SystemSetupFlowModel {
         keepForResume()
         persistSession()
         isLeaving = true
-        whenSettled { [self] in
-            putBack(snapshot, earlierSetup) { [self] outcome in
-                if case .done = outcome {
-                    earlierSetup = SystemSetupEarlierSetup(
-                        setup: earlierSetup?.setup ?? SpeakerSetupState(), stored: earlierSetup?.stored, inEffect: true)
-                    persistSession()
-                }
-                left(outcome)
+        whenSettled { [self] in closeRun(snapshot) }
+    }
+
+    private func closeRun(_ snapshot: PlaybackSystemState) {
+        isLeaving = true
+        putBack(snapshot, earlierSetup) { [self] outcome in
+            if case .done = outcome {
+                earlierSetup = SystemSetupEarlierSetup(
+                    setup: earlierSetup?.setup ?? SpeakerSetupState(), stored: earlierSetup?.stored, inEffect: true,
+                    played: earlierSetup?.played)
+                persistSession()
             }
+            left(outcome) { [weak self] in self?.closeRun(snapshot) }
         }
     }
 
-    private func left(_ outcome: PutBack) {
+    private func left(_ outcome: PutBack, retry: @escaping () -> Void) {
         switch outcome {
         case .done(let note):
             earlierSettingsAreBack = note != nil
             restoreFailure = note
         case .failed(let reason):
+            restoreRetry = retry
             restoreFailure = reason
         }
         isLeaving = false
@@ -353,7 +436,9 @@ extension SystemSetupFlowModel {
         let key = sessionKey
         putBack(snapshot, earlierSetup(of: session)) { [self] outcome in
             switch outcome {
-            case .failed(let reason): restoreFailure = reason
+            case .failed(let reason):
+                restoreRetry = { [weak self] in self?.setAsideAsSetupChange(then: start) }
+                restoreFailure = reason
             case .done(let note):
                 sessions.delete(key: key)
                 discardKeptMeasurements()
@@ -391,8 +476,18 @@ extension SystemSetupFlowModel {
         let settingsWereBack = earlierSetup?.inEffect == true
         if settingsWereBack {
             // The system may have been changed since; Cancel returns to it as it is now.
+            let played = earlierSetup?.played
             earlierSetup = captureEarlierSetup()
+            earlierSetup?.played = played
             saved.rebase(on: profiles.captureSystemState())
+        }
+        parkedRun = session.parked
+        if let waiting = session.parked, Self.sameSpeakers(waiting.choices, saved.choices), !waitsForDevice(waiting.choices) {
+            // Its devices are back: the run goes on where it was before it had to wait.
+            let snapshot = saved.snapshot
+            saved = waiting
+            if let snapshot { saved.rebase(on: snapshot) }
+            parkedRun = nil
         }
         if saved.choices.outputUID == nil { saved.choices.outputUID = engine.selectedOutputDevice?.uid }
         let device = engine.outputDevices.first { $0.uid == saved.choices.outputUID }
@@ -415,7 +510,14 @@ extension SystemSetupFlowModel {
         }
         noteTrialToReapply()
         let goBack: (String) -> Void = { [self] reason in
-            flow.resumeAtSpeakers(note: reason)  // the measurements were taken with speakers that cannot be used now
+            if !waitsForDevice(flow.choices) {
+                flow.resumeAtSpeakers(note: reason)  // the measurements were taken with speakers that cannot be used now
+            } else {  // G108: the speakers are only not there now, so the run waits for them
+                noteCrossoverChoices()
+                parkedRun = flow
+                flow.resumeAtSpeakers(note: "\(reason) Your measurements are kept: when the device is connected, press"
+                    + " Next to go on where you were.")
+            }
             flow.choices.keptMeasurements = nil
             flow.choices.trialToReapply = nil
             speakersPending = true
@@ -423,7 +525,7 @@ extension SystemSetupFlowModel {
             persistSession()
         }
         do {
-            try applySpeakers { [self] reason in
+            try applySpeakers(confirmed: flow.choices.confirmedLowering) { [self] reason in
                 if let reason { return goBack(reason) }
                 restoreKeptMeasurements()
                 finishResume()

@@ -53,6 +53,7 @@ extension AudioIOEngine {
         mirrorLifecycleState()
         // E23 S8 (G73): every exit from the hold puts back the device mute or volume the hold set.
         if leavingHold { exclusiveHoldEnded(next: nextState) }
+        endGroupWaitIfLeft(for: nextState)  // E39 S6i (G112)
         transport.lifecycleObserver?(nextState)  // E38 I6: the processing-off silence tap follows the lifecycle
     }
 
@@ -743,6 +744,7 @@ extension AudioIOEngine {
             try? syncMasterVolumeMonitorToSelectedOutput()
         }
         retryPendingExclusiveRestore()
+        holdGroupWaitMutes()  // E39 S6i (G112): a device that came back while another one is still away
         // E23 G76: a device that re-enumerated while held (new AudioDeviceID) is watched and protected again.
         if selectedIsPresent, lifecycle.state == .outputHeldByAnotherApp { refreshExclusiveHold() }
 
