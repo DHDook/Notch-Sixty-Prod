@@ -93,4 +93,105 @@ final class E39PlayedLevelsTests: XCTestCase {
         let flat = setup([speaker(.program, 0, [(ep("a", 0), 0, 0)]), speaker(.program, 1, [(ep("a", 1), 0, 0)])])
         XCTAssertNil(try PlayedLevels(now: flat, before: nil).keeping(in: nil, on: "a"), "nothing to store")
     }
+
+    // MARK: Idle speakers and outputs (S6h)
+
+    /// A setup in the stereo form's place: nothing but the way each output plays.
+    private func stereo(_ trims: [Double]) -> [RoutedSpeaker] {
+        trims.enumerated().map { speaker(.program, $0.offset, [(ep("a", UInt32($0.offset)), $0.element, 0)]) }
+    }
+
+    func testAnIdleSpeakerAndAnIdleOutputBothCount() throws {
+        let before = setup([
+            speaker(.sub, 0, [(ep("a", 2), 0, 0)]), speaker(.sub, 1, [(ep("b", 0), -6, 1)]), speaker(.sub, 2, [(ep("b", 1), -11, 2)])])
+        let now = setup([speaker(.sub, 0, [(ep("a", 2), 0, 0)])])
+        XCTAssertEqual(try kept(now, before, [speaker(.sub, 1, [(ep("a", 5), 0, 0)])]), [[-6, 0]], "an idle speaker on a new output")
+        XCTAssertEqual(try kept(now, before, [speaker(.sub, 1, [(ep("b", 1), 0, 0)])]), [[-11, 0]], "the output's cut is the lower")
+        XCTAssertEqual(try kept(now, before, [speaker(.sub, 2, [(ep("b", 0), 0, 0)])]), [[-11, 0]], "the speaker's cut is the lower")
+        XCTAssertEqual(try kept(now, before, [speaker(.sub, 1, [(ep("b", 0), 0, 0)])]), [[-6, 1]], "both together as before")
+    }
+
+    func testAnIdleOutputCountsInTheProfileAndTheStereoForm() throws {
+        let before = setup(stereo([0, 0]) + [speaker(.sub, 0, [(ep("b", 1), -9, 0)]), speaker(.sub, 1, [(ep("b", 0), -7, 0)])])
+        let now = setup(stereo([0, 0]))
+        let levels = PlayedLevels(now: now, before: before)
+        let profile = OutputDeviceProfileConfiguration(
+            enabled: true, speakerAssignments: [SemanticSpeakerOutputAssignment(role: .frontLeft, destination: ep("b", 0))],
+            subwooferAssignments: [PhysicalSubwooferOutputAssignment(index: 0, destination: ep("a", 2))], referenceDeviceUID: "b")
+        let held = try XCTUnwrap(try levels.keeping(in: profile))
+        XCTAssertEqual(held.speakerAssignments[0].calibration?.trimDB, -7, "an idle output")
+        XCTAssertEqual(held.subwooferAssignments[0].calibration?.gainDB, -9, "an idle subwoofer")
+        let pair = try XCTUnwrap(try levels.keeping(in: nil, on: "b"))
+        XCTAssertEqual([pair.left.trimDB, pair.right.trimDB], [-7, -9])
+    }
+
+    /// The level is not one that plays, so the message says where it comes from.
+    func testARefusalForAnIdleOutputNamesTheOutputAndSaysItIsFromBefore() throws {
+        let before = setup(stereo([0, 0]) + [speaker(.sub, 0, [(ep("b", 0), -32, 0)])])
+        let levels = PlayedLevels(now: setup(stereo([0, 0])), before: before, deviceNames: ["b": "Second DAC"])
+        XCTAssertThrowsError(try levels.keeping(in: nil, on: "b")) {
+            let text = $0.localizedDescription
+            XCTAssertTrue(text.contains("Output 1 of Second DAC played with a level of -32 dB"), text)
+            XCTAssertTrue(text.contains("before this setup"), text)
+            XCTAssertFalse(text.contains("Left plays with"), text)
+        }
+    }
+
+    // MARK: Driver protection (G110)
+
+    private func protected(_ speaker: RoutedSpeaker, limiter: Double? = nil, power: Double? = nil) -> RoutedSpeaker {
+        var speaker = speaker
+        speaker.ways[0].limiter = limiter.map { RoutingLimiter(ceilingDB: $0) }
+        speaker.ways[0].powerLimit = power.map { RoutingPowerLimit(levelDB: $0) }
+        return speaker
+    }
+
+    private func ways(_ now: SpeakerSetupState, _ before: SpeakerSetupState?, _ speakers: [RoutedSpeaker]) throws -> [RoutedWay] {
+        try XCTUnwrap(try PlayedLevels(now: now, before: before).keeping(in: routing(speakers), .stereo)).speakers.flatMap(\.ways)
+    }
+
+    func testTheStrictestLimiterAndPowerLimitGoWithTheSpeakerAndTheOutput() throws {
+        let one = speaker(.program, 0, [(ep("a", 0), 0, 0)]), two = speaker(.program, 1, [(ep("a", 1), 0, 0)])
+        let now = setup([protected(one, limiter: -3, power: -10), protected(two, limiter: -8, power: -25)])
+        let same = try ways(now, nil, [one, two])
+        XCTAssertEqual(same.map(\.limiter?.ceilingDB), [-3, -8])
+        XCTAssertEqual(same.map(\.powerLimit?.levelDB), [-10, -25])
+        let swapped = try ways(now, nil, [speaker(.program, 0, [(ep("a", 1), 0, 0)]), speaker(.program, 1, [(ep("a", 0), 0, 0)])])
+        XCTAssertEqual(swapped.map(\.limiter?.ceilingDB), [-8, -8])
+        XCTAssertEqual(swapped.map(\.powerLimit?.levelDB), [-25, -25])
+        let moved = try ways(now, nil, [speaker(.program, 0, [(ep("b", 0), 0, 0)])])
+        XCTAssertEqual(moved[0].limiter?.ceilingDB, -3)
+        // Off now, on again: the protection from before the run.
+        let back = try ways(setup([two]), now, [one, two])
+        XCTAssertEqual(back[0].limiter?.ceilingDB, -3)
+        XCTAssertEqual(back[0].powerLimit?.levelDB, -10)
+    }
+
+    func testAnOutputThatStaysKeepsItsWholeWay() throws {
+        var own = speaker(.program, 0, [(ep("a", 0), -4, 2)])
+        own.ways[0].highPass = SpeakerRoutingTemplate.twoWay.build(
+            mains: [.init(lane: 0, name: "L", endpoints: [ep("a", 0), ep("a", 1)])], crossoverHz: [900])!.speakers[0].ways
+            .compactMap(\.highPass).first
+        XCTAssertNotNil(own.ways[0].highPass)
+        XCTAssertEqual(try ways(setup([own]), nil, [speaker(.program, 0, [(ep("a", 0), 0, 0)])]), own.ways)
+    }
+
+    func testAFormWithoutLimitersRefusesAnOutputThatHasOne() throws {
+        let now = setup([protected(speaker(.program, 0, [(ep("a", 0), 0, 0)]), limiter: -3), speaker(.program, 1, [(ep("a", 1), 0, 0)])])
+        let levels = PlayedLevels(now: now, before: nil, deviceNames: ["a": "DAC"])
+        XCTAssertThrowsError(try levels.keeping(in: nil, on: "a")) {
+            XCTAssertTrue($0.localizedDescription.contains("Output 1 of DAC plays with its own limiter"), $0.localizedDescription)
+        }
+        XCTAssertNoThrow(try levels.keeping(in: nil, on: "b"), "another device: that output does not play on")
+    }
+
+    // MARK: A routing alone (G111)
+
+    func testARoutingWithoutAnArrangementKeepsTheCutsOfEveryMain() throws {
+        var now = SpeakerSetupState()
+        now.routing = .captured(routing((0..<5).map { speaker(.program, $0, [(ep("a", UInt32($0)), -Double($0) - 1, 0)]) }))
+        XCTAssertEqual(
+            try kept(now, nil, (0..<5).map { speaker(.program, $0, [(ep("b", UInt32($0)), 0, 0)]) }, .fiveOne),
+            (0..<5).map { [-Double($0) - 1, 0] })
+    }
 }

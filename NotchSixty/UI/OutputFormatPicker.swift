@@ -19,7 +19,9 @@ struct OutputFormatPicker: View {
 
     var body: some View {
         let device = device
-        Group {
+        // A stack, not a Group: a Group with nothing in it has no view for `.task` to run on, so inside a page the formats
+        // were never read and the menu never showed (E39 S6h).
+        VStack(alignment: .leading, spacing: 0) {
             if FeatureFlags().isEnabled(.autoDither), let device, !options.isEmpty {
                 let current = OutputFormatChoicePolicy.selected(in: options, formats: device.physicalFormats)
                 VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {

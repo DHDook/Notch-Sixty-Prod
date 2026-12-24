@@ -13,6 +13,7 @@ struct ProductionOutputRoutingPage: View {
     var openRoutingEditor: () -> Void = {}
     /// E39 S6h: fills each device's sample format menu; nil shows none.
     var engine: AudioIOEngine?
+    var formatControl: any OutputFormatControlling = CoreAudioOutputFormatControl()
 
     @State private var newOverrides: [Int: PhysicalOutputEndpoint] = [:]
     @State private var newType: OutputSpeakerType = .fullRange
@@ -106,7 +107,9 @@ struct ProductionOutputRoutingPage: View {
                 Text("Drift: \(row.driftText) · Delay: \(row.delayText)")
                     .font(DesignType.caption.font)
                     .foregroundStyle(.secondary)
-                if let engine { OutputFormatPicker(engine: engine, deviceUID: row.uid) }
+                if let engine {
+                    OutputFormatPicker(engine: engine, deviceUID: row.uid, control: formatControl)
+                }
             }
             controls(for: row)
         }
