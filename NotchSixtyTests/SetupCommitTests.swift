@@ -835,7 +835,12 @@ final class SetupCommitTests: XCTestCase {
             app.profiles.strengthUnsettled[systemID] = .init(
                 changeID: UUID(), settled: 0.8, restores: app.profiles.correctionRestoreCount)
             if refusedAtOnce {
-                app.engine.transport.setupWriteObserverForTesting = { step in if step == "room correction" { throw Injected() } }
+                var refused = false  // once: the way back works
+                app.engine.transport.setupWriteObserverForTesting = { step in
+                    guard step == "room correction", !refused else { return }
+                    refused = true
+                    throw Injected()
+                }
             } else { _ = installStart(app, failing: 1) }
             do {
                 _ = try await service.restoreOffMain(saved.id)

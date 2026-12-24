@@ -381,7 +381,7 @@ final class RoomCorrectionStrengthTests: XCTestCase {
     /// While a new strength designs, the correction that plays still has the earlier one: that pair is what a snapshot holds
     /// and what a setup change with another correction leaves (a restore that cannot start: `SetupCommitTests`).
     func testWhileAStrengthDesignsTheOneThatPlaysIsKeptWithItsCorrection() async throws {
-        for end in ["snapshot", "setup change"] {
+        for end in ["snapshot", "finished", "setup change"] {
             let (controller, gate, _) = try await playing(presets: false)
             let profiles = controller.profiles, service = snapshots(controller)
             let playing = profiles.engine.roomCorrectionConfiguration
@@ -393,11 +393,20 @@ final class RoomCorrectionStrengthTests: XCTestCase {
             case "snapshot":
                 let saved = service.save(named: "Meanwhile")
                 XCTAssertNil(saved.system.correctionStrength, "full, as it plays")
+                _ = try service.restore(saved.id)
                 gate.open()
                 try await change.value
-                XCTAssertEqual(controller.correctionStrength, 0.5)
+            case "finished":
+                let saved = service.save(named: "Meanwhile")
+                gate.open()
+                try await change.value
                 XCTAssertEqual(service.capture(name: "After").system.correctionStrength, 0.5)
-                _ = try service.restore(saved.id)
+                // The design of full strength is gone now (rest of G41): refused as a whole, never one without the other.
+                let half = profiles.engine.roomCorrectionConfiguration
+                XCTAssertThrowsError(try service.restore(saved.id))
+                XCTAssertEqual(controller.correctionStrength, 0.5)
+                XCTAssertEqual(profiles.engine.roomCorrectionConfiguration, half)
+                continue
             default:
                 var to = SpeakerSetupState(), other = playing
                 other.enabled = false
