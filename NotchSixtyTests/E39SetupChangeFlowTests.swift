@@ -1596,13 +1596,11 @@ final class E39SetupChangeFlowTests: XCTestCase {
         app.model.open(.topology)
         app.model.next()
         XCTAssertNil(app.model.pendingLowering, "nothing is left behind any more")
-        app.model.next()
-        let step = app.model.step
-        XCTAssertGreaterThan(step.index, SystemSetupStep.microphone.index)
+        XCTAssertEqual(app.model.step, .microphone, app.model.message ?? "")
         app.model.closeForLater()
         let later = try launch()
         later.model.begin(preset: .full)
-        XCTAssertEqual(later.model.step, step, later.model.message ?? "")
+        XCTAssertEqual(later.model.step, .microphone, later.model.message ?? "")
         later.model.cancel()
     }
 
@@ -1615,10 +1613,16 @@ final class E39SetupChangeFlowTests: XCTestCase {
         app.model.next()
         app.model.pendingLowering = nil
         app.model.confirmLowering()
-        app.model.next()
-        let step = app.model.step
-        XCTAssertGreaterThan(step.index, SystemSetupStep.microphone.index)
         app.model.closeForLater()
+        // No microphone here, so the file says how far the run was: Next alone could not get there.
+        let step = SystemSetupStep.measure
+        let url = app.directory.appendingPathComponent("sessions").appendingPathComponent(try XCTUnwrap(app.sessionFiles.first))
+        var json = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        var run = try XCTUnwrap(json["flow"] as? [String: Any])
+        XCTAssertEqual(run["step"] as? String, SystemSetupStep.microphone.rawValue)
+        run["step"] = step.rawValue
+        json["flow"] = run
+        try JSONSerialization.data(withJSONObject: json).write(to: url)
 
         let without = try launch(devices: ["dac", "third"])
         var quieter = try XCTUnwrap(without.engine.speakerRoutingConfiguration)
