@@ -20,6 +20,8 @@ struct FilterExportStage: Equatable, Sendable {
     var kind: UInt32
     var name: String
     var exportClass: FilterExportClass
+    /// E38 S46 (G178): an Audio Unit rack that runs inside the Quiet Zone feed; the feed is left out too and gets its own line.
+    var holdsQuietZoneFeed = false
 }
 
 /// One line of the "this export cannot carry" list.
@@ -43,7 +45,8 @@ struct FilterExportPlan: Equatable, Sendable {
         self.staticContext = staticContext
         stages = spec.stages.map { stage in
             let (name, cls) = Self.classify(stage)
-            return FilterExportStage(stageId: stage.stageId, kind: stage.kind, name: name, exportClass: cls)
+            return FilterExportStage(stageId: stage.stageId, kind: stage.kind, name: name, exportClass: cls,
+                                     holdsQuietZoneFeed: stage.externalIsQuietZoneFeed && !stage.externalPassesProgramme)
         }
     }
 
@@ -77,6 +80,10 @@ struct FilterExportPlan: Equatable, Sendable {
             case .excluded(let r): never = false; reason = r
             case .neverExported(let r): never = true; reason = r
             default: continue
+            }
+            if stage.holdsQuietZoneFeed, seen.insert(SignalPathNames.quietZoneFeed).inserted {
+                out.append(FilterExportExclusion(
+                    name: SignalPathNames.quietZoneFeed, reason: Self.neverReason, neverExported: true, advice: nil))
             }
             guard seen.insert(stage.name).inserted else { continue }
             let advice = stage.kind == N60_STAGE_PROTECTION.rawValue ? "Set a limiter on the target." : nil

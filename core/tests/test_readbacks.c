@@ -11,6 +11,7 @@
  *  - reset-on-read, argument validation.
  */
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -276,6 +277,120 @@ static void republish(n60_graph *g, double rate, uint32_t ch, const n60_stage_de
     CHECK(n60_graph_publish(g, &d) == N60_STATUS_OK, "publish at %.0f", rate);
 }
 
+/* E38 S46 (ABI v68): the gain rider's attenuation, the sustained limiter reduction and the limiter input peak without the
+ * rider. A steady tone into the limiter needs a fixed total reduction, so at any moment rider + limiter must add up to it. */
+static void testRider(double rate) {
+    const float on[18] = {1, -6, 1, 50, 5, 1, 2, 0, 6, 0, 0.5f, 2, 0, 1, 1, 1, 6, 0};
+    float off[18], bypass[18];
+    memcpy(off, on, sizeof off);
+    off[14] = 0;
+    memcpy(bypass, off, sizeof bypass);
+    bypass[0] = 0; bypass[5] = 0; bypass[6] = 1;
+    double sig[2] = {0.9, 0.45};
+    const double need = db(0.9) + 6.0;
+    n60_stage_desc st = stage(N60_STAGE_PROTECTION, 20, N60_LANE_ALL, 0, off, 18);
+    uint64_t pos = 0;
+    const uint64_t second = (uint64_t)rate;
+    {
+        /* Rider off: nothing is taken, both input peaks agree, and the 1 s follower has covered 1 - 1/e after one second. */
+        n60_graph *g = build(rate, 2, &st, 1);
+        run(g, 2, 0, second, isp, rate, sig);
+        n60_dynamics_readback r = readDyn(g, 20, 0, NULL);
+        CHECK(r.riderNowDb == 0.0f && r.riderMaxDb == 0.0f, "%.0f rider off reads %.4f/%.4f", rate, r.riderNowDb, r.riderMaxDb);
+        CHECK(r.inTruePeakPreRider == r.inTruePeak && r.inTruePeak > 0.8f, "%.0f rider off peaks %.5f vs %.5f", rate, r.inTruePeakPreRider, r.inTruePeak);
+        CHECK(fabs(r.sustainedNowDb - need * (1.0 - exp(-1.0))) < 0.1, "%.0f sustained %.4f expected %.4f", rate, r.sustainedNowDb, need * (1.0 - exp(-1.0)));
+        n60_graph_retire(g);
+    }
+    {
+        /* The same on a stage without the v12 parameters, and with the limiter idle. */
+        st.paramCount = 7;
+        n60_graph *g = build(rate, 2, &st, 1);
+        run(g, 2, 0, second, isp, rate, sig);
+        n60_dynamics_readback r = readDyn(g, 20, 0, NULL);
+        CHECK(fabs(r.sustainedNowDb - need * (1.0 - exp(-1.0))) < 0.1, "%.0f plain limiter sustained %.4f", rate, r.sustainedNowDb);
+        const double quiet[2] = {0.1, 0.1};
+        run(g, 2, second, second, isp, rate, quiet);
+        const float after = readDyn(g, 20, 0, NULL).sustainedNowDb;
+        CHECK(after < r.sustainedNowDb * 0.5f && after > r.sustainedNowDb * 0.3f, "%.0f sustained falls to %.4f", rate, after);
+        n60_graph_retire(g);
+        st.paramCount = 18;
+    }
+    st.params = on;
+    n60_graph *g = build(rate, 2, &st, 1);
+    run(g, 2, pos, 3 * second, isp, rate, sig);
+    pos += 3 * second;
+    n60_dynamics_readback r0 = readDyn(g, 20, 0, NULL), r1 = readDyn(g, 20, 1, NULL);
+    CHECK(r0.riderNowDb > 0.5f && fabs(r0.riderNowDb + r0.grNowDb - need) < 0.05, "%.0f rider %.4f + limiter %.4f expected %.4f", rate, r0.riderNowDb, r0.grNowDb, need);
+    CHECK(r0.riderMaxDb >= r0.riderNowDb && r0.riderMaxDb < need, "%.0f rider max %.4f now %.4f", rate, r0.riderMaxDb, r0.riderNowDb);
+    CHECK(r1.riderNowDb == r0.riderNowDb && r1.riderMaxDb == r0.riderMaxDb && r1.sustainedNowDb == r0.sustainedNowDb, "%.0f reading one lane took the other's rider values", rate);
+    /* After the reset only the ridden signal is seen: the plain peak has dropped by the rider, the other one has not. The rider
+     * still grows, so the drop lies between what it held at the start of this stretch and its largest value. */
+    const float atStart = r0.riderNowDb;
+    run(g, 2, pos, second / 10, isp, rate, sig);
+    pos += second / 10;
+    r0 = readDyn(g, 20, 0, NULL);
+    r1 = readDyn(g, 20, 1, NULL);
+    CHECK(fabs(db(r0.inTruePeakPreRider / 0.9)) < 0.06 && fabs(db(r1.inTruePeakPreRider / 0.45)) < 0.06, "%.0f peaks ahead of the rider %.4f %.4f", rate, r0.inTruePeakPreRider, r1.inTruePeakPreRider);
+    const double drop = db(0.9 / r0.inTruePeak);
+    CHECK(drop > atStart - 0.02 && drop < r0.riderMaxDb + 0.02, "%.0f the rider lowered the peak by %.4f, reported %.4f to %.4f", rate, drop, atStart, r0.riderMaxDb);
+    r0 = readDyn(g, 20, 0, NULL);
+    CHECK(r0.riderMaxDb == 0.0f && r0.inTruePeakPreRider == 0.0f && r0.riderNowDb > 0.5f && r0.sustainedNowDb > 0.5f, "%.0f what a read resets", rate);
+
+    /* Callers built against v65 and v66 still read, and nothing past their struct is written. */
+    const size_t sizes[2] = {offsetof(n60_dynamics_readback, boostNowDb), offsetof(n60_dynamics_readback, riderNowDb)};
+    for (int k = 0; k < 2; k++) {
+        n60_dynamics_readback old;
+        memset(&old, 0x5a, sizeof old);
+        const n60_dynamics_readback untouched = old;
+        old.structSize = (uint32_t)sizes[k];
+        CHECK(n60_graph_read_dynamics(g, 20, 0, &old) == N60_STATUS_OK && old.kind == N60_STAGE_PROTECTION && old.grNowDb > 0.5f && old.structSize == sizes[k], "%.0f struct size %zu", rate, sizes[k]);
+        CHECK(memcmp((const char *)&old + sizes[k], (const char *)&untouched + sizes[k], sizeof old - sizes[k]) == 0, "%.0f wrote past a %zu byte struct", rate, sizes[k]);
+    }
+
+    /* Switched off, the rider lets go over its own time: what it still holds is still reported. */
+    const float held = r0.riderNowDb;
+    st.params = off;
+    republish(g, rate, 2, &st, 1);
+    run(g, 2, pos, second / 10, isp, rate, sig);
+    pos += second / 10;
+    (void)readDyn(g, 20, 0, NULL); /* the oversampling filter starts empty in a new graph: its onset overshoots a little */
+    run(g, 2, pos, second / 2, isp, rate, sig);
+    pos += second / 2;
+    r0 = readDyn(g, 20, 0, NULL);
+    CHECK(r0.riderNowDb > 0.1f && r0.riderNowDb < held && r0.riderMaxDb >= r0.riderNowDb, "%.0f rider letting go %.4f from %.4f", rate, r0.riderNowDb, held);
+    CHECK(fabs(db(r0.inTruePeakPreRider / 0.9)) < 0.06, "%.0f peak while letting go %.4f", rate, r0.inTruePeakPreRider);
+
+    /* Without the rider and clipper parameters (what the app publishes when both are off) nothing is held any more, and the
+     * sustained reduction is still followed: it goes on from where it was and settles on the whole reduction. */
+    st.params = off;
+    st.paramCount = 7;
+    const float sustainedBefore = r0.sustainedNowDb;
+    republish(g, rate, 2, &st, 1);
+    run(g, 2, pos, second / 10, isp, rate, sig);
+    pos += second / 10;
+    r0 = readDyn(g, 20, 0, NULL);
+    CHECK(r0.riderNowDb == 0.0f && r0.riderMaxDb == 0.0f && r0.inTruePeakPreRider == r0.inTruePeak, "%.0f plain limiter reads a rider %.4f", rate, r0.riderNowDb);
+    CHECK(r0.sustainedNowDb > sustainedBefore - 0.05 && r0.sustainedNowDb < need, "%.0f sustained %.4f after %.4f", rate, r0.sustainedNowDb, sustainedBefore);
+    st.paramCount = 18;
+
+    st.params = bypass;
+    republish(g, rate, 2, &st, 1);
+    run(g, 2, pos, second / 10, isp, rate, sig);
+    (void)readDyn(g, 20, 0, NULL);
+    r0 = readDyn(g, 20, 0, NULL);
+    CHECK(r0.riderNowDb == 0.0f && r0.sustainedNowDb == 0.0f && r0.riderMaxDb == 0.0f && r0.inTruePeakPreRider == 0.0f, "%.0f bypass reads %.4f %.4f", rate, r0.riderNowDb, r0.sustainedNowDb);
+    n60_graph_retire(g);
+
+    /* The other kinds have no rider. */
+    const float expander[6] = {-50, 2, -40, 2, 50, 1};
+    st = stage(N60_STAGE_EXPANDER, 20, 0, 0, expander, 6);
+    g = build(rate, 2, &st, 1);
+    run(g, 2, 0, second / 10, isp, rate, sig);
+    r0 = readDyn(g, 20, 0, NULL);
+    CHECK(r0.riderNowDb == 0.0f && r0.riderMaxDb == 0.0f && r0.sustainedNowDb == 0.0f && r0.inTruePeakPreRider == 0.0f, "%.0f expander has no rider values", rate);
+    n60_graph_retire(g);
+}
+
 /* S8c follow-up: the limiter is switched off, then on again, while the graph is rendering. The limiter
  * flag is not a live parameter (only 1..3 are), so the switch is a topology publish; the readbacks must
  * follow it: a bypassed limiter reads zero reduction and no guard, passes the signal through unchanged,
@@ -434,6 +549,7 @@ int main(void) {
         testCompressor(kRates[i]);
         testExpander(kRates[i]);
         testProtection(kRates[i]);
+        testRider(kRates[i]);
         testOverRange(kRates[i]);
         testLimiterBypassedDuringPlayback(kRates[i]);
         testMeterGating(kRates[i]);

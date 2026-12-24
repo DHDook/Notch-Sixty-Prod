@@ -99,7 +99,7 @@ final class LoudnessAndGainReductionTests: XCTestCase {
         let result = TotalGainReduction.compute(configuration: d, latest: { _ in 9 })
         XCTAssertEqual(result.totalDB, 0)
         XCTAssertEqual(result.notCounted, ["Gain rider", "Loudness Match"])
-        XCTAssertEqual(TotalGainReduction.note(result), "Not counted (no gain-reduction reading): Gain rider, Loudness Match.")
+        XCTAssertEqual(TotalGainReduction.note(result), "Not counted in the total: Gain rider, Loudness Match.")
         XCTAssertNil(TotalGainReduction.note(TotalGainReduction.compute(configuration: DynamicsConfiguration(), latest: { _ in 0 })))
     }
 

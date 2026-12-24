@@ -130,7 +130,7 @@ struct UnifiedGraphAncActuators: Equatable, Sendable {
             spec.stages.insert(UnifiedGraphStageSpec(
                 kind: N60_STAGE_EXTERNAL.rawValue, stageId: Self.feedStageId, laneA: 0,
                 laneMask: feedLaneMask(base: base), capacityFrames: externalLatencyFrames, params: [1],
-                externalPassesProgramme: !feedHasInnerRack), at: feedAt)
+                externalPassesProgramme: !feedHasInnerRack, externalIsQuietZoneFeed: true), at: feedAt)
         }
         let injectAt = spec.stages.firstIndex { tail.contains($0.kind) } ?? spec.stages.count
         spec.stages.insert(contentsOf: guards + injects, at: injectAt)

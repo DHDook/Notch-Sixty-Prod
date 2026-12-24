@@ -35,7 +35,7 @@ extern "C" {
 #endif
 
 /* Bumped on any incompatible change to a struct or function below. */
-#define N60_GRAPH_ABI_VERSION 67u
+#define N60_GRAPH_ABI_VERSION 68u
 
 typedef struct n60_graph n60_graph; /* opaque */
 
@@ -1375,9 +1375,14 @@ typedef struct n60_dynamics_readback {
     float effectiveReleaseMs; /* PROTECTION (ABI v46): the limiter's effective release time (ms) at the end of the last block while auto release is on; 0 otherwise and for the other kinds (not reset by the read) */
     float boostNowDb;         /* COMPRESSOR in upward mode (ABI v66, E38 S32): the lift (>= 0 dB, make-up not included) at the end of the last block; 0 otherwise (not reset) */
     float boostMaxDb;         /* the largest lift (>= 0 dB) since the previous read; reset by the read; 0 outside upward mode */
+    /* ABI v68 (E38 S46): PROTECTION; the rider values are 0 without the v12 parameters, and all four are 0 for the other kinds. */
+    float riderNowDb;         /* attenuation (>= 0 dB) the gain rider applies ahead of the limiter at the end of the last block (not reset) */
+    float riderMaxDb;         /* its largest value since the previous read; reset by the read */
+    float sustainedNowDb;     /* the limiter's sustained reduction (>= 0 dB, 1 s follower) at the end of the last block (not reset) */
+    float inTruePeakPreRider; /* PROTECTION: inTruePeak with the rider's attenuation taken out again (each block's peak raised by the most the rider took in that block), linear; equals inTruePeak while the rider is idle; reset by the read */
 } n60_dynamics_readback;
-/* ABI v66: a caller whose structSize is the v65 size (offsetof(n60_dynamics_readback, boostNowDb)) is still accepted and reads as before;
- * the two boost fields are then not written. */
+/* A caller whose structSize is the v65 size (offsetof(n60_dynamics_readback, boostNowDb)) or the v66 size (offsetof(n60_dynamics_readback,
+ * riderNowDb)) is still accepted and reads as before; the later fields are then not written. */
 
 /* Reads a COMPRESSOR, CORE_DYNAMICS, EXPANDER or PROTECTION stage for one output lane. A linked group
  * reports its shared gain reduction on every lane it covers; the protection limiter is linked across its

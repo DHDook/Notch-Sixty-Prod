@@ -302,8 +302,50 @@ final class HeadroomCoverageTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(50))
         task.cancel()
         await task.value
-        XCTAssertEqual(published.count, 3, "cleared, first graph, second graph; nothing is worked out again without a change")
+        XCTAssertEqual(published.count, 2, "first graph, second graph; nothing is worked out again without a change")
         XCTAssertEqual(try XCTUnwrap(published.last?.first).peakGainDB, db(1 + linear(-12)), accuracy: 0.01)
+    }
+
+    /// S46 (G176): switching an option starts the follower anew. The rows on screen stay until the new figures are in; they are
+    /// cleared only when nothing runs.
+    func testTheRowsNeverBlankWhileSomethingRuns() async throws {
+        let spec = try fedSpec(rate: 48_000, volume: 1, authorised: true, innerRack: false)
+        for running in [true, false] {
+            var published: [[OutputHeadroom]] = []
+            let first = expectation(description: "something published")
+            first.assertForOverFulfill = false
+            let task = Task { @MainActor in
+                await HeadroomFollower.run(every: .milliseconds(5), read: {
+                    running ? HeadroomFollower.Input(spec: spec, laneCount: 2, strict: false) : nil
+                }, publish: { published.append($0); first.fulfill() })
+            }
+            await fulfillment(of: [first], timeout: 20)
+            try await Task.sleep(for: .milliseconds(50))
+            task.cancel()
+            await task.value
+            XCTAssertEqual(published.map(\.count), [running ? 2 : 0])
+        }
+    }
+
+    /// S46 (G179): a gain that still rises at the last point looked at has no frequency worth naming.
+    func testAPeakAtTheTopOfTheBandIsWordedPlainly() throws {
+        for rate in Self.rates {
+            for (section, atTop) in [
+                (UnifiedGraphPEQSection(type: 2, frequencyHz: 14_000, gainDB: 6, q: 0.7), true),
+                (UnifiedGraphPEQSection(type: 0, frequencyHz: 20_000, gainDB: 6, q: 4), false),
+            ] {
+                var left = UnifiedGraphLane()
+                left.eq = [section]
+                var c = UnifiedGraphConfiguration(sampleRate: rate, lanes: [left, UnifiedGraphLane()])
+                c.outputProtection = UnifiedGraphOutputProtection()
+                let result = analyse(try c.makeSpec(), lanes: 2)[0]
+                XCTAssertEqual(result.peakGainDB, 6, accuracy: 0.05, "rate \(rate)")
+                XCTAssertEqual(result.peakIsAtBandTop, atTop, "\(result.peakHz) Hz at \(rate)")
+                let text = ProductionOutputProtectionSection.headroomText(result)
+                XCTAssertEqual(text.contains("at the top of the band"), atTop, text)
+                XCTAssertEqual(text.contains(" Hz"), !atTop, text)
+            }
+        }
     }
 
     func testTheCrossoverCardFitsBothScreenSizes() throws {
@@ -507,7 +549,14 @@ final class HeadroomCoverageTests: XCTestCase {
             XCTAssertTrue(named.contains { $0.name == "Quiet Zone feed" && $0.neverExported }, "\(named.map(\.name))")
             XCTAssertFalse(named.contains { $0.name == "Audio Unit rack" }, "no rack is loaded")
             let inside = FilterExportPlan(spec: try fedSpec(rate: rate, volume: 1, authorised: true, innerRack: true)).exclusions
-            XCTAssertTrue(inside.contains { $0.name == "Audio Unit rack" }, "\(inside.map(\.name))")
+            // S46 (G178): both are left out, so both are named, whether the running graph has the rack yet or not.
+            let staged = FilterExportPlan(spec: SignalPathModel.effectiveSpec(
+                published: feed, rack: SignalPathRack(latencyFrames: 64, channelCount: 2))).exclusions
+            for list in [inside, staged] {
+                for name in ["Quiet Zone feed", "Audio Unit rack"] {
+                    XCTAssertEqual(list.filter { $0.name == name && $0.neverExported == (name == "Quiet Zone feed") }.count, 1, "\(list.map(\.name)) at \(rate)")
+                }
+            }
 
             // Multichannel: the rack runs ahead of the graph, which does not show it.
             var c = UnifiedGraphConfiguration(sampleRate: rate, lanes: [UnifiedGraphLane(), UnifiedGraphLane()])
@@ -525,13 +574,24 @@ final class HeadroomCoverageTests: XCTestCase {
 
     // MARK: Measured headroom (G169)
 
-    private func limited(rate: Double, independent: Bool, guardOn: Bool = true) throws -> UnifiedGraphHost {
+    private func limited(rate: Double, independent: Bool, guardOn: Bool = true, rider: Bool = false) throws -> UnifiedGraphHost {
+        try UnifiedGraphHost(spec: try limitedSpec(rate: rate, independent: independent, guardOn: guardOn, rider: rider))
+    }
+
+    private func limitedSpec(rate: Double, independent: Bool, guardOn: Bool = true, rider: Bool = false) throws -> UnifiedGraphSpec {
         var c = UnifiedGraphConfiguration(sampleRate: rate, lanes: [UnifiedGraphLane(), UnifiedGraphLane()])
         c.protection = UnifiedGraphProtection(
             limiterEnabled: true, ceilingDB: -1, attackMilliseconds: 1, releaseMilliseconds: 50,
             lookAheadMilliseconds: 2, truePeakGuard: guardOn, oversampling: guardOn ? 2 : 1)
+        c.protection?.rider = UnifiedGraphGainRider(enabled: rider, targetDB: 1, maxDB: 6, speed: 0)
         c.outputProtection = UnifiedGraphOutputProtection(independent: independent)
-        return try UnifiedGraphHost(spec: try c.makeSpec())
+        return try c.makeSpec()
+    }
+
+    private func overlay(_ host: UnifiedGraphHost) -> N60StereoBridgeDiagnostics {
+        var diagnostics = N60StereoBridgeDiagnostics()
+        host.overlayStereoReadbacks(&diagnostics, latencyFrames: 0, includeOutput: true)
+        return diagnostics
     }
 
     func testAHotterRightOutputSetsTheFigureInBothModesAtEveryRate() throws {
@@ -571,6 +631,9 @@ final class HeadroomCoverageTests: XCTestCase {
             let observed = try XCTUnwrap(host.updatedLimiterObservation())
             XCTAssertEqual(db(Double(observed.inputTruePeakLinear)), db(0.4), accuracy: 0.1, "what played before it began does not count")
             XCTAssertEqual(observed.loudestOutput, 1)
+            // S46: nor does the observation, or the per-output list, take one away from the meters.
+            XCTAssertEqual(db(Double(overlay(host).inputTruePeakLinear)), db(0.9), accuracy: 0.1, "independent \(independent)")
+            XCTAssertLessThan(overlay(host).inputTruePeakLinear, 0.1, "a second look shows only what is new")
             host.endLimiterObservation()
             XCTAssertNil(host.updatedLimiterObservation())
         }
@@ -621,42 +684,195 @@ final class HeadroomCoverageTests: XCTestCase {
         XCTAssertFalse(HeadroomAssistantError.processingChanged.localizedDescription.contains("True Peak Guard"))
     }
 
-    /// The rider lets go slowly after it is turned off, so the session has to start anew.
-    func testAGraphRemembersThatTheGainRiderRan() throws {
-        func spec(rider: Bool) throws -> UnifiedGraphSpec {
-            var c = UnifiedGraphConfiguration(sampleRate: 48_000, lanes: [UnifiedGraphLane(), UnifiedGraphLane()])
-            c.protection = UnifiedGraphProtection(
-                limiterEnabled: true, ceilingDB: -1, attackMilliseconds: 1, releaseMilliseconds: 50,
-                lookAheadMilliseconds: 2, truePeakGuard: true, oversampling: 2)
-            c.protection?.rider = UnifiedGraphGainRider(enabled: rider, targetDB: 2, maxDB: 6, speed: 1)
-            c.outputProtection = UnifiedGraphOutputProtection()
-            return try c.makeSpec()
+    /// S46 (G175): the main Levels bar shows the reduction of whichever output works hardest, linked or independent.
+    func testTheLevelsBarCountsEitherOutputInBothModes() throws {
+        for rate in Self.rates {
+            for independent in [false, true] {
+                for amplitudes in [[0.1, 2.0], [2, 0.1]] {
+                    let host = try limited(rate: rate, independent: independent)
+                    defer { host.release() }
+                    _ = try render(host, rate: rate, hz: 997, amplitudes: amplitudes)
+                    let what = "independent \(independent), \(amplitudes) at \(rate)"
+                    let shown = overlay(host)
+                    XCTAssertEqual(Double(shown.limiterGainReductionDB), 7, accuracy: 0.8, what)
+                    XCTAssertTrue(shown.truePeakGuardActive, what)
+                    XCTAssertGreaterThan(shown.limiterEffectiveReleaseMs, 0, what)
+                }
+            }
         }
-        let host = try UnifiedGraphHost(spec: try spec(rider: false))
-        defer { host.release() }
-        XCTAssertFalse(host.hasRunGainRider)
-        _ = try host.apply(try spec(rider: true))
-        XCTAssertTrue(host.hasRunGainRider)
-        _ = try host.apply(try spec(rider: false))
-        XCTAssertTrue(host.hasRunGainRider, "what it held still lets go")
-        let fresh = try UnifiedGraphHost(spec: try spec(rider: false))
-        defer { fresh.release() }
-        XCTAssertFalse(fresh.hasRunGainRider)
+    }
+
+    /// S46 (G172): what Dynamics and Meters show for the sustained reduction and the rider. The rider is off in most sessions,
+    /// and the sustained reduction has to read there too.
+    func testTheSustainedReductionAndTheRiderReachTheMeters() throws {
+        for rate in Self.rates {
+            for independent in [false, true] {
+                let what = "independent \(independent) at \(rate)"
+                let plain = try limited(rate: rate, independent: independent)
+                defer { plain.release() }
+                _ = try render(plain, rate: rate, hz: 997, seconds: 1, amplitudes: [0.1, 2])
+                var shown = overlay(plain)
+                XCTAssertEqual(Double(shown.sustainedLimiterGainReductionDB), 7 * (1 - exp(-1)), accuracy: 0.3, what)
+                XCTAssertEqual(shown.gainRiderAttenuationDB, 0, what)
+
+                let ridden = try limited(rate: rate, independent: independent, rider: true)
+                defer { ridden.release() }
+                _ = try render(ridden, rate: rate, hz: 997, seconds: 2, amplitudes: [0.1, 2])
+                shown = overlay(ridden)
+                XCTAssertGreaterThan(shown.gainRiderAttenuationDB, 0.5, what)
+                XCTAssertLessThanOrEqual(shown.gainRiderAttenuationDB, 6.001, what)
+            }
+        }
+    }
+
+    /// S46 (G172): with the rider on, the advice rests on the peak ahead of it, and what it took is shown.
+    func testTheEvidenceCountsWhatTheGainRiderTook() throws {
+        for rate in Self.rates {
+            for independent in [false, true] {
+                let what = "independent \(independent) at \(rate)"
+                let host = try limited(rate: rate, independent: independent, rider: true)
+                defer { host.release() }
+                _ = try render(host, rate: rate, hz: 997, seconds: 2, amplitudes: [0.1, 2])
+                host.beginLimiterObservation()
+                _ = try render(host, rate: rate, hz: 997, seconds: 0.5, amplitudes: [0.1, 2])
+                let observed = try XCTUnwrap(host.updatedLimiterObservation())
+                XCTAssertEqual(db(Double(observed.preRiderTruePeakLinear)), db(2), accuracy: 0.15, what)
+                XCTAssertLessThan(db(Double(observed.inputTruePeakLinear)), db(2) - 0.5, what)
+                XCTAssertEqual(observed.loudestOutput, 1, what)
+                var evidence = HeadroomAssistantEvidence()
+                evidence.ingest(observed, elapsedSeconds: 1)
+                XCTAssertTrue(evidence.gainRiderTookPart, what)
+                XCTAssertEqual(evidence.maximumSustainedLimiterGainReductionDB, 0, "still holds what played before it began")
+                evidence.ingest(observed, elapsedSeconds: 20)
+                XCTAssertGreaterThan(evidence.maximumSustainedLimiterGainReductionDB, 0.1, what)
+                XCTAssertEqual(try XCTUnwrap(evidence.maximumPreRiderTruePeakDBTP), db(2), accuracy: 0.15, what)
+                XCTAssertEqual(evidence.maximumGainRiderAttenuationDB, Double(observed.gainRiderAttenuationDB), accuracy: 1e-6)
+
+                // Turned off, with the soft clipper off too, the rider holds nothing back any more and reads so.
+                _ = try host.apply(try limitedSpec(rate: rate, independent: independent))
+                XCTAssertTrue(host.waitForDeferredBuilds())
+                _ = try render(host, rate: rate, hz: 997, seconds: 0.2, amplitudes: [0.1, 0.5])
+                host.beginLimiterObservation()
+                _ = try render(host, rate: rate, hz: 997, seconds: 0.1, amplitudes: [0.1, 0.5])
+                let after = try XCTUnwrap(host.updatedLimiterObservation())
+                XCTAssertEqual(after.gainRiderAttenuationDB, 0, what)
+                XCTAssertEqual(after.preRiderTruePeakLinear, after.inputTruePeakLinear, what)
+            }
+        }
+    }
+
+    // MARK: Engine sessions (G176)
+
+    private final class PassRack: AudioUnitLiveRackStageProcessing {
+        let slotIndex = 0
+        let component: AudioUnitComponentIdentity? = nil
+        let latencyFrames = 0
+        func process(
+            inputInterleaved: UnsafePointer<Float>, outputInterleaved: UnsafeMutablePointer<Float>,
+            frameCount: Int, channelCount: Int, sampleTime: Double
+        ) -> AudioUnitLiveRackStageResult {
+            outputInterleaved.update(from: inputInterleaved, count: frameCount * channelCount)
+            return .success
+        }
+    }
+
+    private var stereoSessions: [CoreAudioTransportSession] = []
+
+    override func tearDown() async throws {
+        stereoSessions.forEach { $0.stop(fadeOut: false) }
+        stereoSessions.removeAll()
+    }
+
+    private func device(rate: Double, channels: UInt32) -> AudioOutputDevice {
+        AudioOutputDevice(
+            deviceID: 9_466, uid: "fixture", name: "Out", nominalSampleRate: rate,
+            availableSampleRateRanges: [AudioSampleRateRange(minimum: 44_100, maximum: 384_000)], outputChannelCount: channels)
+    }
+
+    private func stage(_ engine: AudioIOEngine, rate: Double, channels: Int) throws {
+        try engine.stageAudioUnitRackForNextStart(try AudioUnitLiveRackRuntime(
+            format: AudioUnitRackProcessingFormat(sampleRate: rate, channelCount: channels), totalLatencyFrames: 0,
+            stages: [PassRack()], componentsBySlot: [nil]))
+    }
+
+    /// A running stereo engine with no hardware; its graph has not rendered yet.
+    private func stereoEngine(rate: Double, rack: Bool = false, setUp: (AudioIOEngine) throws -> Void = { _ in }) throws -> AudioIOEngine {
+        let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: [device(rate: rate, channels: 2)]))
+        _ = try engine.refreshOutputDevices()
+        try engine.selectOutput(uid: "fixture")
+        try setUp(engine)
+        if rack { try stage(engine, rate: rate, channels: 2) }
+        let session = try CoreAudioTransportSession(testingSelectedOutput: try XCTUnwrap(engine.selectedOutputDevice), sampleRate: rate)
+        stereoSessions.append(session)
+        session.markIOStartedForTesting()
+        try session.publishDSPGraph(try engine.stereoTransportStartGraphStorage(sampleRate: rate))
+        try engine.installTestingStereoSession(session)
+        return engine
+    }
+
+    /// The running graph does not show a staged rack, so both snapshots the pages read put it in.
+    func testTheEngineSnapshotsShowAStagedRack() throws {
+        try requireGraduated(.outputProtection)
+        func racks(_ spec: UnifiedGraphSpec?) throws -> Int {
+            try XCTUnwrap(spec).stages.filter { $0.kind == N60_STAGE_EXTERNAL.rawValue && !$0.externalPassesProgramme }.count
+        }
+        for rate in Self.rates {
+            for rack in [false, true] {
+                let what = "rack \(rack) at \(rate)", expected = rack ? 1 : 0
+                let stereo = try stereoEngine(rate: rate, rack: rack)
+                XCTAssertEqual(try racks(stereo.headroomSpecSnapshot()?.spec), expected, "stereo headroom, \(what)")
+                XCTAssertEqual(try racks(stereo.exportSpecSnapshot()?.spec), expected, "stereo export, \(what)")
+
+                let wide = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: []))
+                if rack { try stage(wide, rate: rate, channels: 6) }
+                try wide.installTestingNChannelSession(try WideSessionFixture.make(device: device(rate: rate, channels: 7), rate: rate))
+                defer { wide.removeTestingNChannelSession() }
+                XCTAssertEqual(try racks(wide.headroomSpecSnapshot()?.spec), expected, "multichannel headroom, \(what)")
+                XCTAssertEqual(try racks(wide.exportSpecSnapshot()?.spec), expected, "multichannel export, \(what)")
+            }
+        }
+    }
+
+    /// Started before the limiter has reported, an observation says so; it asks for True Peak Guard only when that is off.
+    func testStartingBeforeTheLimiterReportsIsWordedForWhatItIs() throws {
+        for guardOn in [true, false] {
+            for independent in [false, true] {
+                let host = try limited(rate: 48_000, independent: independent, guardOn: guardOn)
+                defer { host.release() }
+                XCTAssertEqual(host.limiterGuardIsPublished, guardOn, "independent \(independent)")
+            }
+            let engine = try stereoEngine(rate: 48_000) { engine in
+                var dynamics = engine.dynamicsConfiguration
+                dynamics.limiter.enabled = true
+                dynamics.limiter.truePeakGuardEnabled = guardOn
+                try engine.replaceDynamicsConfiguration(dynamics)
+            }
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let assistant = HeadroomAssistantController(
+                engine: engine, profiles: ProductProfileController(engine: engine, storageURL: root.appendingPathComponent("p.json")))
+            XCTAssertThrowsError(try assistant.startObservation()) {
+                XCTAssertEqual($0 as? HeadroomAssistantError, guardOn ? .limiterNotReportedYet : .authoritativeTruePeakUnavailable)
+            }
+            guard guardOn else { continue }
+            let host = try XCTUnwrap(stereoSessions.last?.unifiedGraphHostForTesting)
+            _ = try render(host, rate: 48_000, hz: 997, amplitudes: [0.1, 0.1])
+            XCTAssertNoThrow(try assistant.startObservation())
+            assistant.cancelObservation()
+        }
     }
 
     /// Sessions it cannot measure are named; none of the messages sends the user to a switch that would not help.
     func testUnsupportedSessionsAreRefusedInPlainWords() {
         typealias Controller = HeadroomAssistantController
-        XCTAssertNil(Controller.refusal(session: .stereo, gainRiderEnabled: false))
-        XCTAssertNil(Controller.refusal(session: nil, gainRiderEnabled: false))
-        XCTAssertEqual(Controller.refusal(session: .stereo, gainRiderEnabled: true), .gainRiderActive)
-        for rider in [false, true] {
-            XCTAssertEqual(Controller.refusal(session: .multichannel, gainRiderEnabled: rider), .multichannelSession)
-            XCTAssertEqual(Controller.refusal(session: .headphones, gainRiderEnabled: rider), .headphoneSession)
-        }
-        for error in [HeadroomAssistantError.multichannelSession, .headphoneSession, .gainRiderActive] {
+        XCTAssertNil(Controller.refusal(session: .stereo))
+        XCTAssertNil(Controller.refusal(session: nil))
+        XCTAssertEqual(Controller.refusal(session: .multichannel), .multichannelSession)
+        XCTAssertEqual(Controller.refusal(session: .headphones), .headphoneSession)
+        XCTAssertTrue(HeadroomAssistantError.limiterNotReportedYet.localizedDescription.contains("True Peak Guard is on"))
+        for error in [HeadroomAssistantError.multichannelSession, .headphoneSession] {
             let text = error.localizedDescription
-            XCTAssertTrue(text.contains("Measured headroom") || text.contains("Gain Rider"), text)
+            XCTAssertTrue(text.contains("Measured headroom"), text)
             XCTAssertFalse(text.contains("True Peak Guard"), text)
         }
         let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: []))

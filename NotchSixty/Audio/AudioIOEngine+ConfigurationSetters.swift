@@ -210,7 +210,7 @@ extension AudioIOEngine {
     }
 
     /// E9 S5b (G14): gain reduction and true peak per output since the last call (read-and-reset in the core). Empty when no
-    /// graph renders or the flag is off. Only the Outputs list calls this, so no other reader loses its values.
+    /// graph renders or the flag is off. Every reader has its own share of a peak (E38 S46), so none loses values.
     func outputProtectionReadings() -> [UnifiedGraphOutputProtectionReading] {
         let lanes = outputProtectionLanes.count
         guard lanes > 0,

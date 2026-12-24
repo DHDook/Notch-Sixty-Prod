@@ -746,7 +746,7 @@ struct ProductionMetersView: View {
                     spacing: DesignSpacing.m.pt
                 ) {
                     assistantMetric(
-                        "True Peak at Limiter",
+                        assistant.evidence.gainRiderTookPart ? "True Peak before Gain Rider" : "True Peak at Limiter",
                         formatOptionalDBTP(
                             assistant.evidence
                                 .maximumPreRiderTruePeakDBTP
@@ -764,6 +764,16 @@ struct ProductionMetersView: View {
                                 .maximumLimiterGainReductionDB
                         )
                     )
+                    assistantMetric(
+                        "Sustained Limiter GR",
+                        String(format: "%.1f dB", assistant.evidence.maximumSustainedLimiterGainReductionDB)
+                    )
+                    if assistant.evidence.gainRiderTookPart {
+                        assistantMetric(
+                            "Gain Rider",
+                            String(format: "%.1f dB", assistant.evidence.maximumGainRiderAttenuationDB)
+                        )
+                    }
                     assistantMetric(
                         "Safety Clamps",
                         "\(assistant.evidence.safetyClampSamples)"

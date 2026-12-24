@@ -1546,21 +1546,17 @@ final class ProductionInformationArchitectureTests: XCTestCase {
 
     func testHeadroomAssistantReconstructsPeakBeforeGainRider() {
         var evidence = HeadroomAssistantEvidence()
-        let inputLinear =
-            Float(pow(10.0, -3.0 / 20.0))
-
+        var observed = LimiterPeakObservation()
+        observed.outputs[0] = .init(
+            inputTruePeakLinear: Float(pow(10.0, -3.0 / 20.0)),
+            preRiderTruePeakLinear: Float(pow(10.0, -1.0 / 20.0)),
+            outputTruePeakLinear: Float(pow(10.0, -3.0 / 20.0)),
+            gainReductionDB: 0.2,
+            gainRiderAttenuationDB: 2,
+            sustainedGainReductionDB: 0.1,
+            guardActive: true)
         for index in 0..<20 {
-            evidence.ingest(
-                inputTruePeakLinear: inputLinear,
-                outputTruePeakLinear: inputLinear,
-                limiterGainReductionDB: 0.2,
-                sustainedLimiterGainReductionDB: 0.1,
-                gainRiderAttenuationDB: 2.0,
-                truePeakGuardActive: true,
-                cumulativeSafetyClampSamples: 0,
-                initialSafetyClampSamples: 0,
-                elapsedSeconds: 10.0 + Double(index) * 0.1
-            )
+            evidence.ingest(observed, elapsedSeconds: 10.0 + Double(index) * 0.1)
         }
 
         XCTAssertEqual(
