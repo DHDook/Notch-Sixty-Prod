@@ -40,8 +40,10 @@ extension AudioIOEngine {
     }
 
     /// What the user reads while a member is missing; nil when none is.
-    func groupWaitStatus() -> String? {
-        guard let waiting = outputGroupWaitMessage() else { return nil }
+    func groupWaitStatus() -> String? { outputGroupWaitMessage().map(withGroupMuteText) }
+
+    /// Adds which devices are muted, and which could not be. Also for a group that is back and waits for its source.
+    func withGroupMuteText(_ waiting: String) -> String {
         guard recovery.groupWait != nil else { return waiting }
         let fed = crossoverFedDeviceUIDs
         var silent: [String] = [], open: [String] = []

@@ -1585,6 +1585,64 @@ final class E39SetupChangeFlowTests: XCTestCase {
         }
     }
 
+    /// The answer outlasts a second Next, which has nothing to ask, so a resume does not lose the run.
+    func testASecondNextKeepsTheAnswerForTheResume() async throws {
+        let app = try launch()
+        try await prepare(.twoWay, app)
+        chooseOther(app, "second Next")
+        app.model.next()
+        app.model.pendingLowering = nil
+        app.model.confirmLowering()
+        app.model.open(.topology)
+        app.model.next()
+        XCTAssertNil(app.model.pendingLowering, "nothing is left behind any more")
+        app.model.next()
+        let step = app.model.step
+        XCTAssertGreaterThan(step.index, SystemSetupStep.microphone.index)
+        app.model.closeForLater()
+        let later = try launch()
+        later.model.begin(preset: .full)
+        XCTAssertEqual(later.model.step, step, later.model.message ?? "")
+        later.model.cancel()
+    }
+
+    /// G108 with G114: the question of a run that waited for its device is answered, and the run still goes on, although the
+    /// levels in use have changed.
+    func testAWaitingRunGoesOnAfterItsQuestion() async throws {
+        let app = try launch()
+        try await prepare(.twoWay, app)
+        chooseOther(app, "waits")
+        app.model.next()
+        app.model.pendingLowering = nil
+        app.model.confirmLowering()
+        app.model.next()
+        let step = app.model.step
+        XCTAssertGreaterThan(step.index, SystemSetupStep.microphone.index)
+        app.model.closeForLater()
+
+        let without = try launch(devices: ["dac", "third"])
+        var quieter = try XCTUnwrap(without.engine.speakerRoutingConfiguration)
+        for s in quieter.speakers.indices { for w in quieter.speakers[s].ways.indices { quieter.speakers[s].ways[w].trimDB = -6 } }
+        try without.profiles.replaceSelectedSystemSpeakerRouting(quieter)
+        without.model.begin(preset: .full)
+        XCTAssertNotNil(without.model.parkedRun, without.model.message ?? "")
+        without.catalog.devices.append(AudioOutputDevice(
+            deviceID: 71, uid: "other", name: "other", nominalSampleRate: 48_000,
+            availableSampleRateRanges: [AudioSampleRateRange(minimum: 44_100, maximum: 384_000)], outputChannelCount: 8))
+        _ = try without.engine.refreshOutputDevices()
+        without.model.next()
+        if without.model.pendingLowering == nil { without.model.next() }
+        XCTAssertNotNil(without.model.pendingLowering, without.model.message ?? "")
+        XCTAssertNotNil(without.model.parkedRun, "it waits for the answer")
+        without.model.pendingLowering = nil
+        without.model.confirmLowering()
+        XCTAssertEqual(without.model.step, step, without.model.message ?? "")
+        XCTAssertNil(without.model.parkedRun)
+        XCTAssertTrue(levels(without).allSatisfy { $0.hasPrefix("-6.0 dB") }, "\(levels(without))")
+        without.model.cancel()
+        XCTAssertEqual(without.engine.speakerRoutingConfiguration, quieter)
+    }
+
     /// Another question by the time of the answer, or of the resume, is asked again.
     func testAnAnswerCountsOnlyForTheQuestionThatWasShown() async throws {
         let app = try launch()

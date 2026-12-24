@@ -157,7 +157,7 @@ extension AudioIOEngine {
             if case .waitForSource(let uid) = programFoldBuildDecision(for: output) {
                 // The wider source is absent: wait for the same UID, never tap the DAC or another 6-channel device.
                 // Not a build failure, so it never counts toward the retry limit.
-                setLastError(ProgramFoldDownError.sourceUnavailable(uid: uid).errorDescription)
+                setLastError(withGroupMuteText(ProgramFoldDownError.sourceUnavailable(uid: uid).localizedDescription))
                 scheduleRecoveryAttempt(
                     generation: generation,
                     delay: OutputRecoveryRetryPolicy.absentOutputPollInterval

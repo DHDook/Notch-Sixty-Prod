@@ -74,6 +74,7 @@ extension SystemSetupFlowModel {
         var run = waiting
         if let snapshot = flow.snapshot { run.rebase(on: snapshot) }
         run.choices.confirmedLowering = flow.choices.confirmedLowering
+        run.choices.arrangement = flow.choices.arrangement  // with the levels in use now
         if let device = chosenOutputDevice {
             run.outputConfigurationChanged(outputUID: device.uid, sampleRate: device.nominalSampleRate)
         }
@@ -132,11 +133,17 @@ extension SystemSetupFlowModel {
         }
         let earlier = earlierSetup
         let answered = flow.choices.confirmedLowering
-        flow.choices.confirmedLowering = confirmed
+        // Without a question this time the earlier answer stays: a resume from the settings before the run needs it. It
+        // counts only for the very same question.
+        flow.choices.confirmedLowering = confirmed ?? answered
+        // Until the change is accepted the choices stay as made, so a waiting run still knows its speakers (G108).
+        let chosen = flow.choices.arrangement
+        flow.choices.arrangement = change.arrangement
         earlierSetup?.notePlayed(.capture(engine: engine, profiles: profiles))
         do { try saveBeforeFirstWrite() } catch {
             earlierSetup = earlier
             flow.choices.confirmedLowering = answered
+            flow.choices.arrangement = chosen
             throw error
         }
         let write: SpeakerSetupWrite
@@ -145,6 +152,7 @@ extension SystemSetupFlowModel {
         do { write = try profiles.writeSetup(change.target, lowersHighPass: lowers) } catch {
             earlierSetup = earlier
             flow.choices.confirmedLowering = answered
+            flow.choices.arrangement = chosen
             persistSession()
             throw error
         }
@@ -161,6 +169,7 @@ extension SystemSetupFlowModel {
                 if result.notRestored.isEmpty { earlierSetup = earlier }
             }
             guard run == runRevision else { return }
+            if reason != nil { flow.choices.arrangement = chosen }
             persistSession()
             done(reason)
         }
@@ -181,6 +190,8 @@ extension SystemSetupFlowModel {
 
     private struct SpeakersChange {
         var target: SpeakerSetupState
+        /// The chosen speakers with the levels they get.
+        var arrangement: SystemArrangement
         /// A group was joined, left or written anew, so a trial on the old speakers ends with this change.
         var endsTrial: Bool
         var keepsCorrection: Bool
@@ -200,13 +211,11 @@ extension SystemSetupFlowModel {
                 deviceUID: device.uid, detectedChannelCount: detectedChannelCount,
                 channelsInUse: min(arrangement.outputs.channelsInUse, max(detectedChannelCount, 2)),
                 choices: speakerChoices, keeping: arrangement, group: nil)
-            flow.choices.arrangement = arrangement
         }
         let liveGroup = SpeakerSetupState.capture(engine: engine, profiles: profiles).group.value ?? nil
         let speakers = try SpeakerSetupTargets.speakers(
             arrangement, base: base, topologyPreset: topologyPreset, chosenOutput: device.uid, earlier: earlierSetup?.setup,
             played: earlierSetup?.played ?? [], engine: engine, profiles: profiles)
-        flow.choices.arrangement = speakers.arrangement
         var target = speakers.target
         let routing = target.routing.value ?? nil
 
@@ -214,7 +223,8 @@ extension SystemSetupFlowModel {
         let after = Set(group?.deviceUIDs ?? [])
         guard !before.isEmpty || !after.isEmpty else {
             return SpeakersChange(
-                target: target, endsTrial: false, keepsCorrection: true, droppedCrossover: speakers.droppedCrossover)
+                target: target, arrangement: speakers.arrangement, endsTrial: false, keepsCorrection: true,
+                droppedCrossover: speakers.droppedCrossover)
         }
         // E39 S6b: a correction stays when it was made for the same devices and lanes, without the bass step's grids.
         let fits = roomOnlyInstall.map { room in
@@ -231,7 +241,8 @@ extension SystemSetupFlowModel {
             target.roomCorrectionCalibration = .captured(base.roomCorrectionCalibration)
         }
         return SpeakersChange(
-            target: target, endsTrial: true, keepsCorrection: keeps, droppedCrossover: speakers.droppedCrossover)
+            target: target, arrangement: speakers.arrangement, endsTrial: true, keepsCorrection: keeps,
+            droppedCrossover: speakers.droppedCrossover)
     }
 
     /// Ends a setup change: at once, or after playback has started again.

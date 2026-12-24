@@ -2091,6 +2091,8 @@ final class SetupChangeGapTests: XCTestCase {
             let text = app.engine.lastErrorDescription ?? ""
             XCTAssertTrue(text.contains("dac is muted until then") && text.contains("Stop ends the mute"), text)
             XCTAssertFalse(text.contains("third"), text)
+            // Also while the group is whole again and only its program source is missing.
+            XCTAssertTrue(app.engine.withGroupMuteText("Waiting.").hasPrefix("Waiting. dac is muted"))
             // The limit of a forgotten gap does not end a wait that can last for hours.
             app.engine.crossoverGapLimitReached(app.engine.recovery.crossoverGap.generation)
             XCTAssertTrue(hardware.isSilent(70))
