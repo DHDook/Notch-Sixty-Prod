@@ -79,6 +79,8 @@ struct DashboardInputs: Equatable {
     var dynamicsNames: [String] = []
     var correctionEnabled = false
     var correctionFilterName: String?
+    /// E10 S11: the seat preset the installed correction was made for; read-only here.
+    var correctionSeatPresetName: String?
     var acoustics: DashboardAcoustics = .notSetUp
     /// E12 S22: one read-only line per Active Acoustics feature. Empty means the card shows the Room Treatment line only.
     var acousticsStatus: [AcousticsStatusLine] = []
@@ -385,6 +387,7 @@ enum DashboardModel {
     }
 
     static func correctionLine(_ i: DashboardInputs) -> String {
+        if i.correctionEnabled, let preset = i.correctionSeatPresetName { return "Seat preset: \(preset)" }
         if i.correctionEnabled { return i.correctionFilterName ?? "On" }
         if let name = i.correctionFilterName { return "\(name) is loaded but off" }
         return "No correction measured yet"

@@ -681,7 +681,7 @@ struct PlaybackSystemState: Codable, Equatable, Sendable {
     /// calibration is out of date. nil (the default) leaves the stored profile byte-identical.
     var calibrationRecord: SystemCalibrationRecord?
     /// E30 S2: how much of the room correction is applied, 0...1, one value per playback system. nil (the default)
-    /// is 1 and leaves the stored profile byte-identical. It rides in snapshots with the rest of this state.
+    /// is 1 and leaves the stored profile byte-identical. A snapshot restore does not put it back yet (E30 G41).
     var correctionStrength: Double?
 
     init(
@@ -954,6 +954,11 @@ final class ProductProfileController: ObservableObject {
 
     /// E38 S29 (G124): counts system-profile switches that design off the main actor; a newer one supersedes an older.
     var systemSwitchRevision = 0
+    /// E10 S11: a snapshot's correction among the seat presets' stored designs, for the snapshot's system when it is being
+    /// restored. Set by `ProductController`.
+    var seatPresetSnapshotLookup: ((ConfigurationSnapshotCorrection, PlaybackSystemState?) -> SeatPresetSnapshotMatch?)?
+    /// E10 S11: the summary of the seat-preset design a live correction came from (`playingCorrectionCalibration`).
+    var seatPresetSummaryLookup: ((RoomCorrectionConfiguration) -> RoomCorrectionCalibrationSummary?)?
 
     /// Bump when a factory preset changes and `refreshFactoryContentPresets` handles the change.
     private static let factoryRefreshRevision = 1
@@ -1303,7 +1308,7 @@ final class ProductProfileController: ObservableObject {
     /// E27 S2b: program spectrum overlay on the Equalizer graph.
     let eqProgramAnalyser: EQProgramAnalyserController
     private let storageURL: URL
-    private var didRestoreSelection = false
+    private(set) var didRestoreSelection = false
     private var didLoadArchive = false
     private var audioUnitHostObservation: AnyCancellable?
     private var workingStateObservation: ObservationSubscription?
@@ -2385,11 +2390,13 @@ final class ProductProfileController: ObservableObject {
               let index = systemProfiles.firstIndex(where: { $0.id == selectedSystemProfileID }) else {
             throw ProductProfileError.selectedSystemProfileRequired
         }
-        var configuration = systemProfiles[index].state.roomCorrection
+        // E10 S11: a snapshot restore can leave another preset playing than the stored correction; switch what plays.
+        let restored = restoredSeatPresetCorrection
+        var configuration = restored?.correction ?? systemProfiles[index].state.roomCorrection
         configuration.enabled = enabled
         try replaceSelectedSystemRoomCorrection(
             configuration,
-            calibrationSummary: systemProfiles[index].state.roomCorrectionCalibration
+            calibrationSummary: restored?.summary ?? systemProfiles[index].state.roomCorrectionCalibration
         )
     }
 
@@ -2489,7 +2496,7 @@ final class ProductProfileController: ObservableObject {
             playback: PlaybackSystemControlState(engine.playbackControlConfiguration),
             bassManagement: engine.bassManagementConfiguration,
             roomCorrection: engine.roomCorrectionConfiguration,
-            roomCorrectionCalibration: selectedSystemProfile?.state.roomCorrectionCalibration,
+            roomCorrectionCalibration: playingCorrectionCalibration,
             outputRouting: engine.multiOutputRoutingConfiguration,
             outputDeviceProfile: engine.outputDeviceProfileConfiguration,
             headphoneDeviceProfile: engine.headphoneDeviceProfileConfiguration,
@@ -3255,6 +3262,9 @@ struct RoomCorrectionCalibrationSummary: Codable, Equatable, Sendable {
     var algorithmVersion: String
     /// E30 S3: the system when the design was made; nil for designs made before (age only).
     var measurementContext: MeasurementContext? = nil
+    /// E10 S11: the seat preset this design belongs to; nil for any other design.
+    var seatPresetID: UUID? = nil
+    var seatPresetName: String? = nil
 
     init(
         schemaVersion: Int = RoomCorrectionCalibrationSummary.currentSchemaVersion,
@@ -3499,6 +3509,8 @@ struct RoomCorrectionProject: Identifiable, Codable, Equatable, Sendable {
     var targetShaping: ChannelTargetShaping?
     var designs: [RoomCorrectionDesign] = []
     var selectedDesignID: UUID?
+    /// E10 S11: named seat weightings with their designs (absent in older files).
+    var seatPresets: [RoomCorrectionSeatPreset]?
 
     init(
         id: UUID = UUID(),

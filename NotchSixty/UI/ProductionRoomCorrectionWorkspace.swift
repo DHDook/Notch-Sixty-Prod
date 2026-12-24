@@ -66,6 +66,11 @@ struct ProductionRoomCorrectionWorkspace: View {
 
                 if !projects.positions.isEmpty {
                     positionsCard
+                    if mode.showsDesign, projects.seatPresetsEnabled {
+                        RoomCorrectionSeatPresetsCard(
+                            projects: projects, kind: designKind, parameters: currentDesignParameters
+                        ) { actionError = $0 }
+                    }
                 }
 
                 if mode.showsDesign,

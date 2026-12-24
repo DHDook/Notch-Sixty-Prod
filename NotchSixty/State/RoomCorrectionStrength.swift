@@ -2,9 +2,9 @@ import Foundation
 
 // E30 S2 (`e30.everyday`): correction strength on Room Correction and the setup Correction step.
 //
-// The value lives on the playback system (`PlaybackSystemState.correctionStrength`, nil is 1) and so rides in snapshots.
-// The core scales the correction (`strength` in `n60_correct_design_params` and `n60_correct_preview_params`, correct ABI
-// v12); this file only gathers the value, asks the core for a new design from the stored project off the main actor, and
+// The value lives on the playback system (`PlaybackSystemState.correctionStrength`, nil is 1). A snapshot
+// holds it, but a restore does not put it back yet (E30 G41). The core scales the correction (`strength` in
+// `n60_correct_design_params` and `n60_correct_preview_params`, correct ABI v12); this file only gathers the value, asks the core for a new design from the stored project off the main actor, and
 // publishes it through the normal deploy path (the same swap every deployment uses). Bass alignment, crossovers,
 // protection and timing-only designs are not scaled by the core. Strength 0 parks the room-correction stage (it is
 // switched off, a bit-exact pass); raising it again re-synthesises and switches it back on. Control plane only.
@@ -24,7 +24,9 @@ extension RoomCorrectionProjectController {
 
     /// The design that is installed now (the one the stored calibration summary names), if it is in the project.
     var installedDesign: RoomCorrectionDesign? {
-        guard let activeID = profiles.selectedSystemProfile?.state.roomCorrectionCalibration?.activeDesignID else { return nil }
+        let summary = seatPresetsEnabled
+            ? profiles.playingCorrectionCalibration : profiles.selectedSystemProfile?.state.roomCorrectionCalibration
+        guard let activeID = summary?.activeDesignID else { return nil }
         return project?.designs.first { $0.id == activeID }
     }
 
@@ -39,17 +41,44 @@ extension RoomCorrectionProjectController {
         guard strength != previous else { return }
         strengthRevision += 1
         let revision = strengthRevision
+        // The system this change is for; another one, or this one after leaving it, gets nothing (seat presets only).
+        let systemID = profiles.selectedSystemProfileID, visit = profiles.systemSwitchRevision
+        func requireSameSystem() throws {
+            guard seatPresetsEnabled else { return }
+            guard profiles.selectedSystemProfileID == systemID, profiles.systemSwitchRevision == visit else {
+                throw RoomCorrectionSeatPresetError.systemChanged
+            }
+        }
+        // An earlier change moves the playing preset to its own design, so this one starts from what that one leaves.
+        if seatPresetsEnabled {
+            while strengthChangeRunning { await withCheckedContinuation { strengthWaiters.append($0) } }
+            guard revision == strengthRevision else { return }
+            try requireSameSystem()
+            strengthChangeRunning = true
+        }
+        defer {
+            if seatPresetsEnabled {
+                strengthChangeRunning = false
+                let waiting = strengthWaiters
+                strengthWaiters = []
+                waiting.forEach { $0.resume() }
+            }
+        }
         guard let state = profiles.selectedSystemProfile?.state, let installed = installedDesign else { return }
+        // E10 S11: after a snapshot restore the playing correction can be another preset's than the stored one.
+        let isOn = seatPresetsEnabled ? profiles.playingCorrection.enabled : state.roomCorrection.enabled
         if strength == 0 {
-            if state.roomCorrection.enabled { try profiles.setSelectedSystemRoomCorrectionEnabled(false) }
+            if isOn { try profiles.setSelectedSystemRoomCorrectionEnabled(false) }
             return
         }
         // The user switched correction off themselves: keep their choice, the new strength applies to the next design.
-        if !state.roomCorrection.enabled && previous != 0 { return }
+        if !isOn && previous != 0 { return }
         // An earlier change that is still running stores its design while this one computes, which changes the
         // inputs; try again (a newer call ends this one at once).
         var made: RoomCorrectionDesign?
         for attempt in 0..<3 where made == nil {
+            try requireSameSystem()
+            try showSeats(of: installed)
             do {
                 made = try await generateKindDesign(
                     kind: installed.effectiveKind, parameters: installed.parameters, name: installed.name)
@@ -63,12 +92,17 @@ extension RoomCorrectionProjectController {
             try? deleteDesign(id: made.id)
             return
         }
+        // E10 S11: the playing preset follows its weights to the new strength; the others are marked for a redesign.
+        var movedPreset: RoomCorrectionSeatPreset?
         do {
+            try requireSameSystem()
+            movedPreset = try moveSeatPreset(from: installed, to: made)
             try await deploySelectedDesignOffMain()
         } catch {
+            putBackSeatPreset(movedPreset, from: made)
             try? deleteDesign(id: made.id)
             throw error
         }
-        if made.id != installed.id { try? deleteDesign(id: installed.id) }
+        if made.id != installed.id, seatPreset(for: installed) == nil { try? deleteDesign(id: installed.id) }
     }
 }
