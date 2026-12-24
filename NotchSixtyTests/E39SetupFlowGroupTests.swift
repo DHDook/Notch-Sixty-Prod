@@ -12,6 +12,11 @@ final class E39SetupFlowGroupTests: XCTestCase {
     private static let extras: [(uid: String, name: String, channels: Int, rates: [Double]?)] = [
         (uid: second, name: "Second DAC", channels: 2, rates: nil)]
 
+    private let flags = FeatureFlags()
+
+    override func setUp() async throws { flags.setEnabled(true, for: .multiDAC) }
+    override func tearDown() async throws { flags.resetOverrides() }
+
     private func rig(
         extras: [(uid: String, name: String, channels: Int, rates: [Double]?)]? = nil
     ) throws -> OfflineSetupRig {

@@ -69,13 +69,14 @@ extension SystemSetupFlowModel {
 
     /// Asked first by everything that writes a setting, measures or plays.
     func requireOwnSystem() throws {
+        if let setupChangeText { throw SystemSetupApplyError(setupChangeText) }
         guard anotherSystemIsSelected, let startingSystem else { return }
         throw changedError(startingSystem)
     }
 
-    /// `requireOwnSystem()` for an action that shows its refusal itself.
+    /// `requireOwnSystem()` for an action that shows its refusal itself; also refused while the setup is being changed.
     func refusedForAnotherSystem() -> Bool {
-        guard let reason = anotherSystemReason else { return false }
+        guard let reason = anotherSystemReason ?? setupChangeText else { return false }
         message = reason
         return true
     }
@@ -107,7 +108,7 @@ extension SystemSetupFlowModel {
     /// Cancel or Close while another system plays: the run's own system gets the parts a setup writes back from
     /// `snapshot`, in its stored state only. Returns what remains to be done when that fails, or nil. A deleted system has
     /// nothing to put back.
-    func storeEarlierSettings(_ snapshot: PlaybackSystemState, for system: StartingSystem) -> String? {
+    func storeEarlierSettings(_ snapshot: PlaybackSystemState, for system: StartingSystem, before: SystemSetupEarlierSetup? = nil) -> String? {
         guard let id = system.id, let stored = profiles.systemProfiles.first(where: { $0.id == id })?.state else { return nil }
         var state = stored
         state.outputDeviceProfile = snapshot.outputDeviceProfile
@@ -117,6 +118,11 @@ extension SystemSetupFlowModel {
         state.roomCorrectionCalibration = snapshot.roomCorrectionCalibration
         // A setup writes the routing only when it makes, changes or leaves an output group.
         if stored.storedOutputGroup != nil || snapshot.storedOutputGroup != nil { state.speakerRouting = snapshot.speakerRouting }
+        if let before {  // E39 S6g: taken together with `snapshot`, so its routing (also one behind a legacy routing) is right
+            state.speakerRouting = snapshot.speakerRouting
+            if case .captured(let uid) = before.setup.associatedOutputUID { state.associatedOutputUID = uid }
+            if let own = before.stored { state.takeSetup(from: own) }
+        }
         do {
             try profiles.storeSystemState(state, for: id, keepOnFailure: false)
             return nil

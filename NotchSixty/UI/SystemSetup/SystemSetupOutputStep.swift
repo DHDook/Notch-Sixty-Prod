@@ -16,7 +16,7 @@ struct SystemSetupOutputStep: View {
         VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
             Text("Which output plays your speakers?").font(DesignType.sectionTitle.font)
             Picker("Output", selection: Binding(
-                get: { engine.selectedOutputDevice?.uid ?? "" },
+                get: { model.chosenOutputDevice?.uid ?? "" },
                 set: { if !$0.isEmpty { model.chooseOutput(uid: $0) } }
             )) {
                 Text("Choose an output").tag("")
@@ -24,7 +24,7 @@ struct SystemSetupOutputStep: View {
                     Text(device.name).tag(device.uid)
                 }
             }
-            if let device = engine.selectedOutputDevice {
+            if let device = model.chosenOutputDevice {
                 Text("Runs at \(device.nominalSampleRate, specifier: "%g") Hz, the device's own rate.")
                     .font(DesignType.caption.font).foregroundStyle(.secondary)
                 if SystemSetupEntryPolicy.isHeadphoneOutput(

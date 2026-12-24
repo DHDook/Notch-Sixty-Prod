@@ -1,0 +1,253 @@
+{
+  "flow": {
+    "choices": {
+      "alignmentApplied": false,
+      "arrangement": {
+        "bass": "dspToSubOutputs",
+        "layout": "stereo",
+        "outputs": {
+          "channelsInUse": 2,
+          "detectedChannelCount": 8,
+          "deviceUID": "dac",
+          "leaderUID": "dac",
+          "members": [
+            {
+              "channelsInUse": 2,
+              "detectedChannelCount": 8,
+              "deviceUID": "dac"
+            },
+            {
+              "channelsInUse": 2,
+              "detectedChannelCount": 8,
+              "deviceUID": "other"
+            }
+          ]
+        },
+        "realisation": "profile",
+        "receiverBass": {
+          "kind": "undeclared"
+        },
+        "schemaVersion": 1,
+        "speakers": [
+          {
+            "feed": {
+              "endpoint": {
+                "channelIndex": 0,
+                "deviceUID": "dac"
+              },
+              "kind": "direct"
+            },
+            "role": "frontLeft"
+          },
+          {
+            "feed": {
+              "endpoint": {
+                "channelIndex": 1,
+                "deviceUID": "dac"
+              },
+              "kind": "direct"
+            },
+            "role": "frontRight"
+          }
+        ],
+        "subOutputs": [
+          {
+            "channelIndex": 0,
+            "deviceUID": "other"
+          }
+        ],
+        "subwooferCount": 1
+      },
+      "bassApplied": false,
+      "correctionApplied": false,
+      "designKind": "minimumPhase",
+      "measurementIDs": [],
+      "outputUID": "dac",
+      "profileName": "",
+      "sampleRate": 48000,
+      "seatNames": [],
+      "topology": "twoPointOne"
+    },
+    "completed": [
+      "topology",
+      "output"
+    ],
+    "phase": {
+      "running": {}
+    },
+    "skipped": [
+      "levels"
+    ],
+    "snapshot": {
+      "associatedOutputUID": "dac",
+      "bassManagement": {
+        "enabled": true,
+        "frequencyHz": 87,
+        "monitorMode": "recombined",
+        "subGainDB": 0,
+        "subPhaseAlignmentEnabled": false,
+        "subPhaseAlignmentFrequencyHz": 80,
+        "subPhaseAlignmentQ": 0.7,
+        "subPolarityInverted": false,
+        "topology": "linkwitzRiley24"
+      },
+      "outputGainDB": 0,
+      "playback": {
+        "balance": 0,
+        "interChannelDelayMs": 0,
+        "monoOutput": false,
+        "speakerCrossfeedAmount": 0,
+        "speakerCrossfeedEnabled": false,
+        "upmixEnabled": false,
+        "upmixStrength": 0.5
+      },
+      "roomCorrection": {
+        "enabled": false
+      },
+      "schemaVersion": 1,
+      "speakerIR": {
+        "enabled": false
+      },
+      "speakerRouting": {
+        "acknowledgedClockKeys": [],
+        "enabled": true,
+        "matrix": [],
+        "schemaVersion": 1,
+        "speakers": [
+          {
+            "id": "6EA6FE5D-32CE-42F4-8A46-D32D8163B3E3",
+            "name": "Front Left",
+            "source": {
+              "index": 0,
+              "kind": "program"
+            },
+            "ways": [
+              {
+                "delayMilliseconds": 0,
+                "endpoint": {
+                  "channelIndex": 0,
+                  "deviceUID": "dac"
+                },
+                "eq": [],
+                "id": "1ACC9628-EE51-47F5-95A7-7F1D0BFE1B7D",
+                "name": "Front Left",
+                "polarityInverted": false,
+                "realisation": "iir",
+                "role": "fullRange",
+                "trimDB": 0
+              }
+            ]
+          },
+          {
+            "id": "1FB03FBA-7776-45CF-816A-47E400213F22",
+            "name": "Front Right",
+            "source": {
+              "index": 1,
+              "kind": "program"
+            },
+            "ways": [
+              {
+                "delayMilliseconds": 1.25,
+                "endpoint": {
+                  "channelIndex": 1,
+                  "deviceUID": "dac"
+                },
+                "eq": [],
+                "id": "95AFB742-CD01-4F71-9CE1-293A9F4BA9DC",
+                "name": "Front Right",
+                "polarityInverted": false,
+                "realisation": "iir",
+                "role": "fullRange",
+                "trimDB": -2.5
+              }
+            ]
+          },
+          {
+            "id": "2945B091-D359-4D6F-AE0C-5BF3E6DFC668",
+            "name": "Sub 1",
+            "source": {
+              "index": 0,
+              "kind": "sub"
+            },
+            "ways": [
+              {
+                "delayMilliseconds": 0,
+                "endpoint": {
+                  "channelIndex": 0,
+                  "deviceUID": "other"
+                },
+                "eq": [],
+                "id": "BC62E76E-C3FB-4DDC-9B28-0EC6F731341B",
+                "name": "Sub 1",
+                "polarityInverted": false,
+                "realisation": "iir",
+                "role": "subwoofer",
+                "trimDB": -7
+              }
+            ]
+          }
+        ]
+      },
+      "systemArrangement": {
+        "bass": "dspToSubOutputs",
+        "layout": "stereo",
+        "outputs": {
+          "channelsInUse": 2,
+          "detectedChannelCount": 8,
+          "deviceUID": "dac",
+          "leaderUID": "dac",
+          "members": [
+            {
+              "channelsInUse": 2,
+              "detectedChannelCount": 8,
+              "deviceUID": "dac"
+            },
+            {
+              "channelsInUse": 2,
+              "detectedChannelCount": 8,
+              "deviceUID": "other"
+            }
+          ]
+        },
+        "realisation": "profile",
+        "receiverBass": {
+          "kind": "undeclared"
+        },
+        "schemaVersion": 1,
+        "speakers": [
+          {
+            "feed": {
+              "endpoint": {
+                "channelIndex": 0,
+                "deviceUID": "dac"
+              },
+              "kind": "direct"
+            },
+            "role": "frontLeft"
+          },
+          {
+            "feed": {
+              "endpoint": {
+                "channelIndex": 1,
+                "deviceUID": "dac"
+              },
+              "kind": "direct"
+            },
+            "role": "frontRight"
+          }
+        ],
+        "subOutputs": [
+          {
+            "channelIndex": 0,
+            "deviceUID": "other"
+          }
+        ],
+        "subwooferCount": 1
+      }
+    },
+    "step": "microphone"
+  },
+  "playbackSystemKey": "PLAYBACK-SYSTEM",
+  "schemaVersion": 2,
+  "updatedAt": "2026-12-24T06:16:41Z"
+}

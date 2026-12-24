@@ -667,6 +667,52 @@ final class SetupSystemBindingTests: XCTestCase {
         whole.cancel()
     }
 
+    /// E39 S6g: Close while the resume is still putting the speakers in use. The kept measurements are the run's only ones.
+    func testCloseWhileAResumeStartsPlaybackKeepsTheMeasurements() async throws {
+        let label = "close during a resume"
+        let c = try make(.group)
+        defer { c.rig.tearDown() }
+        await driveToApplied(c, label)
+        c.model.closeForLater()
+        XCTAssertNil(c.model.restoreFailure)
+        let kept = c.rig.root.appendingPathComponent("sessions/KeptCampaigns/\(c.own.uuidString.lowercased()).json")
+        let archive = try Data(contentsOf: kept)
+
+        // The other device leads by now, and it plays: the resume needs a stop and a start.
+        var swapped = arrangement(.group)
+        swapped.outputs.group.leaderUID = Self.second
+        swapped.speakers = [ArrangedSpeaker(role: .frontLeft, feed: .direct(ep(Self.second, 0))),
+                            ArrangedSpeaker(role: .frontRight, feed: .direct(ep(Self.second, 1)))]
+        swapped.subOutputs = [ep(Self.first, 0)]
+        let base = c.rig.profiles.captureSystemState()
+        try SystemArrangementApplier.apply(
+            swapped, base: base, topologyPreset: .current(from: base), profiles: c.rig.profiles, engine: c.rig.engine)
+        let between = try XCTUnwrap(c.stored(c.own))
+        try play(c)
+        var release = false
+        c.rig.engine.transport.setupChangeStart = { _ in
+            while !release { try? await Task.sleep(for: .milliseconds(1)) }
+        }
+        let resumed = reopened(c)
+        resumed.begin()
+        XCTAssertTrue(resumed.isChangingSetup, "\(label): \(resumed.message ?? "")")
+        resumed.closeForLater()
+        release = true
+        await wait(label) { !resumed.isChangingSetup }
+        XCTAssertNil(resumed.restoreFailure)
+        XCTAssertEqual(c.stored(c.own), between, label)
+        XCTAssertEqual(try Data(contentsOf: kept), archive, "\(label): untouched")
+
+        let again = reopened(c)
+        again.begin()
+        await wait(label) { !again.isChangingSetup }
+        await again.reapplyTask?.value
+        XCTAssertTrue(again.choices.correctionApplied, "\(label): \(again.message ?? "")")
+        again.cancel()
+        await wait(label) { !again.isChangingSetup }
+        XCTAssertEqual(c.stored(c.own), between, label)
+    }
+
     /// The app ends, without Close, while another system is selected and part of the trial is back: the next resume puts all
     /// of it back, not only the stages that were still waiting.
     func testAResumedTrialInterruptedByAQuitIsWholeAtTheNextResume() async throws {

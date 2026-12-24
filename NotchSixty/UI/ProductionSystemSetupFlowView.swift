@@ -71,22 +71,31 @@ struct ProductionSystemSetupFlowView: View {
         } message: {
             Text("Your measurements and choices will be thrown away and your earlier settings put back. To keep them, use Close and continue later.")
         }
-        .alert("Your earlier settings were not put back", isPresented: Binding(
+        .highPassLoweringDialog(
+            Binding(get: { model.pendingLowering }, set: { model.pendingLowering = $0 })) { model.confirmLowering() }
+        .onChange(of: model.isLeaving) { dismissWhenLeft() }
+        .alert(model.earlierSettingsAreBack ? "Your earlier settings are back" : "Your earlier settings were not put back", isPresented: Binding(
             get: { model.restoreFailure != nil }, set: { _ in })) {
             Button("OK") { model.restoreFailure = nil; dismiss() }
         } message: {
-            Text((model.restoreFailure ?? "") + " Check the Speakers and Room pages before you carry on.")
+            Text((model.restoreFailure ?? "")
+                + (model.earlierSettingsAreBack ? "" : " Check the Speakers and Room pages before you carry on."))
         }
     }
 
     private func cancelNow() {
         model.cancel()
-        if model.restoreFailure == nil { dismiss() }
+        dismissWhenLeft()
     }
 
     private func closeForLater() {
         model.closeForLater()
-        if model.restoreFailure == nil { dismiss() }
+        dismissWhenLeft()
+    }
+
+    /// Cancel and Close can take a moment while playback starts again with the earlier settings.
+    private func dismissWhenLeft() {
+        if !model.isLeaving, model.restoreFailure == nil { dismiss() }
     }
 
     private var header: some View {
@@ -135,10 +144,13 @@ struct ProductionSystemSetupFlowView: View {
         Button("Cancel", role: .cancel) {
             if model.cancelNeedsConfirmation { confirmingCancel = true } else { cancelNow() }
         }
+        .disabled(model.isLeaving || model.isSettingAside)
         Button("Close and continue later") { closeForLater() }
+            .disabled(model.isLeaving || model.isSettingAside)
             .help("Puts your earlier settings back and keeps your measurements. Set Up My System resumes where you left off.")
         if model.preset == .simple {
             Button("Switch to full setup") { model.openFullSetup() }
+                .disabled(model.isChangingSetup)
                 .help("Adds the measuring steps. Nothing you have chosen changes.")
         }
     }
@@ -152,9 +164,9 @@ struct ProductionSystemSetupFlowView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: 320, alignment: .trailing)
         }
-        Button("Back") { model.back() }.disabled(model.step == model.visibleSteps.first)
+        Button("Back") { model.back() }.disabled(model.step == model.visibleSteps.first || model.isChangingSetup)
         if model.flow.canSkip(model.step) {
-            Button("Skip") { model.skip() }
+            Button("Skip") { model.skip() }.disabled(model.isChangingSetup)
         }
         if model.step == .save {
             Button("Save") { model.save() }

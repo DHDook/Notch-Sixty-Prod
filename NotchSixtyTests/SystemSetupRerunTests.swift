@@ -198,6 +198,24 @@ final class SystemSetupRerunTests: XCTestCase {
         }
     }
 
+    /// E39 S6g: with output groups allowed the shortcut puts the same speakers in use first; nothing measured is lost.
+    func testChangeTheSoundOpensAtCorrectionWithOutputGroupsAllowed() async throws {
+        let rig = try OfflineSetupRig(rate: 48_000)
+        defer { rig.tearDown() }
+        let count = await measured(rig, label: "groups allowed")
+        let before = rig.profiles.captureSystemState()
+        let sound = rerunModel(rig, "groups")
+        sound.outputGroupsEnabled = true
+        sound.begin(entry: .changeSound)
+        XCTAssertEqual(sound.step, .correction, sound.message ?? "")
+        XCTAssertEqual(rig.calibration.measurements.count, count)
+        XCTAssertEqual(rig.profiles.captureSystemState().outputDeviceProfile, before.outputDeviceProfile)
+        XCTAssertEqual(rig.engine.bassManagementConfiguration, before.bassManagement)
+        sound.cancel()
+        XCTAssertNil(sound.restoreFailure)
+        XCTAssertEqual(rig.profiles.captureSystemState(), before)
+    }
+
     func testChangeSpeakersOpensAtSpeakersAndChangeTheSoundNeedsKeptMeasurements() async throws {
         let rig = try OfflineSetupRig(rate: 48_000)
         defer { rig.tearDown() }

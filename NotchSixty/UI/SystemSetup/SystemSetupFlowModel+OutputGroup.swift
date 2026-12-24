@@ -23,11 +23,11 @@ extension SystemSetupFlowModel {
     /// True when the flag is on and the output has more than one device.
     var outputGroupIsMulti: Bool { outputGroupsEnabled && outputGroup?.isSingleDevice == false }
 
-    /// The group to build the arrangement across: the stored one when it has several devices and the selected output
+    /// The group to build the arrangement across: the stored one when it has several devices and the chosen output
     /// leads it; nil otherwise (one device builds as it always did).
     func groupForRebuild(previous: SystemArrangement?, channelsInUse: Int?) -> OutputGroup? {
         guard outputGroupsEnabled, var group = previous?.outputs.group, !group.isSingleDevice,
-              group.leaderUID == engine.selectedOutputDevice?.uid else { return nil }
+              group.leaderUID == chosenOutputDevice?.uid else { return nil }
         if let channelsInUse, let index = group.members.firstIndex(where: { $0.deviceUID == group.leaderUID }) {
             group.members[index].channelsInUse = channelsInUse
             group.members[index].detectedChannelCount = detectedChannelCount
@@ -98,8 +98,12 @@ extension SystemSetupFlowModel {
     func removeOutputDevice(uid: String) {
         guard outputGroupsEnabled, let group = outputGroup, group.member(uid) != nil, !group.isSingleDevice else { return }
         let next = group.removing(uid)
-        setArrangementGroup(next)
-        if group.leaderUID == uid { chooseOutput(uid: next.leaderUID) }
+        guard group.leaderUID == uid else { return setArrangementGroup(next) }
+        // The group is rebuilt around its new leader, so the choice moves with it (E39 S6g, G31).
+        if refusedForAnotherSystem() { return }
+        do { _ = try connectedOutput(next.leaderUID) } catch { return message = error.localizedDescription }
+        flow.choices.arrangement?.outputs.group = next
+        chooseOutput(uid: next.leaderUID)
     }
 
     func setOutputLeader(uid: String) {
