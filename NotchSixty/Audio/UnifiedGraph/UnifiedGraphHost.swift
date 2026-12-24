@@ -1357,13 +1357,18 @@ final class UnifiedGraphHost: @unchecked Sendable {
     }
 
     /// The program limiter as one reading: the linked group's stage over left and right, or, with Independent per output on
-    /// (G175), every output's own. Reductions and peaks are the highest of them, so a quiet output never hides a busy one; the
+    /// (G175) or with crossovers (E38 S47: every output's limiter, a way's own included), every output's own. Reductions and peaks are the highest of them, so a quiet output never hides a busy one; the
     /// guard counts only when it is on at all of them. nil when no output has a limiter stage. Caller holds `lock`.
     private func programLimiterReading(_ graph: OpaquePointer, for reader: DynamicsReadingShares.Reader?) -> n60_dynamics_readback? {
         var readings = (UInt32(0)..<2).compactMap { sharedReading(graph, stageId: N60_LSTAGE_PROTECTION, lane: $0, for: reader) }
         if readings.isEmpty {
             readings = UnifiedGraphOutputProtection.userLanes(in: spec).compactMap {
                 sharedReading(graph, stageId: UnifiedGraphOutputProtection.userLaneStageBase + $0, lane: $0, for: reader)
+            }
+        }
+        if readings.isEmpty {
+            readings = routedLimiterLanes.compactMap {
+                sharedReading(graph, stageId: UnifiedGraphConfiguration.outputProtectionStageBase + $0, lane: $0, for: reader)
             }
         }
         return Self.highest(readings)
@@ -1599,17 +1604,23 @@ final class UnifiedGraphHost: @unchecked Sendable {
         return out
     }
 
+    /// The graph output lanes with a limiter of their own behind the crossovers. Caller holds `lock`.
+    private var routedLimiterLanes: [UInt32] {
+        let base = UnifiedGraphConfiguration.outputProtectionStageBase
+        return spec.stages.filter {
+            $0.kind == N60_STAGE_PROTECTION.rawValue && $0.stageId >= base && $0.stageId < UnifiedGraphConfiguration.driverFIRStageBase
+        }.map { $0.stageId - base }
+    }
+
     /// E8 S13: the gain reduction (dB, read and reset in the core) of each routed way's limiter, by graph output lane. Empty
     /// when the graph is not routed or no way has a limiter. Control plane.
     func routedWayGainReductions() -> [Int: Float] {
         lock.lock(); defer { lock.unlock() }
         guard let graph else { return [:] }
         var out: [Int: Float] = [:]
-        let base = UnifiedGraphConfiguration.outputProtectionStageBase
-        for stage in spec.stages where stage.kind == N60_STAGE_PROTECTION.rawValue
-            && stage.stageId >= base && stage.stageId < UnifiedGraphConfiguration.driverFIRStageBase {
-            let lane = Int(stage.stageId - base)
-            if let reading = dynamicsReading(graph, stageId: stage.stageId, lane: UInt32(lane)) { out[lane] = reading.grMaxDb }
+        for lane in routedLimiterLanes {
+            let stage = UnifiedGraphConfiguration.outputProtectionStageBase + lane
+            if let reading = sharedReading(graph, stageId: stage, lane: lane, for: .outputs) { out[Int(lane)] = reading.grMaxDb }
         }
         return out
     }

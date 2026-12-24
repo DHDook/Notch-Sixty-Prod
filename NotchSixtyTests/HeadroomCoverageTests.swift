@@ -590,8 +590,8 @@ final class HeadroomCoverageTests: XCTestCase {
             limiterEnabled: true, ceilingDB: ceilingDB, attackMilliseconds: 1, releaseMilliseconds: 50,
             lookAheadMilliseconds: 2, truePeakGuard: guardOn, oversampling: guardOn ? 2 : 1)
         c.protection?.autoRelease = autoRelease
-        // As the translator does: no rider parameters while the rider and the soft clipper are off.
-        if rider { c.protection?.rider = UnifiedGraphGainRider(enabled: true, targetDB: 1, maxDB: 6, speed: 0) }
+        // As the translator does: the rider's block is always there, off with the neutral target and maximum.
+        c.protection?.rider = UnifiedGraphGainRider(enabled: rider, targetDB: rider ? 1 : 2, maxDB: 6, speed: 0)
         c.outputProtection = UnifiedGraphOutputProtection(independent: independent)
         return try c.makeSpec()
     }
@@ -760,15 +760,18 @@ final class HeadroomCoverageTests: XCTestCase {
                 XCTAssertEqual(try XCTUnwrap(evidence.maximumPreRiderTruePeakDBTP), db(2), accuracy: 0.15, what)
                 XCTAssertEqual(evidence.maximumGainRiderAttenuationDB, Double(observed.gainRiderAttenuationDB), accuracy: 1e-6)
 
-                // Turned off, with the soft clipper off too, the rider holds nothing back any more and reads so.
+                // Turned off, with the soft clipper off too, it lets go at its speed (3 s, E38 S47) and is still counted meanwhile.
                 _ = try host.apply(try limitedSpec(rate: rate, independent: independent))
                 XCTAssertTrue(host.waitForDeferredBuilds())
                 _ = try render(host, rate: rate, hz: 997, seconds: 0.2, amplitudes: [0.1, 0.5])
                 host.beginLimiterObservation()
                 _ = try render(host, rate: rate, hz: 997, seconds: 0.1, amplitudes: [0.1, 0.5])
                 let after = try XCTUnwrap(host.updatedLimiterObservation())
-                XCTAssertEqual(after.gainRiderAttenuationDB, 0, what)
-                XCTAssertEqual(after.preRiderTruePeakLinear, after.inputTruePeakLinear, what)
+                XCTAssertEqual(
+                    Double(after.gainRiderAttenuationDB), Double(observed.gainRiderAttenuationDB) * exp(-0.2 / 3), accuracy: 0.05, what)
+                XCTAssertEqual(
+                    db(Double(after.preRiderTruePeakLinear)) - db(Double(after.inputTruePeakLinear)),
+                    Double(after.gainRiderAttenuationDB), accuracy: 0.1, what)
             }
         }
     }
