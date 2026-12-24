@@ -186,8 +186,9 @@ final class SystemSetupTimingOnlyTests: XCTestCase {
         defer { rig.tearDown() }
         await rig.driveToCorrectionStep()
         let profiles = rig.profiles
-        let next = try XCTUnwrap(profiles.selectedSystemProfileID)
-        _ = profiles.saveCurrentSystemProfile(named: "Measured")
+        let own = try XCTUnwrap(profiles.selectedSystemProfileID), name = profiles.selectedSystemProfileName
+        let next = profiles.saveCurrentSystemProfile(named: "Next")
+        XCTAssertEqual(profiles.selectSystemProfile(own), .applied)
         let stored = profiles.selectedSystemProfile?.state
         let before = rig.engine.roomCorrectionConfiguration
         let plans = rig.model.timingOnlyPlans
@@ -197,10 +198,11 @@ final class SystemSetupTimingOnlyTests: XCTestCase {
         }
         await rig.applyTimingOnly()
         XCTAssertEqual(profiles.selectedSystemProfileID, next)
-        XCTAssertEqual(rig.model.message, DesignedSystemChangedError().localizedDescription)
+        XCTAssertEqual(rig.model.message, SetupSystemChangedError(systemName: name).localizedDescription)
         XCTAssertFalse(rig.model.choices.correctionApplied)
         XCTAssertEqual(rig.engine.roomCorrectionConfiguration, before)
         XCTAssertEqual(profiles.selectedSystemProfile?.state, stored)
+        XCTAssertEqual(profiles.systemProfiles.first { $0.id == own }?.state, stored)
     }
 
     func testTheMovingMicSourceIsIgnored() async throws {

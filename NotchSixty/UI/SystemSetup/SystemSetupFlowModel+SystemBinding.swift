@@ -28,6 +28,13 @@ struct SetupEndedError: LocalizedError, Equatable {
     var errorDescription: String? { "The setup was closed while this was being worked out, so it was not applied." }
 }
 
+/// The run's own system is selected again, but what was being worked out can hold the other one's data.
+struct SetupSystemSwitchedMeanwhileError: LocalizedError, Equatable {
+    var errorDescription: String? {
+        "Another Playback System was selected while this was being worked out, so it was not applied. Try again."
+    }
+}
+
 extension SystemSetupFlowModel {
     /// The Playback System a run started with. `id` is nil when none was selected.
     struct StartingSystem: Equatable {
@@ -39,7 +46,7 @@ extension SystemSetupFlowModel {
     struct RunToken: Equatable {
         fileprivate var revision: Int
         fileprivate var systemID: UUID?
-        /// A verification sweep that heard another system is worthless even when the run's own is selected again.
+        /// A sweep that heard another system, or a design that read it, is worthless even when the run's own is back.
         fileprivate var awayCount: Int
     }
 
@@ -79,6 +86,11 @@ extension SystemSetupFlowModel {
 
     /// After the last wait, right before a design is written.
     func requireSameRun(_ token: RunToken) throws {
+        try requireSameSystem(token)
+        guard token.awayCount == awayCount else { throw SetupSystemSwitchedMeanwhileError() }
+    }
+
+    private func requireSameSystem(_ token: RunToken) throws {
         guard token.revision == runRevision else { throw SetupEndedError() }
         try requireOwnSystem()
         try profiles.requireSystemSelected(token.systemID)
@@ -86,10 +98,11 @@ extension SystemSetupFlowModel {
 
     func isSameRevision(_ token: RunToken) -> Bool { token.revision == runRevision }
 
-    func isSameRun(_ token: RunToken) -> Bool { (try? requireSameRun(token)) != nil }
+    /// The run goes on and its own system is selected; another one can have been in between.
+    func isSameRun(_ token: RunToken) -> Bool { (try? requireSameSystem(token)) != nil }
 
     /// `isSameRun`, and no other system was selected in between.
-    func stayedOnOwnSystem(since token: RunToken) -> Bool { isSameRun(token) && token.awayCount == awayCount }
+    func stayedOnOwnSystem(since token: RunToken) -> Bool { (try? requireSameRun(token)) != nil }
 
     /// Cancel or Close while another system plays: the run's own system gets the parts a setup writes back from
     /// `snapshot`, in its stored state only. Returns what remains to be done when that fails, or nil. A deleted system has

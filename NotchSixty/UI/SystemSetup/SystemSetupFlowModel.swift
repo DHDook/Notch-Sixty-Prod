@@ -86,6 +86,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     private(set) var startingSystem: StartingSystem?
     private(set) var runRevision = 0
     private(set) var awayCount = 0
+    /// Nil before `begin` and after Close: a closed run is still `running` on disk, but a selection must not go on with it.
     private var selectedSystemWatch: AnyCancellable?
 
     let engine: AudioIOEngine
@@ -164,7 +165,6 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         // E15 S6: a new system for a wireless output starts with the no-added-delay correction mode (design note 15).
         correctionMode = WirelessOutputPolicy.defaultCorrectionMode(
             transport: engine.selectedOutputDevice?.transport, flagOn: FeatureFlags().isEnabled(.followOutput))
-        selectedSystemWatch = watchSelectedSystem()
     }
 
     /// The selection is stored right after this returns, so what acts on it runs in the next turn.
@@ -180,14 +180,14 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     }
 
     private func leftOwnSystem() {
-        guard anotherSystemIsSelected else { return }
+        guard selectedSystemWatch != nil, anotherSystemIsSelected else { return }
         stopEverythingRunning()
         endComparison()
         message = anotherSystemReason
     }
 
     private func returnedToOwnSystem() {
-        guard isRunning, !anotherSystemIsSelected, let startingSystem else { return }
+        guard selectedSystemWatch != nil, isRunning, !anotherSystemIsSelected, let startingSystem else { return }
         calibration.prepareForUse() // a page can have loaded the other system's measurements
         if message == changedError(startingSystem).localizedDescription { message = nil }
         continueTrial()
@@ -406,6 +406,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         runRevision += 1
         isReapplying = false
         startingSystem = StartingSystem(id: profiles.selectedSystemProfileID, name: profiles.selectedSystemProfileName)
+        selectedSystemWatch = watchSelectedSystem()
         simpleFinished = false
         savedProfileName = nil
         summary = nil
@@ -1427,6 +1428,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
                 }
                 var finalRoom = roomInstall
                 if !mixed, install.design.latencyMode.isMixedPhase {
+                    try requireSameRun(run)
                     finalRoom = try await makeLaneInstall(forceMode: .video) ?? roomInstall
                     finalInstall = try composeInstall(room: finalRoom, bass: bassLanePlan)
                     try await engine.precomputeRoomCorrectionPlans(for: finalInstall)
@@ -2135,6 +2137,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     func closeForLater() {
         guard flow.phase == .running, let snapshot = flow.snapshot else { cancel(); return }
         endRun()
+        selectedSystemWatch = nil
         endComparison()
         let waiting = flow.choices.trialToReapply ?? [] // closed before all of a resumed trial was back
         let stages = SystemSetupDesignStage.inOrder.filter { isApplied($0) || waiting.contains($0) }

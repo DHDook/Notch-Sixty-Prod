@@ -376,6 +376,8 @@ final class SetupSystemBindingTests: XCTestCase {
                     try assertRelaunches(c, selected: c.other, as: desk, "\(label), relaunch on the other")
 
                     await select(c.own, c, label)
+                    XCTAssertNil(model.reapplyTask, "\(label): a closed run does not put its trial back")
+                    XCTAssertFalse(model.isReapplying, label)
                     XCTAssertEqual(c.rig.engine.bassManagementConfiguration, c.before.bassManagement, label)
                     XCTAssertEqual(c.rig.engine.speakerRoutingConfiguration, c.before.speakerRouting, label)
                     XCTAssertEqual(c.rig.engine.roomCorrectionConfiguration, c.before.roomCorrection, label)
@@ -525,7 +527,13 @@ final class SetupSystemBindingTests: XCTestCase {
                     await work.value
                     XCTAssertEqual(c.stored(c.other), desk, "\(label): the other system")
                     guard how != .switchedAndBack else {
-                        // The design is this system's own, so either way it ends whole: applied and stored, or not at all.
+                        // It can have read the other system's lanes, rates or seats, so it is not applied.
+                        XCTAssertFalse(stage == .alignment ? model.choices.alignmentApplied
+                                       : stage == .bass ? model.choices.bassApplied : model.choices.correctionApplied, label)
+                        XCTAssertEqual(c.stored(c.own), own, label)
+                        if stage != .alignment {
+                            XCTAssertEqual(model.message, SetupSystemSwitchedMeanwhileError().localizedDescription, label)
+                        }
                         XCTAssertEqual(c.stored(c.own)?.roomCorrection, c.rig.engine.roomCorrectionConfiguration, label)
                         XCTAssertEqual(c.rig.engine.bassManagementConfiguration, c.stored(c.own)?.bassManagement, label)
                         model.cancel()
