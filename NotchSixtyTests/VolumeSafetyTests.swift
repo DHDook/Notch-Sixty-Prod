@@ -806,10 +806,9 @@ final class VolumeSafetyTests: XCTestCase {
         /// As Core Audio does after an edit in Audio MIDI Setup: the block runs on the queue it was added with.
         func edited(_ list: [String]) {
             members = list
-            let (listener, queue) = lock.withLock { (self.listener, self.queue) }
-            queue?.async {
+            lock.withLock { queue }?.async { [self] in
                 var address = AggregateOutputMembers.listAddress
-                listener?(1, &address)
+                lock.withLock { listener }?(1, &address)
             }
         }
     }
