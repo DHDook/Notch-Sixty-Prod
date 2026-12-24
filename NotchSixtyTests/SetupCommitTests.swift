@@ -869,8 +869,8 @@ final class SetupCommitTests: XCTestCase {
 
     // MARK: Setter order (G85)
 
-    /// The order the engine is written in, off and on. Off, a switch and a snapshot restore write exactly as before S6f; on, a
-    /// restore is a setup change: profiles that stay are not taken out, and bass that is off is set after the routing.
+    /// The order the engine is written in, off and on. A switch writes exactly as before S6f. A snapshot
+    /// restore is a setup change in both (G93): profiles that stay are not taken out, and bass that is off is set after the routing.
     func testTheSetterOrderOfEachPathIsFixed() async throws {
         let today = [
             "headphone profile", "speaker output profile", "physical output routing", "driver processing", "playback controls",
@@ -896,7 +896,7 @@ final class SetupCommitTests: XCTestCase {
             XCTAssertEqual(steps, today, "switch, flag on: \(on)")
             steps = []
             try service.restore(saved.id)
-            XCTAssertEqual(steps.filter { $0 != "profile file" }, on ? change : today, "restore, flag on: \(on)")
+            XCTAssertEqual(steps.filter { $0 != "profile file" }, change, "restore, flag on: \(on)")
             app.engine.transport.setupWriteObserverForTesting = nil
         }
     }

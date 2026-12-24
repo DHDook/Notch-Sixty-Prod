@@ -1435,7 +1435,8 @@ final class CoreAudioTransportSession {
         try publishDSPGraph(original)
     }
 
-    func stop(fadeOut: Bool) {
+    /// `whenSilent` (E39 S6f, G61) runs after the fade and before the IO stops and the tap goes.
+    func stop(fadeOut: Bool, whenSilent: (() -> Void)? = nil) {
         guard !stopped else { return }
         stopped = true
         analysisWorker?.stop()
@@ -1466,6 +1467,7 @@ final class CoreAudioTransportSession {
             }
         }
 
+        whenSilent?()
         if isOutputStarted, let outputIOProcID {
             AudioDeviceStop(outputDeviceID, outputIOProcID)
             isOutputStarted = false

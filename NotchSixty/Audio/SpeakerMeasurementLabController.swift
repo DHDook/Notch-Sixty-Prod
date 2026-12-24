@@ -382,7 +382,7 @@ final class SpeakerMeasurementLabController: ObservableObject {
 
         // E24 S2: every checked refusal is behind us; measuring needs the output to itself, so
         // stop normal playback and say so. The state is the same one the old idle guard demanded.
-        playbackNotice = MeasurementPlaybackPolicy.stopPlaybackIfRunning(engine)
+        playbackNotice = try MeasurementPlaybackPolicy.stopPlaybackIfRunning(engine)
 
         let settings = RoomCorrectionSweepSettings(
             sampleRate: output.nominalSampleRate,

@@ -242,6 +242,14 @@ enum SpeakerRoutingMigration {
 }
 
 extension PlaybackSystemState {
+    /// Whether `speakerRouting` was migrated from the enabled legacy routing (its ways carry the routes' identifiers), also
+    /// when the legacy settings changed since. A routing stored on its own is not (E39 S6f, G81).
+    var speakerRoutingMirrorsLegacy: Bool {
+        guard let speakerRouting, let outputRouting, outputRouting.enabled else { return false }
+        let routes = Set(outputRouting.routes.map(\.id))
+        return speakerRouting.speakers.allSatisfy { $0.ways.allSatisfy { routes.contains($0.id) } }
+    }
+
     /// The state with `speakerRouting` filled from the legacy physical crossover, when the flag is on and none is stored.
     /// A stored routing is never replaced, so the result is idempotent. Legacy fields are left as they are.
     func migratingSpeakerRouting(enabled: Bool) -> PlaybackSystemState {

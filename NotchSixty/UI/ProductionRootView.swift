@@ -955,6 +955,10 @@ private struct ProductSafeLaunchSheet: View {
                         "Notch Sixty detected recovery evidence. Audio processing remains stopped until you choose how to continue."
                     )
                     .foregroundStyle(.secondary)
+                    if product.audioEngine.recovery.mutesWaitForSafeLaunch {
+                        Text("Notch Sixty closed while it had your speakers muted for a setup change. They stay muted until you choose.")
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
 

@@ -392,18 +392,14 @@ final class E39GroupTrialTests: XCTestCase {
         try assertRelaunches(rig, "bass taken off")
     }
 
-    /// The selected system stores a crossover the engine does not hold, while the engine still plays a measured group
-    /// (the group's own system was deleted): measuring, applying and reverting are refused and nothing changes.
+    /// The selected system stores a crossover the engine does not hold, while the engine still plays a measured group:
+    /// measuring, applying and reverting are refused and nothing changes.
     func testNothingIsMeasuredOrAppliedWhileAStoredCrossoverIsNotLoaded() async throws {
         for (bassApplied, corrected) in [(false, false), (true, false), (true, true)] {
             let label = "bass applied \(bassApplied), corrected \(corrected)"
             let rig = try rig()
             defer { rig.tearDown() }
             let model = rig.model
-            try rig.profiles.replaceSelectedSystemSpeakerRouting(XCTUnwrap(SpeakerRoutingTemplate.twoWay.build(
-                mains: [.init(lane: 0, name: "Left", endpoints: [ep(Self.first, 0), ep(Self.first, 1)])], crossoverHz: [2_000])))
-            _ = rig.profiles.saveCurrentSystemProfile(named: "Group")
-            try rig.profiles.replaceSelectedSystemSpeakerRouting(nil)
             begin(rig)
             model.addOutputDevice(uid: Self.second)
             walk(rig, bass: .dspToSubOutputs, label)
@@ -422,7 +418,12 @@ final class E39GroupTrialTests: XCTestCase {
             let snapshot = rig.profiles.measurementCalibrationSnapshot()
             XCTAssertNil(rig.calibration.outputGroupRefusal, label)
 
-            rig.profiles.deleteSelectedSystemProfile()
+            // The system stores a high-pass the engine lacks. (Deleting the group's system no longer leads here: S6f, G62.)
+            let measured = try XCTUnwrap(rig.engine.speakerRoutingConfiguration, label)
+            var withCrossover = measured
+            withCrossover.speakers[0].ways[0].highPass = CrossoverCore.FilterSpec(family: .linkwitzRiley, order: 4, cornerHz: 80)
+            try rig.profiles.replaceSelectedSystemSpeakerRouting(withCrossover)
+            try rig.engine.replaceSpeakerRoutingConfiguration(measured)
             let block = try XCTUnwrap(rig.profiles.storedCrossoverBlock, label)
             XCTAssertTrue(rig.calibration.measuresOutputGroup, label)
             let stored = rig.profiles.selectedSystemProfile?.state
@@ -547,36 +548,53 @@ final class E39GroupTrialTests: XCTestCase {
         XCTAssertNotNil(try rig.engine.measurementRoutePlan())
     }
 
-    /// The group's system is deleted while the correction is being designed: the design is not written to the next one.
-    func testACorrectionDesignedWhileTheSystemChangesIsNotApplied() async throws {
-        let rig = try rig()
-        defer { rig.tearDown() }
-        let model = rig.model
-        try rig.profiles.replaceSelectedSystemSpeakerRouting(XCTUnwrap(SpeakerRoutingTemplate.twoWay.build(
-            mains: [.init(lane: 0, name: "Left", endpoints: [ep(Self.first, 0), ep(Self.first, 1)])], crossoverHz: [2_000])))
-        _ = rig.profiles.saveCurrentSystemProfile(named: "Group")
-        try rig.profiles.replaceSelectedSystemSpeakerRouting(nil)
-        begin(rig)
-        model.addOutputDevice(uid: Self.second)
-        walk(rig, bass: .dspToSubOutputs, "mid design")
-        await measureAndAlign(rig, "mid design")
-        await applyBass(rig, "mid design")
-        model.next()
-        model.prepareCorrection()
-        let room = rig.engine.roomCorrectionConfiguration
-        let target = model.roomProjects.project?.modifiedAt
-        let apply = Task { await model.applyCorrection() }
-        for _ in 0..<10_000 where model.roomProjects.project?.modifiedAt == target { await Task.yield() }
-        XCTAssertNotEqual(model.roomProjects.project?.modifiedAt, target, "the design has started")
-        XCTAssertFalse(model.choices.correctionApplied)
-        rig.profiles.deleteSelectedSystemProfile()
-        XCTAssertNotNil(rig.profiles.storedCrossoverBlock)
-        let stored = rig.profiles.selectedSystemProfile?.state
-        await apply.value
-        XCTAssertFalse(model.choices.correctionApplied)
-        XCTAssertTrue((model.message ?? "").contains("is not loaded"), model.message ?? "none")
-        XCTAssertEqual(rig.engine.roomCorrectionConfiguration, room)
-        XCTAssertEqual(rig.profiles.selectedSystemProfile?.state, stored)
+    /// The system is deleted, or another one is selected, while the correction or the bass step is being designed. The
+    /// next one plays the same group through its own loaded crossover, so nothing else would refuse the design.
+    func testADesignIsNotAppliedWhenTheSystemChangesMeanwhile() async throws {
+        for deleted in [true, false] {
+            for correction in [true, false] {
+                let label = "deleted \(deleted), correction \(correction)"
+                let rig = try rig()
+                defer { rig.tearDown() }
+                let model = rig.model
+                begin(rig)
+                model.addOutputDevice(uid: Self.second)
+                walk(rig, bass: .dspToSubOutputs, label)
+                await measureAndAlign(rig, label)
+                if correction { await applyBass(rig, label) }
+                let next = try XCTUnwrap(rig.profiles.selectedSystemProfileID, label)
+                let measured = rig.profiles.saveCurrentSystemProfile(named: "Measured")
+                XCTAssertEqual(rig.profiles.selectedSystemProfileID, measured, label)
+                if correction {
+                    model.next()
+                    model.prepareCorrection()
+                } else {
+                    model.computeBass()
+                }
+                let applied = { correction ? model.choices.correctionApplied : model.choices.bassApplied }
+
+                let target = model.roomProjects.project?.modifiedAt
+                let apply = Task { if correction { await model.applyCorrection() } else { await model.applyBass() } }
+                await Task.yield()
+                if correction {
+                    for _ in 0..<10_000 where model.roomProjects.project?.modifiedAt == target { await Task.yield() }
+                    XCTAssertNotEqual(model.roomProjects.project?.modifiedAt, target, "\(label): the design has started")
+                }
+                XCTAssertFalse(applied(), label)
+                if deleted { rig.profiles.deleteSelectedSystemProfile() } else { _ = rig.profiles.selectSystemProfile(next) }
+                XCTAssertEqual(rig.profiles.selectedSystemProfileID, next, "\(label): \(rig.profiles.lastErrorDescription ?? "")")
+                XCTAssertNil(rig.profiles.storedCrossoverBlock, label)
+                XCTAssertNotNil(rig.engine.activeOutputGroup, label)
+                let stored = rig.profiles.selectedSystemProfile?.state
+                let playing = rig.profiles.captureSystemState()
+
+                await apply.value
+                XCTAssertFalse(applied(), label)
+                XCTAssertEqual(model.message, DesignedSystemChangedError().localizedDescription, label)
+                XCTAssertEqual(rig.profiles.captureSystemState(), playing, label)
+                XCTAssertEqual(rig.profiles.selectedSystemProfile?.state, stored, label)
+            }
+        }
     }
 
     /// With the flag off the same calls go to the output device profile, one undo step each way, group stored or not.

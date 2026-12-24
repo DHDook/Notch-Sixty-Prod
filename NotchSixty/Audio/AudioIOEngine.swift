@@ -949,8 +949,8 @@ final class AudioIOEngine {
         } else {
             replacementSwitchboard = nil
         }
-
-        stop()
+        stopForSetupChange(cause: .stop)  // E39 S6f (G61)
+        defer { endCrossoverGap() }
         stagedAudioUnitRack = replacementSwitchboard
 
         do {
@@ -1001,7 +1001,7 @@ final class AudioIOEngine {
     func refreshOutputDevices() throws -> [AudioOutputDevice] {
         do {
             let discoveredDevices = try deviceCatalog.outputDevices()
-            outputDevices = discoveredDevices
+            outputDevices = discoveredDevices; checkMutesFromLastRun()
             return discoveredDevices
         } catch {
             lastErrorDescription = error.localizedDescription

@@ -222,7 +222,7 @@ extension AudioIOEngine {
     /// The volume playing now as a record; nil while it is not the output's own (not read yet, or held for another app).
     var currentSystemVolume: SystemVolumeRecord? {
         guard volumeSafety.isEnabled, let uid = selectedOutputDevice?.uid, uid == masterVolumeSynchronizedOutputUID,
-              recovery.exclusiveHoldRestores[uid] == nil, !exclusiveHoldProtectsSelectedOutput else { return nil }
+              !exclusiveRestorePendingForSelectedOutput, !exclusiveHoldProtectsSelectedOutput else { return nil }
         return SystemVolumeRecord(
             outputUID: uid, controlMode: masterVolumeCapabilities.controlMode.rawValue, level: masterVolumeConfiguration.level)
     }

@@ -119,10 +119,11 @@ extension AudioIOEngine {
 
     /// A change that needs an idle engine (output, routing, speaker or MIMO staging), made while held: tear down, apply,
     /// then ask the coordinator to start silent again with the plug-in rack. The hold stays set, so the published state
-    /// stays `idle`. Between teardown and the new session macOS plays other apps directly (E38 G31, bench S9).
+    /// stays `idle`. Between teardown and the new session macOS plays other apps directly (E38 G31, bench S9); a device that
+    /// feeds drivers through a crossover is muted meanwhile (E39 G61).
     func rebuildingProcessingOffHold<T>(_ body: () throws -> T) rethrows -> T {
-        stop(cause: .reconfiguration)
-        defer { transport.processingOffRestart?() }
+        stopForSetupChange(cause: .reconfiguration)
+        defer { if let restart = transport.processingOffRestart { restart() } else { endCrossoverGap() } }
         return try body()
     }
 

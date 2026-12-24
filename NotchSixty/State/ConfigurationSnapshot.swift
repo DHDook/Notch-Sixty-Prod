@@ -257,11 +257,10 @@ final class ConfigurationSnapshotService: ObservableObject {
 
     /// Restores `id` all or nothing. It first stores "Before restoring <name>" so the restore can be reversed, then applies
     /// the configuration through the same transactional path a Playback System switch uses. On any failure nothing is
-    /// changed and the automatic snapshot is removed again.
+    /// changed and the automatic snapshot is removed again. E39 S6f (G79, G93): one setup change, with every flag off too.
     @discardableResult
     func restore(_ id: UUID) throws -> ConfigurationSnapshot {
         let (snapshot, system) = try restorePlan(id)
-        guard FeatureFlags().isEnabled(.multiDAC) else { return try performRestore(snapshot, system: system) }
         let (before, write) = try writeRestore(snapshot, system: system)
         // Playback starts again on its own; a failed start puts the earlier setup back and shows why.
         let ended = profiles.finishSetupIfNothingToStart(write)
@@ -291,7 +290,6 @@ final class ConfigurationSnapshotService: ObservableObject {
         await profiles.prepareEQDesignOffMain(content: snapshot.content, system: system)
         // A newer restore or a system switch made while it designed wins.
         guard mine == restoreRevision, switches == profiles.systemSwitchRevision else { throw CancellationError() }
-        guard FeatureFlags().isEnabled(.multiDAC) else { return try restore(id) }
         // E39 S6f: re-read as `restore` does, then wait for playback, so a setup that cannot start is reported here.
         let (current, currentSystem) = try restorePlan(id)
         let (before, write) = try writeRestore(current, system: currentSystem)
@@ -335,30 +333,6 @@ final class ConfigurationSnapshotService: ObservableObject {
         system.activeQuietZone = profiles.selectedSystemProfile?.state.activeQuietZone
         system.ambientCompensation = profiles.selectedSystemProfile?.state.ambientCompensation
         return (snapshot, system)
-    }
-
-    private func performRestore(_ snapshot: ConfigurationSnapshot, system: PlaybackSystemState) throws -> ConfigurationSnapshot {
-        let before = capture(name: "Before restoring \(snapshot.name)", automatic: true)
-        let previousSystem = profiles.captureSystemState()
-        let stored = profiles.selectedSystemProfile?.state
-        store.add(before)
-        do {
-            try profiles.applyConfigurationSnapshot(content: snapshot.content, system: system)
-            do {
-                try profiles.replaceSelectedSystemSpeakerRouting(
-                    snapshot.system.speakerRouting, removingMissingCrossover: true)
-                if let stored { try profiles.storeRestoredOutputWiring(replacing: stored) }
-            } catch {
-                // Nothing is changed by a restore that fails: the engine first, then what the system stored.
-                try? profiles.applyConfigurationSnapshot(content: before.content, system: previousSystem)
-                if let stored { profiles.putBackSelectedSystem(stored) }
-                throw error
-            }
-        } catch {
-            store.remove(before.id)
-            throw error
-        }
-        return before
     }
 
     private func resolveCorrection(_ reference: ConfigurationSnapshotCorrection) -> RoomCorrectionConfiguration? {

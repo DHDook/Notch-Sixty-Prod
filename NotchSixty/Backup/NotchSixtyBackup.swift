@@ -81,6 +81,8 @@ struct NotchSixtyBackupRestoreReport: Equatable, Sendable {
     var measurementLabSessionCount: Int
     var binauralAssetCount: Int
     var hardwareMappingRequiredSystemIDs: [UUID]
+    /// E39 S6f (G78): set when a crossover did not come back.
+    var crossoverNotice: String? = nil
 
     var hardwareMappingRequiredCount: Int {
         hardwareMappingRequiredSystemIDs.count
@@ -290,7 +292,8 @@ final class NotchSixtyBackupService {
                         bundle.measurementLabSessions.count,
                     binauralAssetCount: bundle.binauralAssets.count,
                     hardwareMappingRequiredSystemIDs:
-                        profileReport.hardwareMappingRequiredSystemIDs
+                        profileReport.hardwareMappingRequiredSystemIDs,
+                    crossoverNotice: profileReport.crossoverNotice
                 ),
                 bundle.preferences
             )

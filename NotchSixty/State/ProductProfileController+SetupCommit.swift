@@ -7,7 +7,8 @@ import Foundation
 // the earlier setup cannot be put back, playback stays stopped and the result names the part.
 //
 // Control plane, main actor; nothing here runs on an audio callback. It never arms live treatment: a stop drops the arm of
-// live ANC and live MIMO as Stop does, and nothing here sets it again. Callers use it behind `e39.multi-dac`.
+// live ANC and live MIMO as Stop does, and nothing here sets it again. A snapshot restore uses it with every flag off (G93);
+// changes of the group itself are behind `e39.multi-dac`.
 
 struct SpeakerSetupCommitResult: Equatable {
     enum Outcome: Equatable {
@@ -61,6 +62,8 @@ struct SpeakerSetupWrite {
     fileprivate var userStops = 0
     /// The gain as written, to see whether the user changed it while playback started again.
     fileprivate var writtenGain = DSPGainConfiguration()
+    /// The stored system as written, to see what a page stored in it meanwhile (G88).
+    fileprivate var writtenState: PlaybackSystemState?
     fileprivate var unavailableDevices: [String] = []
     /// Why the write was undone, or nil when the change is in the engine and in the file.
     fileprivate(set) var failure: Error?
@@ -69,7 +72,8 @@ struct SpeakerSetupWrite {
     fileprivate(set) var notRestored: [String] = []
 
     /// A part of the engine is not as it must be, so nothing plays. (A file that could not be written does not stop playback.)
-    fileprivate var mustStayStopped: Bool { notRestored.contains { $0 != Self.fileStep } }
+    fileprivate var mustStayStopped: Bool { !missingParts.isEmpty }
+    fileprivate var missingParts: [String] { notRestored.filter { $0 != Self.fileStep } }
     fileprivate static let fileStep = "saved Playback System"
 }
 
@@ -116,12 +120,13 @@ extension ProductProfileController {
     // MARK: Commit
 
     /// Changes the speaker setup to `to`. Parts `to` did not capture stay as they are. With `.restore` (undo, Cancel) every
-    /// part is tried and the ones that could not be put back are named instead of undoing the rest.
+    /// part is tried and the ones that could not be put back are named instead of undoing the rest. `lowersHighPass`: the
+    /// user confirmed a `SpeakerSetupRefusal.highPassLowered` (G87).
     @discardableResult
     func commit(
-        _ to: SpeakerSetupState, intent: SpeakerSetupPlanner.Intent = .change
+        _ to: SpeakerSetupState, intent: SpeakerSetupPlanner.Intent = .change, lowersHighPass: Bool = false
     ) async -> SpeakerSetupCommitResult {
-        do { return await finishSetup(try writeSetup(to, intent: intent)) } catch {
+        do { return await finishSetup(try writeSetup(to, intent: intent, lowersHighPass: lowersHighPass)) } catch {
             reportSetupFailure(error)
             return SpeakerSetupCommitResult(outcome: .refused(error.localizedDescription))
         }
@@ -142,11 +147,16 @@ extension ProductProfileController {
 
     /// The first half of `commit`: checks, stops when needed, writes the engine and the file. Throws only when nothing was
     /// changed. A write that failed has been undone and carries its `failure`. The caller must call `finishSetup`.
-    func writeSetup(_ to: SpeakerSetupState, intent: SpeakerSetupPlanner.Intent = .change) throws -> SpeakerSetupWrite {
+    func writeSetup(
+        _ to: SpeakerSetupState, intent: SpeakerSetupPlanner.Intent = .change, lowersHighPass: Bool = false
+    ) throws -> SpeakerSetupWrite {
         let stored = try requireSetupChangePossible()
         let from = SpeakerSetupState.capture(engine: engine, profiles: self)
         let to = givingGroupAnArrangement(to, from: from)
-        let plan = try SpeakerSetupPlanner.plan(from: from, to: to, facts: setupFacts, intent: intent).get()
+        var facts = setupFacts
+        facts.highPassLoweringConfirmed = lowersHighPass
+        facts.highPassReferences = selectedHighPassReferences
+        let plan = try SpeakerSetupPlanner.plan(from: from, to: to, facts: facts, intent: intent).get()
         let target = plan.target
         // Only what the change touches is written, so a part another page owns can never be reset on the way.
         func merge(into state: inout PlaybackSystemState, _ asked: SpeakerSetupState?) {
@@ -169,12 +179,20 @@ extension ProductProfileController {
         }
         var next = captureSystemState()
         merge(into: &next, nil)
-        return try write(plan, engineState: next, content: nil, stored: stored, bestEffort: intent == .restore) { live in
+        let references = selectedHighPassReferences
+        let written = try write(
+            plan, engineState: next, content: nil, stored: stored, bestEffort: intent == .restore
+        ) { live in
             var state = stored
             merge(into: &state, to)
             if [stored, live].contains(where: Self.usesRouting) { Self.copyWiring(from: live, to: &state) }
             return state
         }
+        if written.failure == nil {
+            noteHighPasses(from: from.routing.value ?? nil, to: target.routing.value ?? nil, references: references,
+                           consent: intent == .restore ? .goingBack : lowersHighPass ? .confirmed : .ask)
+        }
+        return written
     }
 
     /// A configuration snapshot restore as one setup change (G36, G79): its setup parts go through the plan, and its other
@@ -189,11 +207,12 @@ extension ProductProfileController {
         to.bass = .captured(system.bassManagement)
         to.outputDeviceProfile = .captured(system.outputDeviceProfile)
         to.roomCorrection = .captured(system.roomCorrection)
-        let group = system.storedOutputGroup
-        to.group = .captured(group)
+        // Flag off, a stored group is not in use: the restore leaves it, and the selected output, as they are.
+        let group = Self.setupChangesEnabled ? system.storedOutputGroup : nil
+        if Self.setupChangesEnabled { to.group = .captured(group) }
         to.selectedOutputUID = .captured(group?.leaderUID ?? engine.routeConfiguration.selectedOutputUID)
         let plan = try SpeakerSetupPlanner.plan(from: from, to: to, facts: setupFacts, intent: .restore).get()
-        let keepsGroup = group != nil || stored.storedOutputGroup != nil
+        let keepsGroup = Self.setupChangesEnabled && (group != nil || stored.storedOutputGroup != nil)
         var written = try write(plan, engineState: system, content: content, stored: stored, bestEffort: false) { live in
             var state = stored
             if live.outputRouting?.enabled != true { state.speakerRouting = system.speakerRouting }
@@ -269,7 +288,7 @@ extension ProductProfileController {
         if plan.playback == .stopFirst {
             // Fades out as Stop does. The hold's own teardown keeps processing off for the user.
             write.droppedLiveTreatment = plan.dropsLiveTreatment
-            engine.stop(cause: write.wasHeldSilent ? .reconfiguration : .stop)
+            engine.stopForSetupChange(cause: write.wasHeldSilent ? .reconfiguration : .stop)
             write.stopped = true
         }
         do {
@@ -303,6 +322,7 @@ extension ProductProfileController {
         }
         if bestEffort, write.failure == nil { putBackRouting(engineState.speakerRouting, &write) }
         write.writtenGain = engine.gainConfiguration
+        write.writtenState = selectedSystemProfile?.state
         if write.mustStayStopped, engine.transportActive {
             engine.stop(cause: write.wasHeldSilent ? .reconfiguration : .stop)
             write.stopped = true
@@ -339,7 +359,7 @@ extension ProductProfileController {
     private func putBackRouting(_ routing: SpeakerRoutingConfiguration?, _ write: inout SpeakerSetupWrite) {
         guard engine.multiOutputRoutingConfiguration?.enabled != true,
               engine.speakerRoutingConfiguration != routing else { return }
-        engine.stop(cause: write.wasHeldSilent ? .reconfiguration : .stop)
+        engine.stopForSetupChange(cause: write.wasHeldSilent ? .reconfiguration : .stop)
         write.stopped = true
         engine.restoreSpeakerRoutingConfiguration(routing)
     }
@@ -352,13 +372,17 @@ extension ProductProfileController {
     func finishSetup(_ write: SpeakerSetupWrite) async -> SpeakerSetupCommitResult {
         var write = write
         if let result = finishSetupIfNothingToStart(write) { return result }
-        defer { engine.transport.setupChangeRunning = false }
+        defer {
+            engine.transport.setupChangeRunning = false
+            engine.endCrossoverGap()  // a start has ended it already; a change that stays stopped ends it here (G61)
+            engine.transport.setupChangeEnded?()
+        }
         do {
             try await startAfterSetup(write)
             return result(of: write)
         } catch {
             if userStopped(since: write) { return result(of: write) }
-            if engine.transportActive { engine.stop(cause: .stop) }
+            if engine.transportActive { engine.stopForSetupChange(cause: .stop) }
             // The write had already been undone, or it is an undo itself: there is no other setup to go back to.
             guard write.failure == nil, !write.bestEffort else { return result(of: write, startFailure: error) }
             write.failure = error
@@ -369,7 +393,7 @@ extension ProductProfileController {
         if !keepLoweredGain(gain, written: write.writtenGain) { write.notRestored.append("gain") }
         putBackRouting(earlier.routing, &write)
         // By id: another system must never get this one's setup. The changes that move the selection are refused meanwhile.
-        do { try storeSystemState(earlier.stored, for: earlier.systemID, keepOnFailure: true) } catch {
+        do { try storeSystemState(keepingEdits(in: earlier.stored, since: write), for: earlier.systemID, keepOnFailure: true) } catch {
             write.notRestored.append(SpeakerSetupWrite.fileStep)
         }
         if selectedSystemProfileID != earlier.systemID { write.notRestored.append("selected Playback System") }
@@ -389,7 +413,12 @@ extension ProductProfileController {
         let startsAgain = write.wasPlaying && write.stopped && !write.mustStayStopped
         guard !startsAgain else { return nil }
         engine.transport.setupChangeRunning = false
-        if write.wasHeldSilent, write.stopped, !write.mustStayStopped { engine.transport.processingOffRestart?() }
+        if write.wasHeldSilent, write.stopped, !write.mustStayStopped, let restart = engine.transport.processingOffRestart {
+            restart()
+        } else if write.stopped {  // a gap this change did not begin belongs to a restart that still loads
+            engine.endCrossoverGap()
+        }
+        engine.transport.setupChangeEnded?()
         return result(of: write)
     }
 
@@ -402,6 +431,18 @@ extension ProductProfileController {
         }
         guard kept != engine.gainConfiguration else { return true }
         return (try? engine.replaceGainConfiguration(kept)) != nil
+    }
+
+    /// What a page stored in the system while playback started again, and no setup change writes, stays (G88).
+    private func keepingEdits(in earlier: PlaybackSystemState, since write: SpeakerSetupWrite) -> PlaybackSystemState {
+        guard let written = write.writtenState,
+              let now = systemProfiles.first(where: { $0.id == write.earlier.systemID })?.state else { return earlier }
+        var state = earlier
+        if now.correctionStrength != written.correctionStrength { state.correctionStrength = now.correctionStrength }
+        if now.calibrationRecord != written.calibrationRecord { state.calibrationRecord = now.calibrationRecord }
+        if now.ambientCompensation != written.ambientCompensation { state.ambientCompensation = now.ambientCompensation }
+        if now.activeQuietZone != written.activeQuietZone { state.activeQuietZone = now.activeQuietZone }
+        return state
     }
 
     private func startAfterSetup(_ write: SpeakerSetupWrite) async throws {
@@ -421,6 +462,7 @@ extension ProductProfileController {
             droppedLiveTreatment: write.droppedLiveTreatment, notRestored: write.notRestored,
             unavailableDevices: write.unavailableDevices)
         var error = write.failure
+        if missingSetupParts != write.missingParts { missingSetupParts = write.missingParts }  // G90: every start asks
         if let startFailure {
             error = startFailure
             result.outcome = .stopped(startFailure.localizedDescription)
@@ -455,6 +497,7 @@ extension ProductProfileController {
     /// The rollback of a switch names what it could not put back (flag off: the switch's own error, as before).
     func namingPartsNotRestored(_ parts: [String], after error: Error) -> Error {
         guard Self.setupChangesEnabled, !parts.isEmpty else { return error }
+        missingSetupParts = parts  // G90: nothing plays, or starts again after the switch, until a system is applied whole
         return SetupPartsNotRestoredError(reason: error.localizedDescription, parts: parts)
     }
 
@@ -464,7 +507,7 @@ extension ProductProfileController {
     /// back would play with the wrong gain, correction and profile. The whole system is loaded first; when it is refused
     /// the edit is too.
     func loadStoredSystemBeforeEdit() throws {
-        guard Self.setupChangesEnabled, let block = storedCrossoverBlock else { return }
+        guard let block = storedCrossoverBlock else { return }
         if let reason = loadStoredCrossoverAgain() {
             throw StoredCrossoverMissingError(systemName: block.systemName, restoreFailure: reason)
         }

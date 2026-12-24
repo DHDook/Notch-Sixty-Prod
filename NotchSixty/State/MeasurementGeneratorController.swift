@@ -42,6 +42,7 @@ final class MeasurementGeneratorController: ObservableObject {
             guard settings.stageParams(active: true, sampleRate: engine.selectedOutputDevice?.nominalSampleRate ?? 48_000) != nil else {
                 throw MeasurementLevelSessionError.invalidSettings
             }
+            try engine.requireStoredCrossover()  // E39 S6f (G60): this plays straight to the outputs, past Start
             engine.takeDeviceFromProcessingOffHold()  // E38 I6: the generator needs a session that plays, not the silent one
             if engine.liveGraphEditsAvailable {
                 try engine.setLiveGenerator(settings, selection: selection)

@@ -640,7 +640,7 @@ final class MultichannelCalibrationController: ObservableObject {
             throw MultichannelCalibrationCampaignError.outputRequired
         }
         guard let profile else { throw MultichannelCalibrationCampaignError.outputDeviceProfileRequired }
-        playbackNotice = MeasurementPlaybackPolicy.stopPlaybackIfRunning(engine)
+        playbackNotice = try MeasurementPlaybackPolicy.stopPlaybackIfRunning(engine)
         let routePlan = try makeRoutePlan(profile: profile, output: output)
         let physicalOutput = try physicalOutputChannel(for: source, routePlan: routePlan)
         let program = try sweepGenerator.makeProgram(settings: microphone.sweepSettings(sampleRate: output.nominalSampleRate))
@@ -740,7 +740,7 @@ final class MultichannelCalibrationController: ObservableObject {
             throw MultichannelCalibrationCampaignError.campaignComplete
         }
         // E24 S2: measuring needs the output to itself; stop playback and say so.
-        playbackNotice = MeasurementPlaybackPolicy.stopPlaybackIfRunning(engine)
+        playbackNotice = try MeasurementPlaybackPolicy.stopPlaybackIfRunning(engine)
 
         let routePlan = try makeRoutePlan(profile: profile, output: output)
         let physicalOutput = try physicalOutputChannel(for: target.source, routePlan: routePlan)
@@ -810,7 +810,7 @@ final class MultichannelCalibrationController: ObservableObject {
             throw MultichannelCalibrationCampaignError.outputRequired
         }
         guard let profile else { throw MultichannelCalibrationCampaignError.outputDeviceProfileRequired }
-        let notice = MeasurementPlaybackPolicy.stopPlaybackIfRunning(engine)
+        let notice = try MeasurementPlaybackPolicy.stopPlaybackIfRunning(engine)
         let routePlan = try makeRoutePlan(profile: profile, output: output)
         let physicalOutput = try physicalOutputChannel(for: source, routePlan: routePlan)
         let offset = offset(of: physicalOutput, routePlan: routePlan, sampleRate: output.nominalSampleRate)

@@ -22,6 +22,14 @@ struct ProductionRoutingEditorView: View {
     /// E8 S16 part 3 (G9): the last FIR import refusal, by way.
     @State private var firImportNotes: [UUID: String] = [:]
 
+    /// E39 S6f (G87): an edit that waits for the user's answer.
+    @State private var pendingLowering: PendingHighPassLowering?
+
+    private struct PendingHighPassLowering {
+        var configuration: SpeakerRoutingConfiguration
+        var lowering: HighPassLowering
+    }
+
     private struct PendingSafeChange: Identifiable {
         var id = UUID()
         var speaker: UUID
@@ -120,6 +128,19 @@ struct ProductionRoutingEditorView: View {
         } message: { change in
             Text(change.message)
         }
+        .confirmationDialog(
+            "Lower the tweeter's high-pass?", isPresented: Binding(
+                get: { pendingLowering != nil }, set: { if !$0 { pendingLowering = nil } }),
+            presenting: pendingLowering
+        ) { change in
+            Button("Lower it", role: .destructive) {
+                pendingLowering = nil
+                commit(change.configuration, lowerHighPass: .confirmed)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { change in
+            Text(change.lowering.message)
+        }
         .onChange(of: engine.lifecycleState) { _, state in
             if state == .idle { commissioning.sessionStopped() }
             commissioning.refresh()
@@ -145,10 +166,16 @@ struct ProductionRoutingEditorView: View {
         model.applyProtectionDefaults()
     }
 
-    private func commit(_ configuration: SpeakerRoutingConfiguration) {
+    private func commit(_ configuration: SpeakerRoutingConfiguration) { commit(configuration, lowerHighPass: .ask) }
+
+    private func commit(_ configuration: SpeakerRoutingConfiguration, lowerHighPass: HighPassConsent) {
         do {
-            try profiles.replaceSelectedSystemSpeakerRouting(configuration)
+            try profiles.replaceSelectedSystemSpeakerRouting(configuration, lowerHighPass: lowerHighPass)
             actionError = nil
+        } catch SpeakerSetupRefusal.highPassLowered(let lowering) {
+            // G87: nothing was changed. The editor goes back until the user has answered.
+            model.revert(to: profiles.speakerRoutingForEditing ?? SpeakerRoutingConfiguration(enabled: false))
+            pendingLowering = PendingHighPassLowering(configuration: configuration, lowering: lowering)
         } catch {
             // The engine refused: show its reason and put the engine's configuration back in the editor.
             model.revert(to: profiles.speakerRoutingForEditing ?? SpeakerRoutingConfiguration(enabled: false))

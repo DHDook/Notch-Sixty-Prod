@@ -180,6 +180,29 @@ final class SystemSetupTimingOnlyTests: XCTestCase {
         XCTAssertNil(rig.model.roomOnlyInstall)
     }
 
+    /// E39 S6f: another Playback System is selected while the plans are made; the design is not written to it.
+    func testADesignIsNotAppliedToASystemSelectedMeanwhile() async throws {
+        let rig = try OfflineSetupRig(rate: 48_000)
+        defer { rig.tearDown() }
+        await rig.driveToCorrectionStep()
+        let profiles = rig.profiles
+        let next = try XCTUnwrap(profiles.selectedSystemProfileID)
+        _ = profiles.saveCurrentSystemProfile(named: "Measured")
+        let stored = profiles.selectedSystemProfile?.state
+        let before = rig.engine.roomCorrectionConfiguration
+        let plans = rig.model.timingOnlyPlans
+        rig.model.timingOnlyPlans = { install, rates, cache in
+            DispatchQueue.main.sync { MainActor.assumeIsolated { _ = profiles.selectSystemProfile(next) } }
+            return try plans(install, rates, cache)
+        }
+        await rig.applyTimingOnly()
+        XCTAssertEqual(profiles.selectedSystemProfileID, next)
+        XCTAssertEqual(rig.model.message, DesignedSystemChangedError().localizedDescription)
+        XCTAssertFalse(rig.model.choices.correctionApplied)
+        XCTAssertEqual(rig.engine.roomCorrectionConfiguration, before)
+        XCTAssertEqual(profiles.selectedSystemProfile?.state, stored)
+    }
+
     func testTheMovingMicSourceIsIgnored() async throws {
         let rig = try OfflineSetupRig(rate: 48_000)
         defer { rig.tearDown() }

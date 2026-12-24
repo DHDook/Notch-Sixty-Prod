@@ -249,6 +249,8 @@ final class ProcessingOffSilenceCoordinator {
     @ObservationIgnored var startSilent: (@MainActor () async throws -> Void)?
     /// The silent start in flight, if any (tests await it).
     @ObservationIgnored private(set) var silentStartTask: Task<Void, Never>?
+    /// E39 G61: the gap between two sessions that the silent start answers for.
+    @ObservationIgnored private var silentStartGap: UInt64 = 0
     /// Why the last silent start failed; cleared by the next attempt.
     @ObservationIgnored private var silentStartRefusal: String?
     /// True while the virtual driver is the input path (E36 S8). Set by `attach`. The driver's audio cannot be played
@@ -437,7 +439,11 @@ final class ProcessingOffSilenceCoordinator {
     /// Starts the silent session through `startSilent` unless one is already starting. Also the engine's restart after
     /// a rebuild while held.
     func requestSilentStart() {
-        guard holdAllowed, !deviceTaken, silentStartTask == nil, let startSilent else { return }
+        silentStartGap = engine?.recovery.crossoverGap.generation ?? 0
+        guard holdAllowed, !deviceTaken, silentStartTask == nil, let startSilent else {
+            if silentStartTask == nil { engine?.endCrossoverGap() }  // E39 G61: no silent session follows
+            return
+        }
         silentStartRefusal = nil
         engine?.transport.processingOffStartInFlight = true
         let generation = engine?.transport.processingOffTakeGeneration
@@ -452,6 +458,8 @@ final class ProcessingOffSilenceCoordinator {
                !self.deviceTaken, engine.lifecycleState == .idle, !engine.transportActive {
                 self.startSilentIfOff()
             }
+            // E39 G61: refused or given up. A gap that another change began since is that change's.
+            if let self, self.silentStartTask == nil { self.engine?.endCrossoverGap(ifStill: self.silentStartGap) }
             self?.reconcile()
         }
         reconcile()
