@@ -2604,8 +2604,9 @@ void runProtection(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fra
             if (!(std::fabs(ptr[l][i]) <= 3.0e38f)) ptr[l][i] = 0.0f;
         }
     }
-    if (!c.riderCfg && sh.riderAtten != 0.0) {  // a block without the rider: what it held is dropped, never kept for a later one
+    if (!c.riderCfg) {  // a block without the rider: its state is dropped, never kept for a later one
         sh.riderAtten = 0.0;
+        sh.riderSustained = 0.0;
         sh.preOn = 0;
     }
     double sustained = sh.riderSustained;
@@ -2740,9 +2741,7 @@ void runProtection(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fra
         pl[l]->grNowBits.store(floatToBits(grNow), std::memory_order_relaxed);
     }
     sh.sustainedRead = c.riderCfg ? sustained : protFollowSustained(sh, gainSum, frames, h->sampleRate);
-    // Without the v12 parameters nothing is attenuated, whatever an earlier snapshot left in `riderAtten`.
-    if (!c.riderCfg) sh.preOn = 0;
-    protStoreRider(sh, pl, n, inPeak, c.riderCfg ? atten : 0.0, c.riderCfg ? attenMax : 0.0);
+    protStoreRider(sh, pl, n, inPeak, atten, attenMax);
 }
 
 // ---- lane-parallel protection (E20 S10b, G33) ---------------------------------------------------
@@ -2874,6 +2873,7 @@ bool systemProtectionParallel(SnapHeader *h, StageRec &r, float *const *lanes, u
     const ProtCfg c = sh.cfg;
     // The rider multiplies the input by a gain that follows the limiter: engaged, or able to engage, it stays serial.
     if ((c.factor != 2 && c.factor != 4) || (!c.limiter && !c.clipper) || (c.rider && c.limiter) || sh.riderAtten != 0.0) return false;
+    if (!c.riderCfg && sh.riderSustained != 0.0) return false;  // serial drops it
     ProtPar x;
     x.h = h;
     x.r = &r;

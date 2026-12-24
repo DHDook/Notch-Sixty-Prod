@@ -5,6 +5,7 @@
 //   3. The sustained reduction ahead of the rider is what the same programme reads with the rider off (G184): steady, pulsed,
 //      with auto release, true-peak guard and soft clipper, across rebuilds, and with samples near the largest float.
 //   4. While it lets go the graph does not idle (G180), and it idles once nothing is held.
+//   5. A block without its values drops what it held for good.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -260,10 +261,10 @@ void readsAsWithoutTheRider() {
     }
 }
 
-// 4. Idle.
-// A block without the rider's values drops what it held for good: it never comes back with a later block that has them.
+// 5. A block without the rider's values drops what it held for good: it never comes back with a later block that has them,
+// neither as attenuation nor, with the rider on again, as the sustained reduction it goes by.
 void droppedWithItsParameters() {
-    for (double rate : kRates) {
+    for (double rate : kRates) for (bool on : {false, true}) {
         Setup s;
         s.target = 0.5f;
         Rig r(rate, s);
@@ -274,6 +275,7 @@ void droppedWithItsParameters() {
         r.publish(s);
         r.until(3.5, [&](double) { return 0.02; });
         s.riderBlock = true;
+        s.rider = on;
         r.publish(s);
         double worst = 0;
         r.until(4, [&](double) { return 0.02; }, [&](double, float y) { worst = std::fmax(worst, std::fabs(20 * std::log10(std::fabs(y) / 0.02))); });
@@ -283,6 +285,7 @@ void droppedWithItsParameters() {
     }
 }
 
+// 4. Idle.
 void doesNotIdleWhileLettingGo() {
     for (double rate : kRates) {
         Setup s;
