@@ -65,6 +65,9 @@ final class SetupChangeGapTests: XCTestCase {
         var refusesUnmute = false
         var ignoresLevelsAbove: Double?
         var writes = 0
+        var levelsWritten: [Double] = []
+        /// Runs when a mute is taken off, with the level the device then plays at.
+        var unmuted: ((Double) -> Void)?
         /// Before each write.
         var willWrite: (() -> Void)?
         /// The same hardware after the app has gone.
@@ -88,6 +91,7 @@ final class SetupChangeGapTests: XCTestCase {
         func setVolume(_ level: Double, deviceID: AudioDeviceID) throws {
             willWrite?()
             writes += 1
+            levelsWritten.append(level)
             if let limit = ignoresLevelsAbove, level > limit { return }
             if late { pending.append { self.levels[deviceID] = level } } else { levels[deviceID] = level }
         }
@@ -95,7 +99,8 @@ final class SetupChangeGapTests: XCTestCase {
             guard hasMute else { return }
             willWrite?()
             writes += 1
-            if late { return pending.append { self.muted.insert(deviceID) } }
+            if late { return pending.append { if muted { self.muted.insert(deviceID) } else { self.muted.remove(deviceID) } } }
+            if !muted, self.muted.contains(deviceID) { unmuted?(levels[deviceID] ?? 0.7) }
             if muted { self.muted.insert(deviceID) } else if !refusesUnmute { self.muted.remove(deviceID) }
         }
         func monitor(deviceID: AudioDeviceID?) throws {}
@@ -477,6 +482,70 @@ final class SetupChangeGapTests: XCTestCase {
             XCTAssertFalse(app.volume.muted.contains(70), "mute control: \(hasMute)")
             XCTAssertEqual(app.volume.levels[70], 0.4)
             XCTAssertTrue(app.engine.recovery.exclusiveHoldRestores.isEmpty)
+        }
+    }
+
+    /// Two systems with other corners on the "dac": the first remembers 0.6, the second plays at 0.2.
+    private func playingQuietly(hasMute: Bool) throws -> (App, louder: UUID) {
+        let app = try playingActive()
+        app.volume.hasMute = hasMute
+        app.engine.volumeSafety.isEnabled = true
+        let one = try XCTUnwrap(app.profiles.selectedSystemProfileID)
+        app.engine.stop()
+        _ = app.profiles.saveCurrentSystemProfile(named: "Second")
+        try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(2_500))
+        app.engine.volumeSafety.setRemembersVolumePerSystem(true)
+        app.engine.volumeSafety.setSystemVolumes([
+            one.uuidString: SystemVolumeRecord(outputUID: "dac", controlMode: MasterVolumeControlMode.device.rawValue, level: 0.6),
+        ])
+        app.volume.levels[70] = 0.2
+        try app.engine.synchronizeMasterVolumeFromSelectedDevice()
+        app.volume.levelsWritten = []
+        return (app, one)
+    }
+
+    /// E30 G24: a refused restart in the gap. The louder volume of the new system never reaches the crossover-fed device.
+    func testARefusedRestartInTheGapNeverPlaysTheRestoredLouderVolume() async throws {
+        for hasMute in [true, false] {
+            for late in [false, true] {
+                let what = "mute control \(hasMute), late \(late)"
+                let (app, louder) = try playingQuietly(hasMute: hasMute)
+                try app.engine.start()
+                app.engine.transport.setupChangeRestart = {}
+                XCTAssertEqual(app.profiles.selectSystemProfile(louder), .applied)
+                XCTAssertTrue(app.volume.isSilent(70), what)
+                app.volume.late = late
+                app.profiles.reportRestartFailure(Injected())
+                app.engine.endCrossoverGap()
+                app.volume.land()
+                app.engine.retryPendingExclusiveRestore()
+                try app.engine.synchronizeMasterVolumeFromSelectedDevice()
+                XCTAssertLessThanOrEqual(app.volume.levelsWritten.max() ?? 0, 0.2, what)
+                XCTAssertFalse(app.volume.muted.contains(70), what)
+                XCTAssertEqual(app.volume.levels[70], 0.2, what)
+                XCTAssertEqual(app.engine.masterVolumeConfiguration.level, 0.2, what)
+                XCTAssertTrue(app.engine.recovery.exclusiveHoldRestores.isEmpty, what)
+                app.engine.transport.setupChangeRestart = nil
+            }
+        }
+    }
+
+    /// The same when the device already had the louder volume as the gap began: it is lowered before it is unmuted.
+    func testADeviceMutedAtTheLouderVolumeIsLoweredBeforeItIsUnmuted() async throws {
+        for hasMute in [true, false] {
+            let (app, louder) = try playingQuietly(hasMute: hasMute)
+            XCTAssertEqual(app.profiles.selectSystemProfile(louder), .applied)
+            XCTAssertEqual(app.volume.levels[70], 0.6)
+            app.engine.beginCrossoverGap(["dac"])
+            XCTAssertTrue(app.volume.isSilent(70))
+            app.volume.levelsWritten = []
+            app.volume.unmuted = { XCTAssertEqual($0, 0.2) }
+            app.profiles.reportRestartFailure(Injected())
+            XCTAssertTrue(app.volume.isSilent(70), "still in the gap")
+            app.engine.endCrossoverGap()
+            XCTAssertLessThanOrEqual(app.volume.levelsWritten.max() ?? 0, 0.2)
+            XCTAssertEqual(app.volume.levels[70], 0.2, "mute control \(hasMute)")
+            XCTAssertFalse(app.volume.muted.contains(70))
         }
     }
 

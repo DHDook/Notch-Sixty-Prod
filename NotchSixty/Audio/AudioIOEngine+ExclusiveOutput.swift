@@ -224,7 +224,7 @@ extension AudioIOEngine {
     /// G89: setters clear the last error on success, except while held: the hold message (and its "quit it now"
     /// instruction when Core Audio refused the mute) stays until the hold ends.
     func clearLastErrorUnlessHeld() {
-        if lifecycle.state != .outputHeldByAnotherApp { setLastError(nil) }
+        if lifecycle.state != .outputHeldByAnotherApp { setLastError(refusedReturnMessage) }
     }
 
     /// Puts back the device mute or volume each hold set, per device UID. A record stays pending (and this returns
@@ -244,7 +244,7 @@ extension AudioIOEngine {
             }
             recovery.setRestoring(true, for: uid)
             guard ExclusiveOutputAccess.restore(
-                limitingVolume(of: record, output: device), deviceID: device.deviceID, controller: masterVolumeController)
+                limitingVolume(of: loweringHeldVolume(record, output: device), output: device), deviceID: device.deviceID, controller: masterVolumeController)
             else {
                 recovery.setRestoring(false, for: uid)
                 allRestored = false
@@ -279,7 +279,7 @@ extension AudioIOEngine {
         endCrossoverGap()  // E39 S6f (G61): the new session keeps other apps off the device now
         defer { recovery.leftMutedUID = nil }  // G98
         return pendingRestoreMessage(restored: restoreExclusiveHoldProtection())
-            ?? (volumeSafety.refusedDeviceLevel == nil ? nil : volumeSafety.shownMessage)  // E30 S5
+            ?? volumeRefusalMessage  // E30 S5
             ?? leftMutedMessage
     }
 
@@ -307,7 +307,7 @@ extension AudioIOEngine {
         // (unplugged) keeps its record for its replug without a message.
         guard lifecycle.state == .idle, selectedRestored || recovery.exclusiveHoldRestores.isEmpty else { return }
         eventMonitor.removeSelectedOutputSampleRateMonitor()
-        setLastError(nil)
+        clearLastErrorUnlessHeld()
     }
 
     /// Why a present device is still muted: another app still holds it, or Core Audio refused the unmute. An absent

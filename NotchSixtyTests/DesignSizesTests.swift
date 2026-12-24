@@ -34,7 +34,7 @@ final class DesignSizesTests: XCTestCase {
             ("Dashboard", AnyView(ProductionDashboardView(engine: engine))),
             ("Status dashboard", AnyView(ProductionStatusDashboardView(
                 engine: engine, profiles: product.profiles, navigation: ProductionNavigation(), failsafeMessage: nil, resume: product.resume))),
-            ("Meters", AnyView(ProductionMetersView(engine: engine, assistant: product.headroomAssistant))),
+            ("Meters", AnyView(ProductionMetersView(engine: engine, assistant: product.headroomAssistant, startPlayback: { try await product.startProcessing() }))),
             ("Dynamics", AnyView(ProductionDynamicsView(engine: engine, reference: product.reference, profiles: product.profiles, openEqualizer: {}))),
             ("Headphones", AnyView(ProductionHeadphoneWorkspace(
                 engine: engine, profiles: product.profiles, calibration: product.multichannelCalibration))),

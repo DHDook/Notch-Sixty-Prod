@@ -448,6 +448,8 @@ final class ProductController: @MainActor ObservableObject {
             snapshotStore: snapshotStore
         )
         self.snapshots = ConfigurationSnapshotService(engine: audioEngine, profiles: profiles, store: snapshotStore)
+        roomProjects.connectSnapshots(snapshotStore)
+        roomProjects.settleStoredStrengths()
         self.recovery = ProductRecoveryController(
             store: recoveryStore
         )

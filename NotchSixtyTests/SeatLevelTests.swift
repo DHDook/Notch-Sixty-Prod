@@ -446,6 +446,101 @@ final class SeatLevelTests: XCTestCase {
         XCTAssertEqual(LoudnessCardText.seatLevel(71.4), "about 71 dB SPL (estimated)")
     }
 
+    // MARK: Several outputs and wide sessions (G11, G12)
+
+    private func useTwoOutputs(_ engine: AudioIOEngine) {
+        engine.transport.setSpeakerRoutingConfiguration(SpeakerRoutingTemplate.twoWay.build(
+            mains: [.init(lane: 0, name: "Left", endpoints: ["dac", "other"].map { PhysicalOutputEndpoint(deviceUID: $0, channelIndex: 0) }),
+                    .init(lane: 1, name: "Right", endpoints: ["dac", "other"].map { PhysicalOutputEndpoint(deviceUID: $0, channelIndex: 1) })],
+            crossoverHz: [2_000]))
+    }
+
+    /// The other output has a volume nobody follows, so no level is claimed and the contour goes by System Volume.
+    func testSeveralOutputsUseNoSeatLevelAndSayWhy() throws {
+        volume.snapshots[41] = FakeVolumeController.device(level: 0.5, dB: -10)
+        let engine = try makeEngine()
+        engine.setSeatLevelCalibration(record())
+        try useContour(.calibrated, on: engine)
+        XCTAssertNil(engine.seatLevelHiddenNote(outputLUFS: -23, wide: false))
+        XCTAssertNotNil(engine.usableSeatOffsetDB)
+        useTwoOutputs(engine)
+        XCTAssertNil(engine.usableSeatOffsetDB)
+        XCTAssertNil(engine.estimatedSeatLevelDB(outputLUFS: -23))
+        XCTAssertFalse(engine.calibratedLevelSourceAvailable)
+        XCTAssertEqual(engine.seatLevelHiddenNote(outputLUFS: -23, wide: false), AudioIOEngine.severalOutputsSeatLevelNote)
+        XCTAssertTrue(try XCTUnwrap(engine.calibratedLevelFallbackNote).hasPrefix(AudioIOEngine.severalOutputsSeatLevelNote))
+        XCTAssertNotNil(engine.seatLevelCalibration, "the calibration itself stays")
+        engine.transport.setSpeakerRoutingConfiguration(nil)
+        XCTAssertNotNil(engine.estimatedSeatLevelDB(outputLUFS: -23), "and holds again on the one output")
+    }
+
+    func testAMissingEstimateSaysWhy() throws {
+        volume.snapshots[41] = FakeVolumeController.device(level: 0.5, dB: -10)
+        let engine = try makeEngine()
+        XCTAssertNil(engine.seatLevelHiddenNote(outputLUFS: nil, wide: true), "no calibration, nothing to say")
+        engine.setSeatLevelCalibration(record())
+        XCTAssertNil(engine.seatLevelHiddenNote(outputLUFS: nil, wide: false), "stereo is only waiting for its first window")
+        XCTAssertNotNil(engine.seatLevelHiddenNote(outputLUFS: nil, wide: true))
+        XCTAssertNil(engine.seatLevelHiddenNote(outputLUFS: -20, wide: true))
+        volume.snapshots[41] = FakeVolumeController.device(level: 0.5, dB: nil)
+        engine.handleMasterVolumeDeviceChange()
+        XCTAssertTrue(try XCTUnwrap(engine.seatLevelHiddenNote(outputLUFS: -20, wide: false)).contains("decibels"))
+    }
+
+    func testTheLevelStepRefusesSeveralOutputs() throws {
+        let rig = try OfflineSetupRig(rate: 48_000, seats: 1, extraOutputs: [("other", "Other", 2, nil)])
+        defer { rig.tearDown() }
+        atLevelStep(rig)
+        try importSensitivity(rig)
+        let seat = SeatLevelSetupModel(model: rig.model)
+        seat.reading = { 75 }
+        seat.amplifierVolumeFixed = true
+        XCTAssertEqual(seat.block, .noiseStopped)
+        let uid = try XCTUnwrap(rig.engine.selectedOutputDevice?.uid)
+        rig.engine.transport.setSpeakerRoutingConfiguration(SpeakerRoutingTemplate.twoWay.build(
+            mains: [.init(lane: 0, name: "Left", endpoints: [uid, "other"].map { PhysicalOutputEndpoint(deviceUID: $0, channelIndex: 0) }),
+                    .init(lane: 1, name: "Right", endpoints: [uid, "other"].map { PhysicalOutputEndpoint(deviceUID: $0, channelIndex: 1) })],
+            crossoverHz: [2_000]))
+        seat.refresh()
+        XCTAssertEqual(seat.block, .severalOutputs)
+        XCTAssertFalse(seat.store())
+    }
+
+    /// G13: the Level step's own controls, clicked.
+    func testTheSeatLevelControlsWorkWhenClicked() throws {
+        let rig = try OfflineSetupRig(rate: 48_000, seats: 1)
+        defer { rig.tearDown() }
+        atLevelStep(rig)
+        try importSensitivity(rig)
+        let seat = SeatLevelSetupModel(model: rig.model)
+        var clock = 100.0
+        seat.now = { clock }
+        seat.reading = { 75 }
+        let page = HostedPage(SystemSetupSeatLevelSection(seat: seat).frame(width: 700), size: CGSize(width: 760, height: 600))
+        func controls() -> [NSView] { page.drawnControls + page.controls.map(\.view) }
+        XCTAssertFalse(seat.amplifierVolumeFixed)
+        page.click(controls()[2])
+        XCTAssertTrue(seat.amplifierVolumeFixed)
+        rig.model.toggleNoise()
+        seat.refresh()
+        clock += 5
+        seat.refresh()
+        page.settle()
+        XCTAssertNil(seat.block)
+        page.click(controls()[3])
+        XCTAssertNotNil(rig.engine.seatLevelCalibration, seat.message ?? "stored")
+        page.settle()
+        page.click(controls()[4])
+        XCTAssertNil(rig.engine.seatLevelCalibration, "Forget")
+        rig.model.stopNoise()
+    }
+
+    /// G9
+    func testTheMeterIsLabelledForWhatItReads() {
+        XCTAssertEqual(SystemSetupMicrophoneStep.meterText(74.96, calibrated: true), "75.0 dB(C)")
+        XCTAssertEqual(SystemSetupMicrophoneStep.meterText(-31.2, calibrated: false), "-31.2 dBFS")
+    }
+
     // MARK: Storage
 
     func testCalibrationsPersistPerOutputAndOldRecordsDecode() throws {

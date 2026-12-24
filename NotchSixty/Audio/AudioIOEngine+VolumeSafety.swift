@@ -100,6 +100,7 @@ extension AudioIOEngine {
         if tighter, let reason = volumeLockReason { throw VolumeSafetyError.limitNeedsUnlock(reason) }
         volumeSafety.setLimit(dB)
         guard tighter else { return }
+        askReturnAgain(of: selectedOutputDevice?.uid)
         if masterVolumeCapabilities.controlMode == .device, !exclusiveRestorePendingForSelectedOutput {
             try synchronizeMasterVolumeFromSelectedDevice()
         } else if let cap = volumeLimitLevel(output: selectedOutputDevice, controlMode: masterVolumeCapabilities.controlMode),
@@ -111,10 +112,15 @@ extension AudioIOEngine {
     /// A device volume above the limit (raised from outside, or found that way at launch or after a device switch) is set
     /// back; returns the device as it then reads. Only the channels above the limit are written. A device whose steps round
     /// up is tried a little lower, at most `attempts` times. One that will not come down is reported once and left until its level changes. A level the engine
-    /// holds for another app (E23 S8) is not touched: its restore is limited instead.
+    /// holds for another app (E23 S8) is not touched: its restore is limited instead. While a restored volume still has to
+    /// come down, `takingBackReturnedVolume` is the only one that writes: it goes at least as low as the limit.
     func enforcingVolumeLimit(_ snapshot: MasterVolumeDeviceSnapshot, output: AudioOutputDevice) -> MasterVolumeDeviceSnapshot {
         guard snapshot.capabilities.controlMode == .device, let level = snapshot.level,
               let cap = volumeLimitLevel(output: output, controlMode: .device) else { return snapshot }
+        guard volumeSafety.returnsToUndo[output.uid] == nil else {
+            volumeSafety.refusedDeviceLevel = nil
+            return snapshot
+        }
         let highest = cap + VolumeSafetyState.deviceTolerance
         let loudest = snapshot.loudestLevel ?? level
         guard loudest > highest else {
@@ -124,23 +130,32 @@ extension AudioIOEngine {
         }
         guard recovery.exclusiveHoldRestores[output.uid] == nil, !exclusiveHoldProtectsSelectedOutput else { return snapshot }
         if let refused = volumeSafety.refusedDeviceLevel, refused.outputUID == output.uid, refused.level == loudest { return snapshot }
-        var target = cap, latest = snapshot
-        let attempts = 4
-        for attempt in 1...attempts {
-            try? masterVolumeController.lowerVolume(above: highest, to: target, deviceID: output.deviceID)
-            guard let after = try? masterVolumeController.inspect(deviceID: output.deviceID) else { break }
-            latest = after
-            if (after.loudestLevel ?? after.level ?? 1) <= highest {
-                volumeSafety.refusedDeviceLevel = nil
-                clearVolumeSafetyMessage()
-                return after
-            }
-            target = max(0, target - Double(attempt) / 64)
+        volumeSafety.refusedDeviceLevel = (output.uid, loudest)  // before the writes: a device may report them at once
+        let latest = bringingDown(snapshot, to: cap, output: output)
+        if (latest.loudestLevel ?? latest.level ?? 1) <= highest {
+            volumeSafety.refusedDeviceLevel = nil
+            clearVolumeSafetyMessage()
+            return latest
         }
         volumeSafety.refusedDeviceLevel = (output.uid, latest.loudestLevel ?? latest.level ?? loudest)
         let message = "\(output.name) is louder than your maximum level and did not accept a lower volume. Turn it down on the device."
         volumeSafety.shownMessage = message
         setLastError(message)
+        return latest
+    }
+
+    /// Writes `cap` to the channels above it, a little lower each time while the device still reads louder; returns the last
+    /// reading.
+    func bringingDown(_ snapshot: MasterVolumeDeviceSnapshot, to cap: Double, output: AudioOutputDevice) -> MasterVolumeDeviceSnapshot {
+        let highest = cap + VolumeSafetyState.deviceTolerance
+        var target = cap, latest = snapshot
+        for attempt in 1...4 {
+            try? masterVolumeController.lowerVolume(above: highest, to: target, deviceID: output.deviceID)
+            guard let after = try? masterVolumeController.inspect(deviceID: output.deviceID) else { break }
+            latest = after
+            if (after.loudestLevel ?? after.level ?? 1) <= highest { break }
+            target = max(0, target - Double(attempt) / 64)
+        }
         return latest
     }
 
@@ -160,12 +175,15 @@ extension AudioIOEngine {
         if let uid = masterVolumeSynchronizedOutputUID { volumeSafety.awaitedOutputUID = uid }
         masterVolume.setSynchronizedOutputUID(nil)
         volumeSafety.refusedDeviceLevel = nil
+        for uid in volumeSafety.returnsToUndo.keys { volumeSafety.returnsToUndo[uid]?.asksAgain = true }
     }
 
     /// Before a session is built: a device turned up while it was not watched is brought under the limit first, and the graph
     /// starts at the level that is allowed now.
     func applyVolumeSafetyBeforeBuild() {
-        guard volumeSafety.isEnabled, !exclusiveRestorePendingForSelectedOutput, !exclusiveHoldProtectsSelectedOutput else { return }
+        guard volumeSafety.isEnabled else { return }
+        askReturnAgain(of: selectedOutputDevice?.uid)
+        guard !exclusiveRestorePendingForSelectedOutput, !exclusiveHoldProtectsSelectedOutput else { return }
         volumeSafety.refusedDeviceLevel = nil
         prepareVolumeSafety()
         try? synchronizeMasterVolumeFromSelectedDevice()
@@ -202,7 +220,14 @@ extension AudioIOEngine {
 
     func clearVolumeSafetyMessage() {
         if volumeSafetyMessageShown { clearLastErrorUnlessHeld() }
-        volumeSafety.shownMessage = nil
+        volumeSafety.shownMessage = refusedReturnMessage
+    }
+
+    /// Why the selected device is louder than it should be and does not come down; nil when it is not.
+    var volumeRefusalMessage: String? {
+        if let message = refusedReturnMessage { return message }
+        guard let refused = volumeSafety.refusedDeviceLevel, refused.outputUID == selectedOutputDevice?.uid else { return nil }
+        return volumeSafety.shownMessage
     }
 
     func connectVolumeSafetyStore() {
@@ -225,6 +250,35 @@ extension AudioIOEngine {
               !exclusiveRestorePendingForSelectedOutput, !exclusiveHoldProtectsSelectedOutput else { return nil }
         return SystemVolumeRecord(
             outputUID: uid, controlMode: masterVolumeCapabilities.controlMode.rawValue, level: masterVolumeConfiguration.level)
+    }
+
+    /// The selected device's own volume as it reads now; nil for software volume or an unreadable device.
+    var reportedSystemVolume: SystemVolumeRecord? {
+        guard masterVolumeCapabilities.controlMode == .device, var record = currentSystemVolume, let output = selectedOutputDevice,
+              let level = try? masterVolumeController.inspect(deviceID: output.deviceID).level else { return nil }
+        record.level = level
+        return record
+    }
+
+    /// E30 G24 for a software volume: the level stored for the output goes back, unless it was changed meanwhile.
+    func lowerStoredSoftwareVolume(_ change: VolumeSafetyState.VolumeSwitch) -> Bool {
+        let uid = change.restored.outputUID
+        guard var stored = masterVolumeStore?.restoredSoftwareVolume(forOutputUID: uid) else { return false }
+        var now = change.restored
+        now.level = stored.level
+        guard change.stands(at: now), change.before.level < stored.level else { return false }
+        stored.level = change.before.level
+        masterVolumeStore?.storeSoftwareVolume(stored, forOutputUID: uid)
+        return true
+    }
+
+    /// The outputs besides the selected one that the setup plays to. Each has a volume of its own that
+    /// neither the maximum level (G17) nor the seat level (G11) follows.
+    var otherSetupOutputs: [AudioOutputDevice] {
+        var uids = Set(activeOutputGroup?.deviceUIDs ?? [])
+        if let routing = speakerRoutingConfiguration, routing.enabled { uids.formUnion(routing.outputEndpoints.map(\.deviceUID)) }
+        if let routing = multiOutputRoutingConfiguration, routing.enabled { uids.formUnion(routing.requiredDeviceUIDs) }
+        return outputDevices.filter { uids.contains($0.uid) && $0.uid != selectedOutputDevice?.uid }
     }
 
     /// Plays at a remembered volume through the ordinary volume path (its fade, the limit, the lock). Does nothing for

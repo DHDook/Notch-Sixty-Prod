@@ -918,11 +918,11 @@ struct ProductionRoomCorrectionWorkspace: View {
                     .foregroundStyle(.secondary)
             }
 
-            if !projects.designs.isEmpty {
+            if !projects.listedDesigns.isEmpty {
                 Divider()
                 VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
                     Text("Generated Designs").font(DesignType.label.font.weight(.semibold))
-                    ForEach(Array(projects.designs.reversed())) { design in
+                    ForEach(Array(projects.listedDesigns.reversed())) { design in
                         HStack(spacing: DesignSpacing.m.pt) {
                             VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
                                 Text(design.name).font(DesignType.label.font.weight(.medium))
@@ -1175,6 +1175,11 @@ struct ProductionRoomCorrectionWorkspace: View {
             try profiles.setSelectedSystemRoomCorrectionEnabled(enabled)
         } catch {
             actionError = error.localizedDescription
+            return
+        }
+        guard enabled else { return }
+        Task { @MainActor in  // E30 G46
+            do { try await projects.correctionSwitchedOn() } catch { actionError = error.localizedDescription }
         }
     }
 
@@ -1185,7 +1190,8 @@ struct ProductionRoomCorrectionWorkspace: View {
             projectID: projects.project?.id,
             target: projects.target,
             shaping: projects.targetShaping,
-            parameters: currentDesignParameters
+            parameters: currentDesignParameters,
+            strength: projects.everydayEnabled ? projects.correctionStrength : 1
         )
     }
 
@@ -1203,6 +1209,11 @@ struct ProductionRoomCorrectionWorkspace: View {
                 maximumBoostDB = state.parameters.maximumBoostDB
                 maximumCutDB = state.parameters.maximumCutDB
                 requestedTapCount = state.parameters.requestedTapCount
+                if let change = projects.storeCorrectionStrength(state.strength) {  // E30 G4
+                    Task { @MainActor in
+                        do { try await projects.finish(change) } catch { actionError = error.localizedDescription }
+                    }
+                }
                 targetEditorText = projects.target.map(serializedTarget) ?? ""
                 designPreview = nil
             }

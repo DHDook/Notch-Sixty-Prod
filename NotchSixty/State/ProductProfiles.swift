@@ -956,8 +956,8 @@ final class ProductProfileController: ObservableObject {
     var systemSwitchRevision = 0
     /// E10 S11: counts each Off from the page, the remote or strength 0, so a strength raise that still runs stays off after it.
     var roomCorrectionOffCount = 0
-    /// E30 G44: counts snapshot restores, which bring their own correction and strength.
-    var correctionRestoreCount = 0
+    /// E30 G44, G49: counts snapshot restores per Playback System; each brings its own correction and strength.
+    var correctionRestores: [UUID: Int] = [:]
     /// E30 G43: per Playback System the newest strength change that is still running, and the strength from before it and
     /// the changes it replaced, which is the one of the correction that plays.
     struct UnsettledStrength { var changeID: UUID, settled: Double, restores: Int }
@@ -966,13 +966,15 @@ final class ProductProfileController: ObservableObject {
     /// snapshot, or a change that replaces the correction, keeps with it while a new strength still designs.
     var settledCorrectionStrength: Double? {
         guard let system = selectedSystemProfile else { return nil }
-        guard let running = strengthUnsettled[system.id], running.restores == correctionRestoreCount else {
+        guard let running = strengthUnsettled[system.id], running.restores == correctionRestores[system.id, default: 0] else {
             return system.state.correctionStrength
         }
         return running.settled == 1 ? nil : running.settled
     }
     /// What a design that waits compares: an Off or a restore since it began wins.
-    var correctionChoice: [Int] { [roomCorrectionOffCount, correctionRestoreCount] }
+    var correctionChoice: [Int] { [roomCorrectionOffCount, correctionRestores.values.reduce(0, +)] }
+    /// E30 G41: the correction of a design that is kept because a snapshot names it. Set by `connectSnapshots`.
+    var snapshotDesignLookup: ((ConfigurationSnapshotCorrection) -> RoomCorrectionConfiguration?)?
     /// E10 S11: a snapshot's correction among the seat presets' stored designs, for the snapshot's system when it is being
     /// restored. Set by `ProductController`.
     var seatPresetSnapshotLookup: ((ConfigurationSnapshotCorrection, PlaybackSystemState?) -> SeatPresetSnapshotMatch?)?
@@ -3298,6 +3300,8 @@ struct RoomCorrectionCalibrationSummary: Codable, Equatable, Sendable {
     /// E10 S11: the seat preset this design belongs to; nil for any other design.
     var seatPresetID: UUID? = nil
     var seatPresetName: String? = nil
+    /// E30 G49: the correction strength of the design; nil when it was not recorded, or for a timing-only design.
+    var designStrength: Double? = nil
 
     init(
         schemaVersion: Int = RoomCorrectionCalibrationSummary.currentSchemaVersion,
@@ -3544,6 +3548,8 @@ struct RoomCorrectionProject: Identifiable, Codable, Equatable, Sendable {
     var selectedDesignID: UUID?
     /// E10 S11: named seat weightings with their designs (absent in older files).
     var seatPresets: [RoomCorrectionSeatPreset]?
+    /// E30 G41: designs kept only because a configuration snapshot names them (absent in older files).
+    var snapshotDesigns: [RoomCorrectionSnapshotDesign]?
 
     init(
         id: UUID = UUID(),
