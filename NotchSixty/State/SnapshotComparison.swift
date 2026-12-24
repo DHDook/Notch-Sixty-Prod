@@ -16,17 +16,20 @@ import Foundation
 
 extension ComparisonCandidates {
     /// One side per snapshot, newest first. `outputUID` is the selected output; `rack` is the plug-in rack playing now;
-    /// `resolve` finds a snapshot's room correction among the stored ones (nil: no longer stored).
+    /// `resolve` finds a snapshot's room correction among the stored ones (nil: no longer stored). `outOfDate` says why a
+    /// seat preset's correction is not used although it is stored (E10 G9).
     static func snapshots(
         _ snapshots: [ConfigurationSnapshot], context: SystemAuditionContext?, outputUID: String?,
-        rack: AudioUnitRackConfiguration, resolve: (ConfigurationSnapshotCorrection) -> RoomCorrectionConfiguration?
+        rack: AudioUnitRackConfiguration, resolve: (ConfigurationSnapshotCorrection) -> RoomCorrectionConfiguration?,
+        outOfDate: (ConfigurationSnapshotCorrection) -> SeatPresetSnapshotMatch? = { _ in nil }
     ) -> [ComparisonCandidate] {
         snapshots.map { snapshot in
             var candidate = ComparisonCandidate(
                 kind: .snapshot(snapshot.id), name: "Snapshot: \(snapshot.name)",
                 state: ContentABAuditionState(contentState: snapshot.content))
             candidate.unavailableReason = SnapshotSideEligibility.reason(
-                snapshot, context: context, outputUID: outputUID, rack: rack, resolve: resolve, override: &candidate.systemOverride)
+                snapshot, context: context, outputUID: outputUID, rack: rack, resolve: resolve, outOfDate: outOfDate,
+                override: &candidate.systemOverride)
             // The page-wide reasons (no playback, treatment live) read the same on every side; the rest name the snapshot.
             if let context, let reason = candidate.unavailableReason, reason != context.refusal {
                 candidate.unavailableReason = "\(snapshot.name) \(reason)"
@@ -41,6 +44,7 @@ enum SnapshotSideEligibility {
     static func reason(
         _ snapshot: ConfigurationSnapshot, context: SystemAuditionContext?, outputUID: String?,
         rack: AudioUnitRackConfiguration, resolve: (ConfigurationSnapshotCorrection) -> RoomCorrectionConfiguration?,
+        outOfDate: (ConfigurationSnapshotCorrection) -> SeatPresetSnapshotMatch? = { _ in nil },
         override: inout AuditionOverride?
     ) -> String? {
         override = nil
@@ -51,7 +55,12 @@ enum SnapshotSideEligibility {
         if snapshot.content.audioUnitRack != rack { return "uses a different plug-in rack" }
         var saved = snapshot.system
         if let correction = snapshot.correction {
-            guard let resolved = resolve(correction) else { return "uses a room correction that is no longer stored" }
+            guard let resolved = resolve(correction) else {
+                if case .outOfDate(let name, let reasons)? = outOfDate(correction) {
+                    return "uses the seat preset \"\(name)\", which no longer fits: \(reasons.joined(separator: " "))"
+                }
+                return "uses a room correction that is no longer stored"
+            }
             saved.roomCorrection.filter = resolved.filter
             saved.roomCorrection.lanes = resolved.lanes
         }

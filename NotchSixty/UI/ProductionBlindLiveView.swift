@@ -70,7 +70,8 @@ final class BlindLiveModel: ObservableObject {
                 list += ComparisonCandidates.snapshots(
                     snapshots.snapshots, context: context, outputUID: profiles.engine.routeConfiguration.selectedOutputUID,
                     rack: profiles.captureContentState().audioUnitRack,
-                    resolve: { ConfigurationSnapshotHash.resolve($0, engine: profiles.engine, profiles: profiles) })
+                    resolve: { ConfigurationSnapshotHash.resolve($0, engine: profiles.engine, profiles: profiles) },
+                    outOfDate: { profiles.seatPresetSnapshotLookup?($0, nil) })
             }
         }
         if rack?.hasPlugins == true { list += ComparisonCandidates.rackSides(current: current) }

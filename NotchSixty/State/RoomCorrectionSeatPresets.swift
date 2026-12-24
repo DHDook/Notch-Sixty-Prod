@@ -436,8 +436,9 @@ extension RoomCorrectionProjectController {
     /// be restored or compared after a switch to another; nil when it names no preset or names what plays now. A preset
     /// that no longer fits is named with the reasons, and the restore is refused. The output, crossover and trims come
     /// with the snapshot, so they are not compared. A restore leaves the strength as it is (E30 G41), and brings the
-    /// arrangement only with an output group: those must be what the design was made at. `restoring` is the snapshot's
-    /// system; nil, a comparison.
+    /// arrangement only with an output group: those must be what the design was made at. When the correction already
+    /// plays, only an arrangement that the restore changes can refuse it (G7): the sound itself stays. `restoring` is
+    /// the snapshot's system; nil, a comparison.
     func seatPresetSnapshotMatch(
         for reference: ConfigurationSnapshotCorrection, restoring system: PlaybackSystemState?
     ) -> SeatPresetSnapshotMatch? {
@@ -447,7 +448,10 @@ extension RoomCorrectionProjectController {
         }
         guard let selected = profiles.selectedSystemProfile else { return nil }
         let live = profiles.playingCorrection
-        if live.enabled, isNamed(live) { return nil }
+        let restored = system.flatMap { profiles.arrangementAfterRestoring($0) } ?? selected.state.systemArrangement
+        let arrangement = SystemCalibrationFingerprint.of(restored)
+        let plays = live.enabled && isNamed(live)
+        if plays, arrangement == SystemCalibrationFingerprint.of(selected.state.systemArrangement) { return nil }
         var refused: SeatPresetSnapshotMatch?
         if let source = selectedSystemProject() {
             let sourceID = magnitudeSourceID(of: source)
@@ -457,12 +461,11 @@ extension RoomCorrectionProjectController {
                 let hash = seatPresetHashes[design.id] ?? ConfigurationSnapshotHash.hash(configuration)
                 seatPresetHashes[design.id] = hash
                 guard isNamed(configuration, hash: hash) else { continue }
-                var reasons = source.measurementReasons(preset, sourceID: sourceID)
-                if everydayEnabled, (design.parameters.strength ?? 1) != correctionStrength {
+                var reasons = plays ? [] : source.measurementReasons(preset, sourceID: sourceID)
+                if !plays, everydayEnabled, (design.parameters.strength ?? 1) != correctionStrength {
                     reasons.append("The correction strength changed.")
                 }
-                let restored = system.flatMap { profiles.arrangementAfterRestoring($0) } ?? selected.state.systemArrangement
-                if let recorded = preset.stamp, recorded.arrangement != SystemCalibrationFingerprint.of(restored) {
+                if let recorded = preset.stamp, recorded.arrangement != arrangement {
                     reasons.append("The speaker arrangement changed.")
                 }
                 if reasons.isEmpty { return .current(configuration) }
@@ -473,11 +476,19 @@ extension RoomCorrectionProjectController {
         // A preset's design that only a Playback System still stores: redesigned since, or another system's preset.
         for profile in profiles.systemProfiles {
             guard let summary = profile.state.roomCorrectionCalibration, summary.seatPresetID != nil,
-                  isNamed(profile.state.roomCorrection) else { continue }
+                  isNamed(profile.state.roomCorrection), !presetIsDeleted(summary) else { continue }
             return .outOfDate(name: summary.seatPresetName ?? "Seat preset", reasons: [
                 profile.id == selected.id ? "Its stored design is no longer the preset's." : "It belongs to another Playback System."])
         }
         return nil
+    }
+
+    /// True when `summary` names a preset its project no longer has. A deleted preset's design is an ordinary design
+    /// again, but a copied Playback System keeps the name it was copied with (G8).
+    private func presetIsDeleted(_ summary: RoomCorrectionCalibrationSummary) -> Bool {
+        let source = project?.id == summary.projectID ? project : storedProject(summary.projectID)
+        guard let source else { return false }
+        return !(source.seatPresets ?? []).contains { $0.id == summary.seatPresetID }
     }
 
     /// A snapshot restore puts a preset's correction on the engine without storing it on the Playback System. This finds
@@ -501,14 +512,19 @@ extension RoomCorrectionProjectController {
     func selectedSystemProject() -> RoomCorrectionProject? {
         guard seatPresetsEnabled, let system = profiles.selectedSystemProfile else { return nil }
         if let project, project.playbackSystemID == system.id { return project }
-        guard let id = system.state.roomCorrectionCalibration?.projectID,
-              let fileDate = try? store.projectURL(for: id).resourceValues(forKeys: [.contentModificationDateKey])
+        guard let id = system.state.roomCorrectionCalibration?.projectID, let stored = storedProject(id),
+              stored.playbackSystemID == system.id else { return nil }
+        return stored
+    }
+
+    /// Project `id` read from its file; the last one read is kept until the file changes.
+    private func storedProject(_ id: UUID) -> RoomCorrectionProject? {
+        guard let fileDate = try? store.projectURL(for: id).resourceValues(forKeys: [.contentModificationDateKey])
                 .contentModificationDate else { return nil }
         if seatPresetStoredProject?.project.id != id || seatPresetStoredProject?.fileDate != fileDate {
             seatPresetStoredProject = (try? store.load(id)).map { (fileDate, $0) }
         }
-        guard let stored = seatPresetStoredProject?.project, stored.playbackSystemID == system.id else { return nil }
-        return stored
+        return seatPresetStoredProject?.project
     }
 
     private func magnitudeSourceID(of source: RoomCorrectionProject) -> UUID? {
@@ -627,11 +643,10 @@ extension RoomCorrectionProjectController {
             stamp: profiles.currentCalibrationStamp())
     }
 
-    /// The write is for the Playback System and setup the work began with. S11 part 2 moves the first check
-    /// to the shared `requireSystemSelected(_:)` (E10 G6).
+    /// The write is for the Playback System and setup the work began with.
     private func requireUnchanged(_ context: SeatPresetContext) throws {
-        guard profiles.selectedSystemProfileID == context.systemID,
-              profiles.systemSwitchRevision == context.switchRevision,
+        try profiles.requireSystemSelected(context.systemID)
+        guard profiles.systemSwitchRevision == context.switchRevision,
               profiles.currentCalibrationStamp() == context.stamp else {
             throw RoomCorrectionSeatPresetError.systemChanged
         }

@@ -310,11 +310,13 @@ final class ProductController: @MainActor ObservableObject {
     }
 
     /// `processingOffSilenceDefaults`: E38 I6; nil (tests) builds no silence coordinator, a store gets the production wiring.
+    /// `storageDirectory`: a test's own folder for the Playback Systems, rooms and everything a backup holds; nil, the app's.
     init(
         audioEngine: AudioIOEngine,
         recoveryStore: ProductRecoveryStore =
             ProductRecoveryStore(storageURL: nil),
-        processingOffSilenceDefaults: UserDefaults? = nil
+        processingOffSilenceDefaults: UserDefaults? = nil,
+        storageDirectory: URL? = nil
     ) {
         audioInputPath = AudioInputPathModel.production(
             openURL: { NSWorkspace.shared.open($0) },
@@ -325,7 +327,8 @@ final class ProductController: @MainActor ObservableObject {
         audioUnitHost.rateAdaptEnabled = FeatureFlags().isEnabled(.rateAdapt)
         let profiles = ProductProfileController(
             engine: audioEngine,
-            audioUnitHost: audioUnitHost
+            audioUnitHost: audioUnitHost,
+            storageURL: storageDirectory?.appendingPathComponent("profiles-v1.json")
         )
         let calibration = RoomCorrectionCalibrationController(
             engine: audioEngine
@@ -359,7 +362,9 @@ final class ProductController: @MainActor ObservableObject {
         self.mimoTreatment.selfQualificationFlow = MIMOTreatmentSelfQualificationFlow(
             controller: self.mimoTreatment, host: audioEngine, runner: mimoProbe, flags: FeatureFlags())
         let roomProjects =
-            RoomCorrectionProjectController(profiles: profiles)
+            RoomCorrectionProjectController(
+                profiles: profiles,
+                store: storageDirectory.map { .init(rootDirectory: $0.appendingPathComponent("Rooms")) } ?? .init())
         self.roomCorrectionProjects = roomProjects
         let roomTreatmentAdvisor = RoomTreatmentAdvisorController(store: roomProjects.store)
         self.roomTreatmentAdvisor = roomTreatmentAdvisor
@@ -431,13 +436,18 @@ final class ProductController: @MainActor ObservableObject {
             self.feedForwardArming = nil
         }
         self.hardwareAcceptance = HardwareAcceptanceController()
+        let snapshotStore = storageDirectory.map {
+            ConfigurationSnapshotStore(url: $0.appendingPathComponent("snapshots.json"))
+        } ?? .shared
         self.backup = NotchSixtyBackupService(
             profiles: profiles,
             roomStore: roomProjects.store,
-            blindHistory: .shared,
-            snapshotStore: .shared
+            labStore: storageDirectory.map { .init(rootDirectory: $0.appendingPathComponent("Lab")) } ?? .init(),
+            binauralStore: storageDirectory.map { .init(rootURL: $0.appendingPathComponent("Binaural")) } ?? .init(),
+            blindHistory: storageDirectory.map { .init(url: $0.appendingPathComponent("blind.json")) } ?? .shared,
+            snapshotStore: snapshotStore
         )
-        self.snapshots = ConfigurationSnapshotService(engine: audioEngine, profiles: profiles, store: .shared)
+        self.snapshots = ConfigurationSnapshotService(engine: audioEngine, profiles: profiles, store: snapshotStore)
         self.recovery = ProductRecoveryController(
             store: recoveryStore
         )

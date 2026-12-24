@@ -148,7 +148,8 @@ extension SpeakerSetupState {
         }
         state.stereoAlignment = .captured(alignment)
         state.roomCorrection = .captured(engine.roomCorrectionConfiguration)
-        state.roomCorrectionCalibration = .captured(stored?.roomCorrectionCalibration)
+        // The summary of what plays: after a snapshot restore that can be another seat preset's (E10 G12).
+        state.roomCorrectionCalibration = .captured(profiles.playingCorrectionCalibration)
         return state
     }
 }

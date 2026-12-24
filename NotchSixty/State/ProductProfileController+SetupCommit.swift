@@ -170,11 +170,13 @@ extension ProductProfileController {
             if target.outputDeviceProfile != from.outputDeviceProfile || asked?.outputDeviceProfile.isCaptured == true {
                 state.outputDeviceProfile = target.outputDeviceProfile.value ?? nil
             }
-            if let room = target.roomCorrection.value,
-               target.roomCorrection != from.roomCorrection || asked?.roomCorrection.isCaptured == true {
-                state.roomCorrection = room
+            // E10 G12: the correction and its summary stay a pair; one that only plays is not stored by another change.
+            let writesRoom = target.roomCorrection != from.roomCorrection || asked?.roomCorrection.isCaptured == true
+            if writesRoom, let room = target.roomCorrection.value { state.roomCorrection = room }
+            if writesRoom || target.roomCorrectionCalibration != from.roomCorrectionCalibration
+                || asked?.roomCorrectionCalibration.isCaptured == true {
+                state.roomCorrectionCalibration = target.roomCorrectionCalibration.value ?? nil
             }
-            state.roomCorrectionCalibration = target.roomCorrectionCalibration.value ?? nil
             state.associatedOutputUID = target.associatedOutputUID.value ?? nil
         }
         var next = captureSystemState()
