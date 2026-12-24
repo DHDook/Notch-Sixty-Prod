@@ -647,7 +647,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
 
     // MARK: Sessions of an earlier version
 
-    /// G43: the committed file is a run saved by S6f part 3 on its Levels step. It does not know the wiring it started
+    /// G43: the committed file is a run in the format of S6f part 3 on its Levels step. It does not know the wiring it started
     /// with, so Cancel leaves the wiring as it is, puts the rest back and says so.
     func testASessionOfAnEarlierVersionLeavesTheWiringAlone() async throws {
         let app = try launch()
