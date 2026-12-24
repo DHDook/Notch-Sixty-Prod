@@ -58,7 +58,13 @@ extension SystemSetupFlowModel {
     // MARK: A run that waits for a device (G108)
 
     private static func sameSpeakers(_ a: SystemSetupChoices, _ b: SystemSetupChoices) -> Bool {
-        a.outputUID == b.outputUID && a.arrangement == b.arrangement && a.topology == b.topology
+        // The levels and delays of a pair are the run's results, not a choice of speakers.
+        func chosen(_ choices: SystemSetupChoices) -> SystemArrangement? {
+            var arrangement = choices.arrangement
+            arrangement?.stereoAlignment = nil
+            return arrangement
+        }
+        return a.outputUID == b.outputUID && chosen(a) == chosen(b) && a.topology == b.topology
             && a.crossoverHz == b.crossoverHz && a.crossoverSlope == b.crossoverSlope && a.crossoverPhase == b.crossoverPhase
     }
 
@@ -520,8 +526,13 @@ extension SystemSetupFlowModel {
             return finishResume()
         }
         noteTrialToReapply()
-        let goBack: (String) -> Void = { [self] reason in
-            if !waitsForDevice(flow.choices) {
+        let goBack: (String, Bool) -> Void = { [self] reason, asks in
+            if asks {  // one answer is missing: Next asks, and the run goes on
+                noteCrossoverChoices()
+                parkedRun = flow
+                flow.resumeAtSpeakers(note: "\(reason) Your measurements are kept: press Next to answer and go on where you"
+                    + " were.")
+            } else if !waitsForDevice(flow.choices) {
                 flow.resumeAtSpeakers(note: reason)  // the measurements were taken with speakers that cannot be used now
             } else {  // G108: the speakers are only not there now, so the run waits for them
                 noteCrossoverChoices()
@@ -537,11 +548,13 @@ extension SystemSetupFlowModel {
         }
         do {
             try applySpeakers(confirmed: flow.choices.confirmedLowering) { [self] reason in
-                if let reason { return goBack(reason) }
+                if let reason { return goBack(reason, false) }
                 restoreKeptMeasurements()
                 finishResume()
             }
-        } catch { goBack(error.localizedDescription) }
+        } catch SpeakerSetupRefusal.highPassLowered(let lowering) where !lowering.removesFilter {
+            goBack(lowering.message, true)
+        } catch { goBack(error.localizedDescription, false) }
     }
 
     /// False after a Cancel that was cut off, or when the system was changed behind the run.

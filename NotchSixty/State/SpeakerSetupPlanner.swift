@@ -342,7 +342,7 @@ enum SpeakerSetupPlanner {
     /// owning way is plain when a matrix entry feeds it, when a device profile assignment names it, or, with no
     /// routing, when it is the first or second channel of the selected output. A matrix entry on an owned output is
     /// summed into the lane before the owner's filters (`SpeakerRoutingCompiler`), so it is filtered with it.
-    private static func checkCrossoverKept(from: SpeakerSetupState, target: SpeakerSetupState) throws {
+    static func checkCrossoverKept(from: SpeakerSetupState, target: SpeakerSetupState) throws {
         guard let old = enabledRouting(from) else { return }
         let new = enabledRouting(target)
         let newOwners = new.map(owners) ?? [:]

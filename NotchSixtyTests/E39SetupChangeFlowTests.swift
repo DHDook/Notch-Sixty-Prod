@@ -1614,15 +1614,8 @@ final class E39SetupChangeFlowTests: XCTestCase {
         app.model.pendingLowering = nil
         app.model.confirmLowering()
         app.model.closeForLater()
-        // No microphone here, so the file says how far the run was: Next alone could not get there.
         let step = SystemSetupStep.measure
-        let url = app.directory.appendingPathComponent("sessions").appendingPathComponent(try XCTUnwrap(app.sessionFiles.first))
-        var json = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        var run = try XCTUnwrap(json["flow"] as? [String: Any])
-        XCTAssertEqual(run["step"] as? String, SystemSetupStep.microphone.rawValue)
-        run["step"] = step.rawValue
-        json["flow"] = run
-        try JSONSerialization.data(withJSONObject: json).write(to: url)
+        try setSavedStep(app, step)
 
         let without = try launch(devices: ["dac", "third"])
         var quieter = try XCTUnwrap(without.engine.speakerRoutingConfiguration)
@@ -1645,6 +1638,116 @@ final class E39SetupChangeFlowTests: XCTestCase {
         XCTAssertTrue(levels(without).allSatisfy { $0.hasPrefix("-6.0 dB") }, "\(levels(without))")
         without.model.cancel()
         XCTAssertEqual(without.engine.speakerRoutingConfiguration, quieter)
+    }
+
+    /// Two-way on "dac", then the plain "other" with the answer given.
+    private func movedToOther(_ app: App, limiter: Bool = false, _ label: String) async throws -> SpeakerRoutingConfiguration {
+        try await prepare(.twoWay, app)
+        var routing = Self.twoWay()
+        if limiter {
+            for s in routing.speakers.indices { for w in routing.speakers[s].ways.indices {
+                routing.speakers[s].ways[w].limiter = RoutingLimiter(ceilingDB: -6)
+            } }
+            try app.profiles.replaceSelectedSystemSpeakerRouting(routing)
+        }
+        let first = try XCTUnwrap(app.engine.speakerRoutingConfiguration)
+        chooseOther(app, label)
+        app.model.next()
+        XCTAssertNotNil(app.model.pendingLowering, "\(label): \(app.model.message ?? "")")
+        app.model.pendingLowering = nil
+        app.model.confirmLowering()
+        await settled(app, label)
+        XCTAssertEqual(app.model.step, .microphone, "\(label): \(app.model.message ?? "")")
+        XCTAssertNil(SpeakerSetupPlanner.unfilteredDriver(from: app.engine.speakerRoutingConfiguration, to: nil), label)
+        return first
+    }
+
+    /// The answer was for the speakers on the other device: back on the first one its crossover is there again.
+    func testGoingBackToTheFirstDeviceBringsItsCrossoverBack() async throws {
+        for limiter in [false, true] {
+            for detour in [false, true] {
+                try reset()
+                let label = "limiter \(limiter), detour \(detour)"
+                let app = try launch()
+                let first = try await movedToOther(app, limiter: limiter, label)
+                for uid in detour ? ["third", "dac"] : ["dac"] {
+                    app.model.open(.output)
+                    app.model.chooseOutput(uid: uid)
+                    app.model.next()
+                    app.model.next()
+                    await settled(app, label)
+                    XCTAssertEqual(app.model.step, .microphone, "\(label): \(app.model.message ?? "")")
+                    XCTAssertEqual(app.engine.selectedOutputDevice?.uid, uid, label)
+                }
+                XCTAssertNil(app.model.pendingLowering, label)
+                XCTAssertEqual(Self.wiring(app.engine.speakerRoutingConfiguration), Self.wiring(first), label)
+                XCTAssertEqual(app.profiles.selectedSystemProfile?.state.speakerRouting, app.engine.speakerRoutingConfiguration, label)
+                app.model.cancel()
+                await settled(app, label)
+                XCTAssertEqual(app.engine.speakerRoutingConfiguration, first, label)
+            }
+        }
+    }
+
+    /// The same by way of a group that would play the first device's tweeter outputs without a filter.
+    func testAGroupWithTheFirstDeviceAfterAnotherOneIsRefused() async throws {
+        let app = try launch()
+        _ = try await movedToOther(app, "group")
+        app.model.open(.output)
+        app.model.addOutputDevice(uid: "dac")
+        app.model.setOutputLeader(uid: "dac")
+        app.model.next()
+        XCTAssertEqual(app.model.step, .topology, app.model.message ?? "")
+        app.model.chooseBass(.dspToSubOutputs)
+        let before = seen(app)
+        let mains = app.model.choices.arrangement?.speakers ?? []
+        XCTAssertTrue(mains.contains { if case .direct(let output) = $0.feed { output.deviceUID == "dac" } else { false } }, "\(mains)")
+        app.model.next()
+        await settled(app, "group")
+        XCTAssertEqual(app.model.step, .topology)
+        XCTAssertTrue(app.model.message?.contains("without its crossover") == true, app.model.message ?? "")
+        XCTAssertEqual(seen(app), before)
+        app.model.cancel()
+    }
+
+    /// Dac to other (answered) to third: the resume has another question. One answer is enough to go on with the measurements.
+    func testAResumeThatHasToAskKeepsTheMeasurements() async throws {
+        let app = try launch()
+        _ = try await movedToOther(app, "third")
+        app.model.open(.output)
+        app.model.chooseOutput(uid: "third")
+        app.model.next()
+        app.model.next()
+        XCTAssertEqual(app.model.step, .microphone, app.model.message ?? "")
+        app.model.closeForLater()
+        try setSavedStep(app, .measure)
+
+        let later = try launch()
+        let before = seen(later)
+        later.model.begin(preset: .full)
+        XCTAssertEqual(later.model.step, .topology)
+        XCTAssertNotNil(later.model.parkedRun)
+        XCTAssertTrue(later.model.message?.contains("press Next to answer") == true, later.model.message ?? "")
+        XCTAssertEqual(seen(later), before)
+        later.model.next()
+        XCTAssertEqual(later.model.pendingLowering?.kind, .crossover(from: "dac", to: "third"), later.model.message ?? "")
+        later.model.pendingLowering = nil
+        later.model.confirmLowering()
+        XCTAssertEqual(later.model.step, .measure, later.model.message ?? "")
+        XCTAssertNil(later.model.parkedRun)
+        later.model.cancel()
+        XCTAssertEqual(seen(later).setup, before.setup)
+    }
+
+    /// No microphone here, so the file says how far the run was: Next alone could not get there.
+    private func setSavedStep(_ app: App, _ step: SystemSetupStep) throws {
+        let url = app.directory.appendingPathComponent("sessions").appendingPathComponent(try XCTUnwrap(app.sessionFiles.first))
+        var json = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        var run = try XCTUnwrap(json["flow"] as? [String: Any])
+        XCTAssertEqual(run["step"] as? String, SystemSetupStep.microphone.rawValue)
+        run["step"] = step.rawValue
+        json["flow"] = run
+        try JSONSerialization.data(withJSONObject: json).write(to: url)
     }
 
     /// Another question by the time of the answer, or of the resume, is asked again.
