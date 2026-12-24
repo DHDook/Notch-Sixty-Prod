@@ -786,6 +786,21 @@ final class DashboardOutputRateTests: XCTestCase {
         XCTAssertNoThrow(try use.beginMeasurement([3]).release())
     }
 
+    /// G47: an aggregate or Multi-Output Device and the devices inside it are one output.
+    func testAClaimCoversTheDevicesInsideAnAggregateBothWays() throws {
+        let use = OutputDeviceUse(members: { $0 == 9 ? [1, 2] : [] })
+        for (measured, changed) in [(9, 1), (2, 9), (9, 9)] as [(AudioDeviceID, AudioDeviceID)] {
+            let sweep = try use.beginMeasurement([measured])
+            XCTAssertThrowsError(try use.beginRateChange([changed])) { XCTAssertEqual($0 as? OutputSampleRateError, .outputInUse) }
+            XCTAssertNoThrow(try use.beginRateChange([3]).release())
+            sweep.release()
+            let change = try use.beginRateChange([changed])
+            XCTAssertThrowsError(try use.beginMeasurement([measured])) { XCTAssertEqual($0 as? OutputSampleRateError, .rateChanging) }
+            change.release()
+            XCTAssertNoThrow(try use.beginMeasurement([measured]).release(), "nothing is left behind")
+        }
+    }
+
     /// The test signal is the engine's own (noise, sweep, moving-microphone take). One that starts during the fade counts too.
     func testARateChangeIsRefusedWhileTheTestSignalPlays() async throws {
         let (rig, builds) = try playing()
@@ -1027,6 +1042,31 @@ final class DashboardOutputRateTests: XCTestCase {
         XCTAssertFalse(undo.canRedo)
     }
 
+    /// G48: undo while another change still runs does nothing, and the row says so when that change is through.
+    func testAnUndoDuringAnotherRateChangeIsSaid() async throws {
+        let rig = try makeRig(48_000)
+        let (model, undo) = undoable(rig)
+        await choose(96_000, model)
+        XCTAssertNil(model.message)
+        final class Gate { var open = false }
+        let gate = Gate(), real = model.route
+        model.route = { rate, device, controller in
+            while !gate.open { try await Task.sleep(for: .milliseconds(10)) }
+            try await real?(rate, device, controller)
+        }
+        model.choose(88_200)
+        XCTAssertTrue(model.isSetting)
+        undo.undo()
+        await model.history.settle()
+        gate.open = true
+        await until("through") { !model.isSetting }
+        XCTAssertEqual(rig.device.writes, [96_000, 88_200], "the undo wrote nothing")
+        XCTAssertEqual(model.message, model.undoNotice)
+        XCTAssertNotNil(model.undoNotice)
+        await choose(96_000, model)
+        XCTAssertNil(model.message, "gone with the next choice")
+    }
+
     func testAChangeThatEndsAfterTheDashboardWentAwayIsNoStepOfAnotherPage() async throws {
         let rig = try makeRig(48_000)
         let (model, undo) = undoable(rig)
@@ -1086,6 +1126,17 @@ final class DashboardOutputRateTests: XCTestCase {
         await until("applied") { rig.engine.selectedOutputDevice?.nominalSampleRate == 384_000 && !model.isSetting }
         await until(page, "the warning is gone") { height(page) < warned - 30 }
         XCTAssertEqual(rig.device.writes, [384_000])
+    }
+
+    /// G28: the real button. The pickers come first, then "Switch to 384 kHz" and "Switch to 352.8 kHz".
+    func testClickingASwitchButtonChangesTheRateOfTheDevice() async throws {
+        for (fromEnd, rate) in [(2, 384_000.0), (1, 352_800)] {
+            let (rig, model, page) = try await hostRow(768_000)
+            await until(page, "warned") { page.drawnControls.count >= 4 }
+            page.click(page.drawnControls[page.drawnControls.count - fromEnd])
+            await until("applied") { rig.engine.selectedOutputDevice?.nominalSampleRate == rate && !model.isSetting }
+            XCTAssertEqual(rig.device.writes, [rate])
+        }
     }
 
     func testTheWarningGoesWhenTheDeviceIsChangedElsewhere() async throws {

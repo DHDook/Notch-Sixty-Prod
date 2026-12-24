@@ -2,8 +2,8 @@ import Foundation
 
 // E30 G41 (`e30.everyday`): the strength slider replaces the installed design and removes the earlier one. While a saved
 // configuration snapshot names the earlier design it is kept instead, so that snapshot can still be restored. A kept
-// design is not in the page's design list; it goes when no snapshot names it any more. Every kept design is named by at
-// least one snapshot, so there are never more of them than snapshots (the automatic ones are limited to ten).
+// design is not in the page's design list; it goes when no snapshot names it any more, and one made again with the same
+// content is not kept twice, so the number kept is bounded by the snapshots (the automatic ones are limited to ten).
 // Main actor, control plane only.
 
 /// A design kept only because a snapshot names it, with the seat preset it belonged to as it was then, so a restore asks
@@ -60,9 +60,29 @@ extension RoomCorrectionProjectController {
         } else {
             kept.append(RoomCorrectionSnapshotDesign(designID: design.id, preset: preset))
         }
+        guard withoutCopies(kept, in: updated, names: snapshotCorrectionNames()).contains(where: { $0.designID == design.id }) else {
+            try? deleteDesign(id: design.id)
+            return
+        }
         updated.snapshotDesigns = kept
         updated.modifiedAt = Date()
         try? persistAndPublish(updated)
+    }
+
+    /// `kept` without the designs that repeat another one: a strength moved away and back is designed again with the same
+    /// content. One a snapshot names by its own ID stays.
+    private func withoutCopies(
+        _ kept: [RoomCorrectionSnapshotDesign], in project: RoomCorrectionProject, names: SnapshotCorrectionNames
+    ) -> [RoomCorrectionSnapshotDesign] {
+        func content(_ entry: RoomCorrectionSnapshotDesign) -> String? {
+            guard let design = project.designs.first(where: { $0.id == entry.designID }), let hash = snapshotHash(of: design) else { return nil }
+            return hash + (entry.preset?.id.uuidString ?? "")
+        }
+        var seen = Set(kept.filter { names.designIDs.contains($0.designID) }.compactMap(content))
+        return kept.filter { entry in
+            guard !names.designIDs.contains(entry.designID), let content = content(entry) else { return true }
+            return seen.insert(content).inserted
+        }
     }
 
     /// Removes the kept designs no snapshot names any more. One that plays or is selected becomes an ordinary design again.
@@ -73,10 +93,11 @@ extension RoomCorrectionProjectController {
               var updated = project, let kept = updated.snapshotDesigns, !kept.isEmpty else { return }
         let names = snapshotCorrectionNames()
         let inUse = Set(profiles.systemProfiles.compactMap(\.state.roomCorrectionCalibration?.activeDesignID)
-            + [profiles.playingCorrectionCalibration?.activeDesignID, updated.selectedDesignID].compactMap(\.self))
-        let left = kept.filter { entry in
+            + [profiles.playingCorrectionCalibration?.activeDesignID, updated.selectedDesignID].compactMap(\.self)
+            + (updated.seatPresets ?? []).compactMap(\.designID))
+        let left = withoutCopies(kept.filter { entry in
             updated.designs.first { $0.id == entry.designID }.map { isNamedBySnapshot($0, names: names) } ?? false
-        }
+        }, in: updated, names: names)
         guard left != kept else { return }
         let gone = Set(kept.map(\.designID)).subtracting(left.map(\.designID)).subtracting(inUse)
         updated.designs.removeAll { gone.contains($0.id) }

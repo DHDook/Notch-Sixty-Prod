@@ -10,6 +10,9 @@ extension ProductProfileController {
     /// Stores the volume playing now for the selected system. Runs before a switch touches the engine or its output.
     func rememberSystemVolume() {
         guard volumeSafety.isEnabled else { return }
+        if let change = volumeSafety.switchToUndo, engine.currentSystemVolume?.outputUID != change.restored.outputUID {
+            takeBackOnReturn(change)
+        }
         volumeSafety.switchToUndo = nil
         guard volumeSafety.remembersVolumePerSystem, let id = selectedSystemProfileID, let now = engine.currentSystemVolume else { return }
         let existing = Set(systemProfileIDs.map(\.uuidString))
@@ -42,13 +45,7 @@ extension ProductProfileController {
         guard let change = volumeSafety.switchToUndo else { return }
         volumeSafety.switchToUndo = nil
         guard change.before.level < change.restored.level else { return }
-        guard let now = engine.currentSystemVolume else {
-            // The output has gone: a volume of its own is still at the louder level when it comes back (G24).
-            if change.restored.controlMode == MasterVolumeControlMode.device.rawValue {
-                volumeSafety.returnsToUndo[change.restored.outputUID] = (change, selectedSystemProfileID)
-            }
-            return
-        }
+        guard let now = engine.currentSystemVolume, now.outputUID == change.restored.outputUID else { return takeBackOnReturn(change) }
         guard change.stands(at: now), change.before.level < now.level else { return }
         let reason = engine.lastErrorDescription
         _ = try? engine.restoreSystemVolume(change.before)
@@ -56,6 +53,17 @@ extension ProductProfileController {
         if engine.lastErrorDescription == nil, let reason { engine.setLastError(reason) }
         if let id = selectedSystemProfileID, let playing = engine.currentSystemVolume {
             volumeSafety.undoneSystem = (id, playing)
+        }
+    }
+
+    /// The output of `change` has gone, or another one is selected by now, so its louder volume cannot be put back yet (G24).
+    /// A volume of its own is lowered when the output returns; a software volume is lowered where it is stored.
+    private func takeBackOnReturn(_ change: VolumeSafetyState.VolumeSwitch) {
+        guard change.before.level < change.restored.level, let id = selectedSystemProfileID else { return }
+        if change.restored.controlMode == MasterVolumeControlMode.device.rawValue {
+            volumeSafety.returnsToUndo[change.restored.outputUID] = (change, id)
+        } else if engine.lowerStoredSoftwareVolume(change) {
+            volumeSafety.undoneSystem = (id, change.before)
         }
     }
 

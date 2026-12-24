@@ -30,18 +30,31 @@ final class E33PageGapTests: XCTestCase {
         HostedPage(ProductionEqualizerView(engine: engine, autoPreamp: EQAutoPreampController(engine: engine)))
     }
 
-    private func meters(_ engine: AudioIOEngine) -> HostedPage {
+    private func meters(_ engine: AudioIOEngine, start: (@MainActor () async throws -> Void)? = nil) -> HostedPage {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("e33-gap-\(UUID().uuidString)")
         let profiles = ProductProfileController(engine: engine, storageURL: root.appendingPathComponent("profiles.json"))
         return HostedPage(ProductionMetersView(
             engine: engine,
-            assistant: HeadroomAssistantController(engine: engine, profiles: profiles, abComparison: ContentABComparisonController(profiles: profiles)), startPlayback: { try engine.start() }))
+            assistant: HeadroomAssistantController(engine: engine, profiles: profiles, abComparison: ContentABComparisonController(profiles: profiles)), startPlayback: start ?? { try engine.start() }))
     }
 
     private func edit(_ engine: AudioIOEngine, _ change: (inout DynamicsConfiguration) -> Void) throws {
         var configuration = engine.dynamicsConfiguration
         change(&configuration)
         try engine.replaceDynamicsConfiguration(configuration)
+    }
+
+    /// E30 G25: Start on the stopped page is the start it is given (the app's own), not the engine's.
+    func testStartOnTheStoppedMetersPageUsesTheAppsOwnStart() throws {
+        let engine = AudioIOEngine()
+        var started = 0
+        let page = meters(engine) { started += 1 }
+        // The banner is the first thing under the page picker.
+        let picker = try XCTUnwrap(page.controls(of: .segmented).first { $0.items.contains("Levels") })
+        let start = page.drawnControls.filter { page.frame($0).minY > page.frame(picker.view).maxY }.min { page.frame($0).minY < page.frame($1).minY }
+        page.click(try XCTUnwrap(start))
+        XCTAssertEqual(started, 1)
+        XCTAssertEqual(engine.lifecycleState, .idle, "only the start it was given ran")
     }
 
     // MARK: Harness self-checks

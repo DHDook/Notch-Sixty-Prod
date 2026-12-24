@@ -510,6 +510,20 @@ final class RoomCorrectionStrengthTests: XCTestCase {
         XCTAssertTrue(on(controller))
     }
 
+    /// Moving away and back makes the named correction again with the same content: it is kept once.
+    func testMovingBackAndForthKeepsANamedDesignOnce() async throws {
+        for presets in [true, false] {
+            let (controller, _, _) = try await playing(presets: presets)
+            let service = snapshots(controller), saved = service.save(named: "Full")
+            for strength in [0.5, 1, 0.5, 1, 0.5] { try await controller.setCorrectionStrength(strength) }
+            XCTAssertEqual(controller.project?.snapshotDesigns?.count, 1, "presets \(presets)")
+            XCTAssertEqual(controller.designs.count, 2, "presets \(presets)")
+            _ = try service.restore(saved.id)
+            XCTAssertEqual(controller.correctionStrength, 1)
+            XCTAssertTrue(on(controller))
+        }
+    }
+
     /// The snapshot that named a kept design goes while that design plays: it stays, as an ordinary design.
     func testAKeptDesignThatPlaysIsNeverRemoved() async throws {
         let (controller, _, full) = try await playing(presets: false)
@@ -600,6 +614,42 @@ final class RoomCorrectionStrengthTests: XCTestCase {
     }
 
     // MARK: the control
+
+    /// G3: the row on the Room Correction card, at both page sizes; and its slider through the 300 ms wait to the filter.
+    func testTheSliderOnThePageReachesTheInstalledFilter() async throws {
+        let (controller, _, _) = try await playing(presets: false)
+        let before = controller.profiles.engine.roomCorrectionConfiguration
+        let page = HostedPage(
+            RoomCorrectionStrengthControl(projects: controller, profiles: controller.profiles), size: CGSize(width: 900, height: 120))
+        let slider = try XCTUnwrap(page.drawnControls.map(page.frame).max { $0.width < $1.width })
+        func point(_ x: CGFloat) -> CGPoint { page.hosting.convert(CGPoint(x: slider.minX + slider.width * x, y: slider.midY), to: nil) }
+        page.drag(from: point(0.97), to: point(0.5))
+        try await until("stored") { abs(controller.correctionStrength - 0.5) <= 0.051 }
+        try await until("designed and installed") {
+            controller.installedDesign?.parameters.strength == controller.correctionStrength
+        }
+        XCTAssertNotEqual(controller.profiles.engine.roomCorrectionConfiguration, before)
+        XCTAssertTrue(on(controller))
+    }
+
+    func testTheStrengthRowsStayInsideThePage() async throws {
+        let (controller, _, _) = try await playing(presets: false)
+        let rig = try OfflineSetupRig(rate: 48_000, seats: 1)
+        defer { rig.tearDown() }
+        for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000), CGSize(width: 420, height: 800)] {
+            for page in [
+                HostedPage(RoomCorrectionStrengthControl(projects: controller, profiles: controller.profiles), size: size),
+                HostedPage(SystemSetupCorrectionStrengthControl(model: rig.model), size: size),
+            ] {
+                let frames = page.drawnControls.map(page.frame) + page.controls.map { page.frame($0.view) }
+                XCTAssertGreaterThanOrEqual(frames.count, 2, "the slider and Full")
+                for frame in frames {
+                    XCTAssertGreaterThanOrEqual(frame.minX, -0.5)
+                    XCTAssertLessThanOrEqual(frame.maxX, size.width + 0.5)
+                }
+            }
+        }
+    }
 
     func testTheSliderGoesBackWithTheReasonAndFollowsARestore() async throws {
         struct Broken: LocalizedError { var errorDescription: String? { "No room on the disk." } }
