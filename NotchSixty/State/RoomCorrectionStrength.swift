@@ -66,11 +66,18 @@ extension RoomCorrectionProjectController {
     func adoptStrength(of design: RoomCorrectionDesign) {
         let strength = design.parameters.strength ?? 1
         guard everydayEnabled, design.effectiveKind != .timingOnly, strength != correctionStrength,
-              let systemID = profiles.selectedSystemProfileID else { return }
+              profiles.selectedSystemProfileID != nil else { return }
+        replaceStrengthChange()
+        profiles.setSelectedSystemCorrectionStrength(strength)
+    }
+
+    /// E30 G50: another choice (a deploy, the guided setup) takes over from a change that still designs: that one installs
+    /// nothing any more, and does not put a strength back.
+    func replaceStrengthChange() {
+        guard everydayEnabled, let systemID = profiles.selectedSystemProfileID else { return }
         strengthRevision += 1
         strengthResume = nil
         profiles.strengthUnsettled[systemID] = nil
-        profiles.setSelectedSystemCorrectionStrength(strength)
     }
 
     /// E30 G49: at launch nothing designs, so a strength that differs from the one of a correction that is on was stored by

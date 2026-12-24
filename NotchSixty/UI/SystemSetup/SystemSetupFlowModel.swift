@@ -1097,6 +1097,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     func setCorrectionStrength(_ strength: Double) {
         guard correctionStrengthEnabled, strength.isFinite, !refusedForAnotherSystem() else { return }
         objectWillChange.send()
+        roomProjects.replaceStrengthChange()  // also for the stored value: a page change still designing would install its own (G50)
         profiles.setSelectedSystemCorrectionStrength(strength)
         correctionIsPrepared = false
     }
@@ -1515,8 +1516,17 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             try profiles.requireGroupCrossoverLoaded()
             if !correctionIsPrepared { prepareCorrection() }
             guard correctionIsPrepared else { return }
+            // E30 G50: this Apply is the later choice than a Room Correction page change that still designs; one made while
+            // this designs is later than the Apply.
+            roomProjects.replaceStrengthChange()
+            let strengthChanges = roomProjects.strengthRevision
+            func requireSameStrength() throws {
+                guard strengthChanges == roomProjects.strengthRevision else {
+                    throw RoomCorrectionProjectControllerError.designInputsChanged
+                }
+            }
             if effectiveCorrectionKind == .timingOnly {
-                try await applyTimingOnlyCorrection(for: run)
+                try await applyTimingOnlyCorrection(for: run, requireSameStrength: requireSameStrength)
                 flow.choices.correctionApplied = true
                 message = nil
                 return
@@ -1543,6 +1553,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
                 }
                 try profiles.requireGroupCrossoverLoaded() // the system can change while the design runs
                 try requireSameRun(run)
+                try requireSameStrength()
                 roomOnlyInstall = finalRoom
                 abxRooms = nil
                 try profiles.replaceSelectedSystemRoomCorrection(
@@ -1559,9 +1570,11 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
                     parameters: SystemSetupCorrectionPlan.parameters(limitHz: correctionLimitHz), name: "Guided Setup \(correctionTarget.title)")
                 let report = try await roomProjects.verificationOffMain(for: design)
                 try requireSameRun(run)
+                try requireSameStrength()
                 // Reuses the report above; a project change in between can still make it wait, so it asks again after it.
                 try await roomProjects.deploySelectedDesignOffMain {
                     try self.requireSameRun(run)
+                    try requireSameStrength()
                     try self.profiles.requireGroupCrossoverLoaded()
                 }
                 seatPredictions = SystemSetupSeatPrediction.make(from: report)
@@ -1582,7 +1595,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     /// E38 S5 (I2, note 6): timing only. Zero-dB grids with the seats' shared excess phase on the front lanes, composed
     /// with the Bass step's grids, planned at every output rate; only then is the profile changed. No video fallback:
     /// a plan that does not fit is refused with the reason and the previous correction stays.
-    private func applyTimingOnlyCorrection(for run: RunToken) async throws {
+    private func applyTimingOnlyCorrection(for run: RunToken, requireSameStrength: () throws -> Void) async throws {
         let included = includedSeatCount
         guard included >= SystemSetupTimingOnly.minimumSeats else {
             throw RoomCorrectionTimingOnlyError.needsThreeSeats(included: included)
@@ -1597,6 +1610,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         try await Task.detached(priority: .userInitiated) { try plans(install, rates, cache) }.value
         try profiles.requireGroupCrossoverLoaded()
         try requireSameRun(run)
+        try requireSameStrength()
         roomOnlyInstall = roomInstall
         abxRooms = nil
         try profiles.replaceSelectedSystemRoomCorrection(

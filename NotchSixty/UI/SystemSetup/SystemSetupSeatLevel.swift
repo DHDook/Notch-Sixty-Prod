@@ -279,7 +279,7 @@ struct SystemSetupSeatLevelSection: View {
         guard let held = monitor.absoluteCalibration, held.input == seat.input else { return "Microphone level: not calibrated" }
         switch held.source {
         case .acousticCalibrator: return "Microphone level: set with an acoustic calibrator"
-        case .calibrationFile: return "Microphone level: from the calibration file. It holds only at the input gain the file was made with."
+        case .calibrationFile: return "Microphone level: from the calibration file. It holds only at the input gain the file was made with, and can be up to 3 dB out because files define full scale in two ways. An acoustic calibrator avoids both."
         }
     }
 

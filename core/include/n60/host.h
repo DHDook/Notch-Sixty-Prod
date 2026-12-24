@@ -90,6 +90,9 @@ typedef struct n60_host_fade {
 float n60_host_ramp_next(n60_host_ramp *ramp) N60_HOST_EFFECTS;
 
 #define N60_HOST_GAIN_RAMP_SECONDS 0.050
+/* A rising output gain takes this many times longer (E30 G23): the loudness contour before it takes its boost off on a
+ * 50 ms pole, so a gain that rose as fast would play the bass louder than the level it is heading for. */
+#define N60_HOST_GAIN_RISE_FACTOR 4u
 /* Any thread. Frames of an output-gain ramp at `sampleRate`; at least 1. */
 uint32_t n60_host_gain_ramp_frames(double sampleRate) N60_HOST_EFFECTS;
 /* The owning thread. Jumps to `gain` with no ramp left (start, reset, or while the output is silent anyway). */
