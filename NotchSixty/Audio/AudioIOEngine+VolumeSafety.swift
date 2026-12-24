@@ -119,7 +119,7 @@ extension AudioIOEngine {
         let loudest = snapshot.loudestLevel ?? level
         guard loudest > highest else {
             volumeSafety.refusedDeviceLevel = nil
-            if volumeSafety.returnsToUndo[output.uid] == nil { clearVolumeSafetyMessage() }
+            if !volumeSafety.deviceRefuses(outputUID: output.uid) { clearVolumeSafetyMessage() }
             return snapshot
         }
         guard recovery.exclusiveHoldRestores[output.uid] == nil, !exclusiveHoldProtectsSelectedOutput else { return snapshot }
@@ -168,6 +168,7 @@ extension AudioIOEngine {
         if let uid = masterVolumeSynchronizedOutputUID { volumeSafety.awaitedOutputUID = uid }
         masterVolume.setSynchronizedOutputUID(nil)
         volumeSafety.refusedDeviceLevel = nil
+        for uid in volumeSafety.returnsToUndo.keys { volumeSafety.returnsToUndo[uid]?.asksAgain = true }
     }
 
     /// Before a session is built: a device turned up while it was not watched is brought under the limit first, and the graph
@@ -175,6 +176,7 @@ extension AudioIOEngine {
     func applyVolumeSafetyBeforeBuild() {
         guard volumeSafety.isEnabled, !exclusiveRestorePendingForSelectedOutput, !exclusiveHoldProtectsSelectedOutput else { return }
         volumeSafety.refusedDeviceLevel = nil
+        if let uid = selectedOutputDevice?.uid { volumeSafety.returnsToUndo[uid]?.asksAgain = true }
         prepareVolumeSafety()
         try? synchronizeMasterVolumeFromSelectedDevice()
     }
@@ -245,30 +247,33 @@ extension AudioIOEngine {
 
     /// E30 G24: the louder volume a system switch gave `output`, whose start was refused because the output had gone. It goes
     /// back when the output returns, at the first read of its volume, unless that was changed meanwhile. Only ever lowers. A
-    /// device that refuses is reported and asked again at the next read, the one before a start included.
+    /// device that refuses is reported and asked again at its next return and before a start.
     func takingBackReturnedVolume(_ snapshot: MasterVolumeDeviceSnapshot, output: AudioOutputDevice) -> MasterVolumeDeviceSnapshot {
         guard volumeSafety.isEnabled, let pending = volumeSafety.returnsToUndo[output.uid], let level = snapshot.level,
               snapshot.capabilities.controlMode == .device, recovery.exclusiveHoldRestores[output.uid] == nil,
               !exclusiveHoldProtectsSelectedOutput else { return snapshot }
         var now = pending.change.restored
         now.level = level
-        let quieter = pending.change.before.level
-        guard pending.change.stands(at: now), quieter < level else {
+        let quieter = pending.change.before.level, tolerance = VolumeSafetyState.deviceTolerance
+        let untouched = pending.refusedLevel.map { abs($0 - level) <= tolerance } ?? pending.change.stands(at: now)
+        guard untouched, quieter < level else {
             volumeSafety.returnsToUndo[output.uid] = nil
+            if pending.refusedLevel != nil { clearVolumeSafetyMessage() }
             return snapshot
         }
+        guard pending.asksAgain else { return snapshot }
+        volumeSafety.returnsToUndo[output.uid]?.asksAgain = false
         let after = bringingDown(snapshot, to: quieter, output: output)
-        guard let playing = after.level, playing < level else {
+        if (after.loudestLevel ?? after.level ?? 1) <= quieter + tolerance {
+            volumeSafety.returnsToUndo[output.uid] = nil
+            if pending.refusedLevel != nil { clearVolumeSafetyMessage() }
+            now.level = after.level ?? quieter
+            volumeSafety.undoneSystem = (pending.systemID, now)
+        } else {
+            volumeSafety.returnsToUndo[output.uid]?.refusedLevel = after.level ?? level
             let message = "\(output.name) is still at the louder volume of a Playback System that did not start, and did not accept a lower one. Turn it down on the device."
             volumeSafety.shownMessage = message
             setLastError(message)
-            return after
-        }
-        volumeSafety.returnsToUndo[output.uid] = nil
-        clearVolumeSafetyMessage()
-        if let id = pending.systemID {
-            now.level = playing
-            volumeSafety.undoneSystem = (id, now)
         }
         return after
     }

@@ -687,10 +687,18 @@ final class VolumeSafetyTests: XCTestCase {
         catalog.devices = all.filter { $0.uid != "dac" }
         engine.handleDeviceListChanged()
         profiles.reportRestartFailure(VolumeSafetyError.invalidLimit)
-        volume.stored = { _ in 0.6 }
+        // It keeps its level and reports every write as a change.
+        volume.stored = { [volume] _ in
+            volume.onExternalChange?()
+            return 0.6
+        }
+        volume.writes.removeAll()
         catalog.devices = all
         engine.handleDeviceListChanged()
+        volume.onExternalChange?()
         XCTAssertEqual(volume.levels[41], 0.6)
+        XCTAssertLessThan(volume.writes.count, 100, "asked once, not at every reading")
+        XCTAssertEqual(engine.exclusiveRestoreMessageAfterRebuild(), engine.lastErrorDescription, "a start that works keeps the message")
         XCTAssertNotNil(engine.volumeSafety.returnsToUndo["dac"])
         XCTAssertTrue(engine.lastErrorDescription?.contains("Turn it down on the device") == true)
         volume.stored = { $0 }
@@ -698,6 +706,31 @@ final class VolumeSafetyTests: XCTestCase {
         XCTAssertEqual(volume.levels[41], 0.2)
         XCTAssertNil(engine.volumeSafety.returnsToUndo["dac"])
         XCTAssertNil(engine.lastErrorDescription)
+    }
+
+    /// G24: a device that comes down only part of the way keeps the message until somebody turns it down.
+    func testAPartlyLoweredDeviceKeepsTheMessageUntilItIsTurnedDown() async throws {
+        volume.levels = [41: 0.2]
+        let (engine, _) = try await makeEngine()
+        let (profiles, _, _) = try switchedLouder(engine)
+        let all = catalog.devices
+        catalog.devices = all.filter { $0.uid != "dac" }
+        engine.handleDeviceListChanged()
+        profiles.reportRestartFailure(VolumeSafetyError.invalidLimit)
+        volume.stored = { max($0, 0.55) }
+        catalog.devices = all
+        engine.handleDeviceListChanged()
+        XCTAssertEqual(volume.levels[41], 0.55)
+        XCTAssertEqual(engine.volumeSafety.returnsToUndo["dac"]?.refusedLevel, 0.55)
+        let writes = volume.writes.count
+        volume.onExternalChange?()
+        XCTAssertEqual(volume.writes.count, writes)
+        XCTAssertTrue(engine.volumeSafetyMessageShown)
+        volume.levels[41] = 0.3
+        volume.onExternalChange?()
+        XCTAssertNil(engine.volumeSafety.returnsToUndo["dac"])
+        XCTAssertNil(engine.lastErrorDescription)
+        XCTAssertEqual(volume.levels[41], 0.3)
     }
 
     /// G24 for an output without a volume of its own: the level stored for it goes back.

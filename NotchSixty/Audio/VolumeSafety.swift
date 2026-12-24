@@ -119,7 +119,19 @@ final class VolumeSafetyState {
     @ObservationIgnored var switchToUndo: VolumeSwitch?
     /// E30 G24: the same for outputs that left before the refusal, by UID: their own volume is taken back when they return,
     /// before anything plays. Until the app quits.
-    @ObservationIgnored var returnsToUndo: [String: (change: VolumeSwitch, systemID: UUID?)] = [:]
+    @ObservationIgnored var returnsToUndo: [String: ReturnToUndo] = [:]
+    struct ReturnToUndo: Equatable {
+        var change: VolumeSwitch
+        var systemID: UUID
+        /// Where the device stayed when it did not come all the way down. It is asked again when it returns and before a
+        /// start, not at every read: a device may report each refused write as a change.
+        var refusedLevel: Double?
+        var asksAgain = true
+    }
+    /// The device's level could not be brought down; the message about it stays on show.
+    func deviceRefuses(outputUID: String?) -> Bool {
+        refusedDeviceLevel != nil || outputUID.flatMap { returnsToUndo[$0]?.refusedLevel } != nil
+    }
     struct VolumeSwitch: Equatable {
         var before: SystemVolumeRecord, restored: SystemVolumeRecord, reported: SystemVolumeRecord
         /// The volume is still the one the switch put there.

@@ -279,7 +279,7 @@ extension AudioIOEngine {
         endCrossoverGap()  // E39 S6f (G61): the new session keeps other apps off the device now
         defer { recovery.leftMutedUID = nil }  // G98
         return pendingRestoreMessage(restored: restoreExclusiveHoldProtection())
-            ?? (volumeSafety.refusedDeviceLevel == nil ? nil : volumeSafety.shownMessage)  // E30 S5
+            ?? (volumeSafety.deviceRefuses(outputUID: selectedOutputDevice?.uid) ? volumeSafety.shownMessage : nil)  // E30 S5
             ?? leftMutedMessage
     }
 

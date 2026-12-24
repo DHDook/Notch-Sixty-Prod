@@ -56,7 +56,10 @@ extension AudioIOEngine {
         if let session = transportSession, abs(oldSoftwareGain - newSoftwareGain) > 0.000_001 {
             try publishStereoGraph(to: session, masterGainLinear: newSoftwareGain)
         }
-        if configuration.level != masterVolumeConfiguration.level { volumeSafety.undoneSystem = nil }
+        if configuration.level != masterVolumeConfiguration.level {
+            volumeSafety.undoneSystem = nil
+            if let uid = selectedOutputDevice?.uid { volumeSafety.returnsToUndo[uid] = nil }  // E30 G24: a level chosen here stands
+        }
         let rises = newSoftwareGain > oldSoftwareGain
         if !rises { setWideOutputGain(newSoftwareGain, from: oldSoftwareGain) }
 

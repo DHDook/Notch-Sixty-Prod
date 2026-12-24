@@ -61,7 +61,7 @@ extension ProductProfileController {
     private func takeBackOnReturn(_ change: VolumeSafetyState.VolumeSwitch) {
         guard change.before.level < change.restored.level, let id = selectedSystemProfileID else { return }
         if change.restored.controlMode == MasterVolumeControlMode.device.rawValue {
-            volumeSafety.returnsToUndo[change.restored.outputUID] = (change, id)
+            volumeSafety.returnsToUndo[change.restored.outputUID] = .init(change: change, systemID: id)
         } else if engine.lowerStoredSoftwareVolume(change) {
             volumeSafety.undoneSystem = (id, change.before)
         }
