@@ -118,7 +118,7 @@ if selected e38_zero_volume_reference; then
     echo "::endgroup::"
 fi
 
-# E38 S42: the Output headroom estimate against rendered peaks (crossover output with Quiet Zone; treatment on a silent side).
+# E38 S42, S45: the Output headroom estimate against rendered peaks (crossover output with Quiet Zone; treatment on a silent side; narrow boosts).
 if selected e38_headroom_reference; then
     echo "::group::e38_headroom_reference"
     if python3 -I ci/acoustic_reference_lab/e38_headroom_reference.py; then

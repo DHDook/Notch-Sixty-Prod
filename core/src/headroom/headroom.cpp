@@ -29,6 +29,7 @@ struct Prepared {
     double delayFrames = 0;
     const float *taps = nullptr;
     uint32_t tapCount = 0;
+    std::vector<double> centres;  // Hz: where a section of this stage peaks, for the scan (E38 S45, G173)
 };
 
 Cx biquadAt(const Biquad &q, double w) {
@@ -42,6 +43,13 @@ bool addPeq(std::vector<Biquad> &out, uint32_t type, double rate, double hz, dou
     if (!n60::designEqSection(type, rate, hz, db, q, c)) return false;
     out.push_back({c[0], c[1], c[2], c[3], c[4]});
     return true;
+}
+
+// The frequency (Hz) of a section's pole pair: 1 - cos w0 = (1 + a1 + a2) / (1 + a2), exact for a bilinear design. Real poles
+// or a first-order section have none.
+void addPoleCentre(std::vector<double> &out, const Biquad &q, double rate) {
+    const double half = 0.5 * (1.0 + q.a1 + q.a2) / (1.0 + q.a2);
+    if (half > 0.0 && half < 1.0) out.push_back(std::asin(std::sqrt(half)) * rate / kPi);
 }
 
 bool allFinite(const float *p, uint32_t n) {
@@ -71,14 +79,24 @@ bool prepare(const n60_headroom_stage &s, double rate, Prepared &out) {
             for (uint32_t i = 0; i < s.param_count; i += 4) {
                 if (p[i] < 0.0f || p[i] != std::floor(p[i]) || (p[i] > 8.0f && (p[i] < 16.0f || p[i] > 24.0f))) return false;
                 if (!addPeq(out.sections, static_cast<uint32_t>(p[i]), rate, p[i + 1], p[i + 2], p[i + 3])) return false;
+                out.centres.push_back(p[i + 1]);
             }
             return true;
         case N60_HEADROOM_STAGE_BIQUAD:
             if (s.param_count < 5 || s.param_count % 5 != 0) return false;
             for (uint32_t i = 0; i < s.param_count; i += 5) {
                 out.sections.push_back({p[i], p[i + 1], p[i + 2], p[i + 3], p[i + 4]});
+                addPoleCentre(out.centres, out.sections.back(), rate);
             }
             return true;
+        case N60_HEADROOM_STAGE_DEVIATION: {
+            // Rebuilt in double, so a corner of a few Hz at 384 kHz keeps the response the graph renders.
+            if (s.param_count != 5) return false;
+            const double n0 = p[0], n1 = p[1], n2 = p[2], d0 = p[3], d1 = p[4];
+            out.sections.push_back({n0 + n1 + n2, -n1 - 2.0 * n2, n2, d1 + 2.0 * d0 - 2.0, 1.0 - d0 - d1});
+            addPoleCentre(out.centres, out.sections.back(), rate);
+            return true;
+        }
         case N60_HEADROOM_STAGE_LINKWITZ: {
             // Designed in double exactly as the graph's XOVER stage does: float biquad coefficients lose the low-frequency
             // response of a 20 Hz transform at 352.8 and 384 kHz.
@@ -86,6 +104,7 @@ bool prepare(const n60_headroom_stage &s, double rate, Prepared &out) {
             n60_xover_cascade c;
             if (n60_xover_linkwitz(p[0], p[1], p[2], p[3], rate, &c) != N60_XOVER_OK || c.count != 1) return false;
             out.sections.push_back({c.sections[0].b0, c.sections[0].b1, c.sections[0].b2, c.sections[0].a1, c.sections[0].a2});
+            addPoleCentre(out.centres, out.sections.back(), rate);
             return true;
         }
         case N60_HEADROOM_STAGE_FIR:
@@ -103,6 +122,7 @@ bool prepare(const n60_headroom_stage &s, double rate, Prepared &out) {
                 // Largest level the band can reach: static gain plus the full boost when it may boost.
                 const double boost = (b[9] == 1.0f || b[9] == 2.0f) ? b[12] : 0.0;
                 const double g = std::clamp(static_cast<double>(b[3]) + boost, -42.0, 18.0);
+                out.centres.push_back(hz);
                 if (shape == 5.0) {
                     if (!addPeq(out.sections, 1, rate, hz, -0.5 * g, q) || !addPeq(out.sections, 2, rate, hz, 0.5 * g, q)) return false;
                     continue;
@@ -163,6 +183,107 @@ bool prepareChain(const n60_headroom_stage *stages, uint32_t count, double rate,
     return true;
 }
 
+void gatherCentres(const std::vector<Prepared> &chain, std::vector<double> &out) {
+    for (const Prepared &s : chain) out.insert(out.end(), s.centres.begin(), s.centres.end());
+}
+
+// The frequencies a peak is looked for at: the 1/48-octave grid plus every band centre (E38 S45, G173), ascending. A centre
+// counts up to half the sample rate, because the Equalizer places bands above the grid's end at 44.1 kHz.
+std::vector<double> scanPoints(double rate, const std::vector<double> &centres) {
+    std::vector<double> hz;
+    const double maxHz = N60_HEADROOM_MAX_FRACTION * rate;
+    for (uint32_t k = 0;; ++k) {
+        const double f = N60_HEADROOM_MIN_HZ * std::exp2(static_cast<double>(k) / N60_HEADROOM_GRID_STEPS_PER_OCTAVE);
+        if (f > maxHz) break;
+        hz.push_back(f);
+    }
+    for (const double f : centres) {
+        if (f >= N60_HEADROOM_MIN_HZ && f < 0.4999 * rate) hz.push_back(f);
+    }
+    if (0.4999 * rate > N60_HEADROOM_MIN_HZ) hz.push_back(0.4999 * rate);  // a high shelf still rises above the last grid point
+    std::sort(hz.begin(), hz.end());
+    hz.erase(std::unique(hz.begin(), hz.end(), [](double a, double b) { return b - a <= 1.0e-7 * a; }), hz.end());
+    return hz;
+}
+
+constexpr double kTie = 1.0 + 1.0e-12;  // a later frequency has to be higher by more than rounding to become the peak
+
+// Closes in on the highest local maxima of `value` (linear, one entry per point): overlapping bands peak between their
+// centres, and a FIR has no centre to add. At most 4 maxima within 3 dB of the highest, 12 golden-section steps each, so a long
+// FIR costs at most 56 more evaluations. `at(hz)` returns the value and keeps the caller's own maxima.
+template <class At>
+void refinePeaks(const std::vector<double> &hz, const std::vector<double> &value, At at) {
+    struct Peak {
+        double value;
+        size_t index;
+    };
+    std::vector<Peak> peaks;
+    const double top = value.empty() ? 0.0 : *std::max_element(value.begin(), value.end());
+    for (size_t i = 0; i < value.size(); ++i) {
+        const double left = i > 0 ? value[i - 1] : 0.0, right = i + 1 < value.size() ? value[i + 1] : 0.0;
+        if (value[i] <= 0.0 || value[i] < 0.7071 * top || value[i] < left || value[i] < right) continue;
+        const bool inside = (i > 0 && value[i] > left * (1.0 + 1.0e-9)) || (i + 1 < value.size() && value[i] > right * (1.0 + 1.0e-9));
+        if (inside) peaks.push_back({value[i], i});
+    }
+    std::stable_sort(peaks.begin(), peaks.end(), [](const Peak &a, const Peak &b) { return a.value > b.value; });
+    if (peaks.size() > 4) peaks.resize(4);
+    constexpr double kGolden = 0.6180339887498949;
+    for (const Peak &p : peaks) {
+        double lo = hz[p.index > 0 ? p.index - 1 : 0], hi = hz[std::min(p.index + 1, hz.size() - 1)];
+        double a = hi - kGolden * (hi - lo), b = lo + kGolden * (hi - lo);
+        double va = at(a), vb = at(b);
+        for (int step = 0; step < 12; ++step) {
+            if (va >= vb) {
+                hi = b; b = a; vb = va;
+                a = hi - kGolden * (hi - lo);
+                va = at(a);
+            } else {
+                lo = a; a = b; va = vb;
+                b = lo + kGolden * (hi - lo);
+                vb = at(b);
+            }
+        }
+    }
+}
+
+// One lane's sum of paths and tail, prepared once.
+struct Composite {
+    std::vector<std::vector<Prepared>> paths;
+    std::vector<uint8_t> coherent;
+    std::vector<Prepared> tail;
+
+    int build(const n60_headroom_output &o, double rate) {
+        if (o.struct_size != sizeof(n60_headroom_output) || o.path_count > 64 || (o.path_count != 0 && o.paths == nullptr)) {
+            return N60_HEADROOM_ERR_ARGUMENT;
+        }
+        paths.resize(o.path_count);
+        coherent.resize(o.path_count);
+        for (uint32_t i = 0; i < o.path_count; ++i) {
+            const n60_headroom_path &p = o.paths[i];
+            if (p.combine > N60_HEADROOM_COMBINE_POWER) return N60_HEADROOM_ERR_ARGUMENT;
+            if (!prepareChain(p.stages, p.stage_count, rate, paths[i])) return N60_HEADROOM_ERR_STAGE;
+            coherent[i] = o.strict != 0 || p.combine == N60_HEADROOM_COMBINE_COHERENT;
+        }
+        return prepareChain(o.tail_stages, o.tail_stage_count, rate, tail) ? N60_HEADROOM_OK : N60_HEADROOM_ERR_STAGE;
+    }
+
+    void centres(std::vector<double> &out) const {
+        for (const auto &p : paths) gatherCentres(p, out);
+        gatherCentres(tail, out);
+    }
+
+    double magnitude(double w) const {
+        if (paths.empty()) return 0.0;
+        Cx sum = 0.0;
+        double power = 0.0;
+        for (size_t i = 0; i < paths.size(); ++i) {
+            const Cx h = chainAt(paths[i], w);
+            if (coherent[i] != 0) sum += h; else power += std::norm(h);
+        }
+        return std::sqrt(std::norm(sum) + power) * std::abs(chainAt(tail, w));
+    }
+};
+
 // E12 S28b1: ITU-R BS.1770-4 K-weighting power at `w` (rad/sample), the two biquads designed for any rate by the
 // bilinear transform from the standard's analogue prototypes (shelf 1681.97 Hz, +4 dB; high-pass 38.14 Hz).
 double kWeightPower(double rate, double w) {
@@ -200,45 +321,29 @@ int n60_headroom_evaluate(const n60_headroom_output *o, n60_headroom_result *r) 
         !std::isfinite(o->ceiling_db)) {
         return N60_HEADROOM_ERR_ARGUMENT;
     }
-    std::vector<std::vector<Prepared>> paths(o->path_count);
-    std::vector<Prepared> tail;
-    for (uint32_t i = 0; i < o->path_count; ++i) {
-        const n60_headroom_path &p = o->paths[i];
-        if (p.combine > N60_HEADROOM_COMBINE_POWER) return N60_HEADROOM_ERR_ARGUMENT;
-        if (!prepareChain(p.stages, p.stage_count, o->sample_rate, paths[i])) return N60_HEADROOM_ERR_STAGE;
-    }
-    if (!prepareChain(o->tail_stages, o->tail_stage_count, o->sample_rate, tail)) return N60_HEADROOM_ERR_STAGE;
-
-    const double maxHz = N60_HEADROOM_MAX_FRACTION * o->sample_rate;
-    double bestDb = -1.0e300, bestHz = N60_HEADROOM_MIN_HZ;
-    uint32_t points = 0;
-    for (uint32_t k = 0;; ++k) {
-        const double hz = N60_HEADROOM_MIN_HZ * std::exp2(static_cast<double>(k) / N60_HEADROOM_GRID_STEPS_PER_OCTAVE);
-        if (hz > maxHz) break;
-        const double w = 2.0 * kPi * hz / o->sample_rate;
-        Cx coherent = 0.0;
-        double power = 0.0;
-        for (uint32_t i = 0; i < o->path_count; ++i) {
-            const Cx h = chainAt(paths[i], w);
-            if (o->strict != 0 || o->paths[i].combine == N60_HEADROOM_COMBINE_COHERENT) {
-                coherent += h;
-            } else {
-                power += std::norm(h);
-            }
+    Composite sum;
+    if (const int rc = sum.build(*o, o->sample_rate); rc != N60_HEADROOM_OK) return rc;
+    std::vector<double> centres;
+    sum.centres(centres);
+    const std::vector<double> hz = scanPoints(o->sample_rate, centres);
+    double best = 0.0, bestHz = N60_HEADROOM_MIN_HZ;
+    const auto at = [&](double f) {
+        const double mag = sum.magnitude(2.0 * kPi * f / o->sample_rate);
+        if (mag > best * kTie) {
+            best = mag;
+            bestHz = f;
         }
-        const double mag = std::sqrt(std::norm(coherent) + power) * std::abs(chainAt(tail, w));
-        const double db = 20.0 * std::log10(std::max(mag, 1.0e-30));
-        if (db > bestDb) {
-            bestDb = db;
-            bestHz = hz;
-        }
-        ++points;
-    }
+        return mag;
+    };
+    std::vector<double> value(hz.size());
+    for (size_t i = 0; i < hz.size(); ++i) value[i] = at(hz[i]);
+    refinePeaks(hz, value, at);
+    const double bestDb = 20.0 * std::log10(std::max(best, 1.0e-30));
     r->peak_gain_db = bestDb;
     r->peak_hz = bestHz;
     r->true_peak_margin_db = N60_HEADROOM_TRUE_PEAK_MARGIN_DB;
     r->required_trim_db = std::max(0.0, bestDb + N60_HEADROOM_TRUE_PEAK_MARGIN_DB - o->ceiling_db);
-    r->grid_points = points;
+    r->grid_points = static_cast<uint32_t>(hz.size());
     return N60_HEADROOM_OK;
 }
 
@@ -335,39 +440,6 @@ namespace {
 constexpr double kSilentGain = 1.0e-10;  // -200 dB
 
 double gainDb(double linear) { return 20.0 * std::log10(std::max(linear, kSilentGain)); }
-
-// One lane's sum of paths and tail, prepared once.
-struct Composite {
-    std::vector<std::vector<Prepared>> paths;
-    std::vector<uint8_t> coherent;
-    std::vector<Prepared> tail;
-
-    int build(const n60_headroom_output &o, double rate) {
-        if (o.struct_size != sizeof(n60_headroom_output) || o.path_count > 64 || (o.path_count != 0 && o.paths == nullptr)) {
-            return N60_HEADROOM_ERR_ARGUMENT;
-        }
-        paths.resize(o.path_count);
-        coherent.resize(o.path_count);
-        for (uint32_t i = 0; i < o.path_count; ++i) {
-            const n60_headroom_path &p = o.paths[i];
-            if (p.combine > N60_HEADROOM_COMBINE_POWER) return N60_HEADROOM_ERR_ARGUMENT;
-            if (!prepareChain(p.stages, p.stage_count, rate, paths[i])) return N60_HEADROOM_ERR_STAGE;
-            coherent[i] = o.strict != 0 || p.combine == N60_HEADROOM_COMBINE_COHERENT;
-        }
-        return prepareChain(o.tail_stages, o.tail_stage_count, rate, tail) ? N60_HEADROOM_OK : N60_HEADROOM_ERR_STAGE;
-    }
-
-    double magnitude(double w) const {
-        if (paths.empty()) return 0.0;
-        Cx sum = 0.0;
-        double power = 0.0;
-        for (size_t i = 0; i < paths.size(); ++i) {
-            const Cx h = chainAt(paths[i], w);
-            if (coherent[i] != 0) sum += h; else power += std::norm(h);
-        }
-        return std::sqrt(std::norm(sum) + power) * std::abs(chainAt(tail, w));
-    }
-};
 
 bool dominated(const double *row, const double *by, uint32_t width) {
     for (uint32_t i = 0; i < width; ++i) {
@@ -488,14 +560,17 @@ int n60_headroom_evaluate_injected(double sample_rate, const n60_headroom_output
     if (!prepareChain(x->after_stages, x->after_stage_count, sample_rate, after)) return N60_HEADROOM_ERR_STAGE;
 
     const double untrim = std::pow(10.0, -trim_db / 20.0), ceiling = std::pow(10.0, (ceiling_db - N60_HEADROOM_TRUE_PEAK_MARGIN_DB) / 20.0);
-    const double maxHz = N60_HEADROOM_MAX_FRACTION * sample_rate;
+    std::vector<double> centres;
+    own.centres(centres);
+    for (const Composite &f : feeds) f.centres(centres);
+    gatherCentres(after, centres);
+    const std::vector<double> scan = scanPoints(sample_rate, centres);
     double peak = 0.0, peakHz = 0.0, peakR = 0.0, peakI = 0.0, ratio = 0.0, trimmed = 0.0;
     std::vector<double> feed(S, 0.0);
-    uint32_t points = 0;
-    for (uint32_t k = 0;; ++k) {
-        const double hz = N60_HEADROOM_MIN_HZ * std::exp2(static_cast<double>(k) / N60_HEADROOM_GRID_STEPS_PER_OCTAVE);
-        if (hz > maxHz) break;
-        ++points;
+    struct Point {
+        double sum, need;
+    };
+    const auto at = [&](double hz) {
         const double w = 2.0 * kPi * hz / sample_rate;
         const double p = own.magnitude(w), a = std::abs(chainAt(after, w));
         double follows = p;
@@ -509,25 +584,36 @@ int n60_headroom_evaluate_injected(double sample_rate, const n60_headroom_output
             }
         }
         const double R = follows * untrim, I = a * x->level;
-        if (R + I > peak) {
+        if (R + I > peak * kTie) {
             peak = R + I;
             peakHz = hz;
         }
         peakR = std::max(peakR, R);
         peakI = std::max(peakI, I);
         trimmed = std::max(trimmed, follows + I);
-        if (I < ceiling) ratio = std::max(ratio, R / (ceiling - I));
+        const double need = I < ceiling ? R / (ceiling - I) : 0.0;
+        ratio = std::max(ratio, need);
+        return Point{R + I, need};
+    };
+    std::vector<double> value(scan.size()), need(scan.size());
+    for (size_t i = 0; i < scan.size(); ++i) {
+        const Point v = at(scan[i]);
+        value[i] = v.sum;
+        need[i] = v.need;
     }
+    refinePeaks(scan, value, [&](double hz) { return at(hz).sum; });
+    // With an independent source the trim is set where R / (C - I) is highest, which need not be the peak of the sum.
+    if (x->level > 0.0) refinePeaks(scan, need, [&](double hz) { return at(hz).need; });
     const bool fits = peakI <= N60_HEADROOM_INJECTION_MAX_SHARE * ceiling;
-    const double need = fits ? ratio : peakR / ceiling;
+    const double untrimmedNeed = fits ? ratio : peakR / ceiling;
     r->peak_gain_db = gainDb(peak);
     r->peak_hz = peakHz;
     r->programme_peak_db = gainDb(peakR);
     r->injected_peak_db = gainDb(peakI);
-    r->required_trim_db = std::max(0.0, gainDb(need));
+    r->required_trim_db = std::max(0.0, gainDb(untrimmedNeed));
     r->trim_fits = fits ? 1 : 0;
     r->over_at_trim = gainDb(trimmed) > gainDb(ceiling) + 0.05 ? 1 : 0;
-    r->grid_points = points;
+    r->grid_points = static_cast<uint32_t>(scan.size());
     return N60_HEADROOM_OK;
 }
 

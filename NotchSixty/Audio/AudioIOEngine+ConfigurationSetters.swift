@@ -234,10 +234,11 @@ extension AudioIOEngine {
 
     /// E17 S2b: the spec the export reads. The published graph as it is, plus the binaural headphone session (its graph is
     /// N program lanes to two ears, which the headroom assistant does not model), so a virtual-speaker chain can be exported.
+    /// A rack the graph does not carry (it runs ahead of a multichannel graph) is put in, so the sheet lists it as left out (E38 S45, G174).
     func exportSpecSnapshot() -> (spec: UnifiedGraphSpec, lanes: Int)? {
-        if let snapshot = publishedSpecSnapshot() { return snapshot }
+        if let snapshot = headroomSpecSnapshot() { return snapshot }
         guard let host = binauralHeadphoneTransportSession?.unifiedGraphReadback else { return nil }
-        return (host.currentSpec, 2)
+        return (SignalPathModel.effectiveSpec(published: host.currentSpec, rack: signalPathRack), 2)
     }
 
     /// E28 S7d: the graph host of whichever session renders now (stereo, N-channel or binaural), for listen and solo.

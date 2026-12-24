@@ -377,8 +377,9 @@ struct HeadroomModel {
             switch cls {
             case .passive: continue
             case .unmodelled:
-                // The level match stays "approximate" with a hosted feed, as before (`analyseLevel`).
-                if stage.externalPassesProgramme, separateInjections { continue }
+                // Quiet Zone's own feed passes the programme lanes as they are, for the level match too (E38 S45, G177;
+                // the live comparison plans its sides without the feed, so this only keeps the two readings alike).
+                if stage.externalPassesProgramme { continue }
                 let name = HeadroomStageKind.name(kind)
                 let affected = kind == N60_STAGE_BINAURAL.rawValue ? Array(0..<count) : selected
                 for index in affected { lanes[index].incomplete.insert(name) }
@@ -440,7 +441,7 @@ struct HeadroomModel {
         return lanes
     }
 
-    /// PEQ sections of the graph (types 0..8, and 9 plus 10 as one prepared biquad) as core stages, in order.
+    /// PEQ sections of the graph (types 0..8 and the matched 16..24, and 9 plus 10 as one prepared biquad) as core stages, in order.
     private static func peqSpecStages(_ p: [Float]) -> [Stage] {
         var out: [Stage] = []
         var run: [(type: Float, hz: Float, db: Float, q: Float)] = []
@@ -450,20 +451,13 @@ struct HeadroomModel {
             let type = p[i]
             if type == 9, i + 7 < p.count, p[i + 4] == 10 {
                 flush()
-                if p[i + 7] != 0 {
-                    // E23 S1b deviation form (graph.h): the core rebuilds b0..b2, a1, a2 in double for the analysis.
-                    let deviation = [p[i + 1], p[i + 2], p[i + 3], p[i + 5], p[i + 6]]
-                    var direct = [Float](repeating: 0, count: 5)
-                    _ = n60_headroom_deviation_biquad(deviation, &direct)
-                    out.append(Stage(kind: UInt32(N60_HEADROOM_STAGE_BIQUAD), params: direct))
-                } else {
-                    out.append(Stage(kind: UInt32(N60_HEADROOM_STAGE_BIQUAD), params: [p[i + 1], p[i + 2], p[i + 3], p[i + 5], p[i + 6]]))
-                }
+                // Deviation form (E23 S1b): the core rebuilds it in double, which a low corner at a high rate needs.
+                let kind = p[i + 7] != 0 ? N60_HEADROOM_STAGE_DEVIATION : N60_HEADROOM_STAGE_BIQUAD
+                out.append(Stage(kind: UInt32(kind), params: [p[i + 1], p[i + 2], p[i + 3], p[i + 5], p[i + 6]]))
                 i += 8
                 continue
             }
-            // Type 8 (constant-Q peaking) peaks at the same gain as type 0.
-            run.append((type == 8 ? 0 : min(type, 7), p[i + 1], p[i + 2], p[i + 3]))
+            run.append((type, p[i + 1], p[i + 2], p[i + 3]))
             i += 4
         }
         flush()

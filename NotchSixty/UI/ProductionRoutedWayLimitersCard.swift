@@ -52,15 +52,31 @@ struct RoutedWayLimiterRow: Equatable, Identifiable {
         return "Trims applied earlier still lower the programme ahead of the crossover, and the figures count them: \(trims.joined(separator: ", "))."
     }
 
+    /// E38 S45 (G177): the settings without the trims `programmeTrimText` names. Ceilings, switches and other outputs keep theirs.
+    static func clearingProgrammeTrims(count: Int, settings: OutputProtectionSettings) -> OutputProtectionSettings {
+        var next = settings
+        for index in 0..<count {
+            var lane = settings.lane(index)
+            lane.trimDB = 0
+            next.set(lane, at: index)
+        }
+        return next
+    }
+
+    static let trimsClearedText = "Trims cleared. The programme ahead of the crossover plays at its full level again."
+
     static let headroomApplyText = "Apply does not work here: a crossover output has no trim of its own, because trims act on the programme "
         + "ahead of the crossover. To make room, lower the way's gain on the Speakers page or Headroom Attenuation."
 }
 
-/// E8 S16 part 4 (G14): while a routed session renders, the Dynamics "Outputs" list is replaced by this read-only card.
+/// E8 S16 part 4 (G14): while a routed session renders, the Dynamics "Outputs" list is replaced by this card.
 /// Each way's limiter and power limit are edited in one place, the way row on the Speakers page, so no second value can
 /// disagree with it. Shows live gain reduction and, since E38 S42, each output's Output headroom. Shows nothing without a routed session or with the flag off.
 struct ProductionRoutedWayLimitersCard: View {
     var engine: AudioIOEngine
+    /// Stores the changed settings, as the stereo list's edits do.
+    var apply: (OutputProtectionSettings) -> Void
+    var profiles: ProductProfileController?
     @State private var headroom: [PhysicalOutputEndpoint: OutputHeadroom] = [:]
 
     var body: some View {
@@ -74,10 +90,7 @@ struct ProductionRoutedWayLimitersCard: View {
                         .font(DesignType.caption.font).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
-                    if let trims = RoutedWayLimiterRow.programmeTrimText(labels: engine.routedProgrammeLabels, settings: settings) {
-                        Text(trims).font(DesignType.caption.font).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                    RoutedProgrammeTrimsLine(labels: engine.routedProgrammeLabels, settings: settings, apply: apply, profiles: profiles)
                     TimelineView(.periodic(from: .now, by: 0.25)) { _ in
                         let rows = RoutedWayLimiterRow.rows(
                             for: routing, limiterReductions: engine.routedWayGainReductions(),
@@ -120,5 +133,76 @@ struct ProductionRoutedWayLimitersCard: View {
         }, publish: { results in
             headroom = lanes.compactMapValues { lane in results.first { $0.lane == lane } }
         })
+    }
+}
+
+/// E38 S45 (G177): the saved trims with a way to remove them, because a crossover session has no output row that shows them.
+/// Shows nothing without a trim, except Undo right after a Clear.
+struct RoutedProgrammeTrimsLine: View {
+    var labels: [String]
+    var settings: OutputProtectionSettings
+    var apply: (OutputProtectionSettings) -> Void
+    var profiles: ProductProfileController?
+    /// The settings before and after the last Clear. Undo is offered only while nothing else has changed them.
+    @State private var cleared: (before: OutputProtectionSettings, after: OutputProtectionSettings)?
+
+    var body: some View {
+        // Any other change ends the offer, so a later return to the same values cannot bring back an old Undo.
+        content.onChange(of: settings) { _, new in
+            if let cleared, cleared.after != new { self.cleared = nil }
+        }
+        .background { PresetChangeObserver(profiles: profiles) { cleared = nil } }
+    }
+
+    @ViewBuilder private var content: some View {
+        if let text = RoutedWayLimiterRow.programmeTrimText(labels: labels, settings: settings) {
+            line(text) {
+                Button("Clear trims") {
+                    let after = RoutedWayLimiterRow.clearingProgrammeTrims(count: labels.count, settings: settings)
+                    cleared = (settings, after)
+                    apply(after)
+                }
+                .accessibilityIdentifier("dynamics.routedWayLimiters.clearTrims")
+            }
+        } else if let cleared, cleared.after == settings {
+            line(RoutedWayLimiterRow.trimsClearedText) {
+                Button("Undo") { apply(cleared.before) } // the change itself ends the offer; a refused one leaves it
+                .accessibilityLabel("Undo clearing the trims")
+                .accessibilityIdentifier("dynamics.routedWayLimiters.undoClearTrims")
+            }
+        }
+    }
+
+    private func line(_ text: String, @ViewBuilder button: () -> some View) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(text).font(DesignType.caption.font).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            Spacer()
+            button().fixedSize()
+        }
+    }
+}
+
+/// Calls `onChange` when another preset or profile is selected (or the current one is saved as a new one). It observes the
+/// controller itself: two presets with the same settings change nothing else on the page, and an Undo left over from the
+/// first would write its trims into the second.
+struct PresetChangeObserver: View {
+    var profiles: ProductProfileController?
+    var onChange: () -> Void
+
+    var body: some View {
+        if let profiles { Observed(profiles: profiles, onChange: onChange) }
+    }
+
+    private struct Observed: View {
+        @ObservedObject var profiles: ProductProfileController
+        var onChange: () -> Void
+
+        var body: some View {
+            Color.clear
+                .onChange(of: [profiles.selectedContentPresetID, profiles.selectedSystemProfileID]) { onChange() }
+                .accessibilityHidden(true)
+        }
     }
 }

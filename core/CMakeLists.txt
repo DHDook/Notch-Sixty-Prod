@@ -687,6 +687,7 @@ add_test(NAME n60core_mimo_realise COMMAND n60core_mimo_realise_test)
 
 # E9 S6: per-output headroom maths (n60/headroom.h).
 add_executable(n60core_headroom_test tests/test_headroom.cpp)
+target_include_directories(n60core_headroom_test PRIVATE src)
 target_link_libraries(n60core_headroom_test PRIVATE n60core)
 add_test(NAME n60core_headroom COMMAND n60core_headroom_test)
 

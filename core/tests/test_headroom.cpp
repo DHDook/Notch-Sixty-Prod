@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "n60/headroom.h"
+#include "snapshot.hpp"
 
 static int failures = 0;
 #define CHECK(cond, ...) do { if (!(cond)) { std::fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__); \
@@ -257,9 +258,7 @@ static void testSilentSidePeakAboveOneKilohertz(double fs) {
     double maxHz = 0;
     CHECK(n60_headroom_mimo_weights(fs, p.data(), uint32_t(p.size()), 1, w.data(), uint32_t(w.size()), &rows, &maxHz) == 0, "weights");
     CHECK(maxHz > 1300.0 && std::fabs(maxHz - 0.5 * fsLow) < 1e-9, "upper limit %.1f", maxHz);
-    for (double near : {1050.0, 1200.0, 1350.0}) {
-        // On the evaluator's 1/48-octave grid, so the grid's own step does not enter this comparison (G173).
-        const double hz = N60_HEADROOM_MIN_HZ * std::exp2(std::round(48.0 * std::log2(near / N60_HEADROOM_MIN_HZ)) / 48.0);
+    for (double hz : {1050.0, 1200.0, 1350.0}) {
         const std::vector<float> eq = {0, float(hz), 12.0f, 8.0f};
         const std::vector<n60_headroom_stage> st = {stage(N60_HEADROOM_STAGE_PEQ, eq)};
         const std::vector<n60_headroom_path> paths = {path(st)};
@@ -285,6 +284,130 @@ static void testSilentSidePeakAboveOneKilohertz(double fs) {
     }
 }
 
+// ---- v7 (E38 S45, G173): narrow bands between the grid's points ----
+
+// RBJ cookbook peaking filter, |H| at f, written out here so the reference shares nothing with the evaluator.
+static double peakingGain(double fs, double f, double hz, double gainDb, double q) {
+    const double a = std::pow(10.0, gainDb / 40.0), w0 = 2.0 * M_PI * hz / fs, alpha = std::sin(w0) / (2.0 * q), w = 2.0 * M_PI * f / fs;
+    // |b0 + b1 z^-1 + b2 z^-2| with a common phase of one sample taken out.
+    const double c = 2.0 * std::cos(w) - 2.0 * std::cos(w0), num = std::hypot(c, 2.0 * alpha * a * std::sin(w)),
+                 den = std::hypot(c, 2.0 * alpha / a * std::sin(w));
+    return num / den;
+}
+
+// Halfway between two grid points, in octaves: the worst place for the plain grid.
+static double offGrid(double near) {
+    return N60_HEADROOM_MIN_HZ * std::exp2((std::floor(48.0 * std::log2(near / N60_HEADROOM_MIN_HZ)) + 0.5) / 48.0);
+}
+
+static void testNarrowBandsReadTheirFullGain(double fs) {
+    for (double near : {20.0, 63.0, 1000.0, 7000.0, 19900.0}) {
+        for (double q : {4.0, 8.0, 10.0, 20.0}) {
+            const float hz = float(offGrid(near));
+            const std::vector<float> peq = {0, hz, 12.0f, float(q)};
+            const std::vector<n60_headroom_stage> st = {stage(N60_HEADROOM_STAGE_PEQ, peq)};
+            const auto r = run(fs, {path(st)});
+            CHECK(std::fabs(r.peak_gain_db - 12.0) < 1e-3, "fs %.0f, %.1f Hz Q %g reads %.4f", fs, hz, q, r.peak_gain_db);
+            CHECK(std::fabs(r.peak_hz / hz - 1.0) < 1e-3, "fs %.0f: peak at %.2f, want %.2f", fs, r.peak_hz, hz);
+            // The same band behind an injection, and as a feed the injection is made from.
+            const auto own = runInjected(fs, {path(st)}, constant(0.25));
+            CHECK(std::fabs(own.peak_gain_db - toDb(std::pow(10.0, 0.6) + 0.25)) < 1e-3, "fs %.0f, %.1f Hz Q %g injected %.4f", fs, hz, q, own.peak_gain_db);
+            CHECK(std::fabs(own.programme_peak_db - 12.0) < 1e-3, "programme %.4f", own.programme_peak_db);
+            // Dynamic EQ: static +2, up to +10 more.
+            const std::vector<float> dq = {0.0f, 0, hz, float(q), 2.0f, -30.0f, 2.0f, -12.0f, 10.0f, 100.0f, 1.0f, -40.0f, 2.0f, 10.0f, 0.0f, 20.0f};
+            const std::vector<n60_headroom_stage> dyn = {stage(N60_HEADROOM_STAGE_DYN_EQ, dq)};
+            CHECK(std::fabs(run(fs, {path(dyn)}).peak_gain_db - 12.0) < 1e-3, "fs %.0f, %.1f Hz Q %g Dynamic EQ", fs, hz, q);
+        }
+    }
+    // A narrow band after the injected signal shapes both.
+    const std::vector<float> eq = {0, float(offGrid(1000.0)), 12.0f, 20.0f};
+    const std::vector<n60_headroom_stage> after = {stage(N60_HEADROOM_STAGE_PEQ, eq)};
+    n60_headroom_injection x = constant(0.5);
+    x.after_stage_count = 1;
+    x.after_stages = after.data();
+    CHECK(std::fabs(runInjected(fs, {}, x).peak_gain_db - (toDb(0.5) + 12.0)) < 1e-3, "after stages %.4f", runInjected(fs, {}, x).peak_gain_db);
+}
+
+// Matched types (16 + base) are the types the graph renders; before v7 the caller had no way to say so. The reference is the
+// graph's own matched section design.
+static void testMatchedAndResonantTypes(double fs) {
+    for (uint32_t type : {8u, 16u, 17u, 18u, 23u, 24u}) {
+        const float hz = float(offGrid(1500.0));
+        const std::vector<float> peq = {float(type), hz, 9.0f, 9.0f};
+        const std::vector<n60_headroom_stage> st = {stage(N60_HEADROOM_STAGE_PEQ, peq)};
+        double b[5];
+        CHECK(n60::designEqSection(type, fs, hz, 9.0, 9.0, b), "type %u designs", type);
+        double top = 0;
+        for (double f = 10.0; f < 0.45 * fs; f *= 1.0002) {
+            const double w = 2.0 * M_PI * f / fs, c1 = std::cos(w), s1 = std::sin(w), c2 = std::cos(2 * w), s2 = std::sin(2 * w);
+            top = std::max(top, std::hypot(b[0] + b[1] * c1 + b[2] * c2, b[1] * s1 + b[2] * s2) /
+                                    std::hypot(1.0 + b[3] * c1 + b[4] * c2, b[3] * s1 + b[4] * s2));
+        }
+        const double got = run(fs, {path(st)}).peak_gain_db;
+        CHECK(std::fabs(got - toDb(top)) < 0.002, "fs %.0f type %u reads %.4f, dense scan %.4f", fs, type, got, toDb(top));
+    }
+}
+
+// Two overlapping boosts peak between their centres; no centre is the maximum there.
+static void testOverlappingBands(double fs) {
+    for (double near : {40.0, 900.0, 9000.0}) {
+        const float a = float(offGrid(near)), b = float(double(a) * std::exp2(1.7 / 48.0));
+        const std::vector<float> peq = {0, a, 9.0f, 14.0f, 0, b, 8.0f, 16.0f};
+        const std::vector<n60_headroom_stage> st = {stage(N60_HEADROOM_STAGE_PEQ, peq)};
+        double top = 0;
+        for (double f = a * 0.9; f < b * 1.1; f *= 1.00001) top = std::max(top, peakingGain(fs, f, a, 9.0, 14.0) * peakingGain(fs, f, b, 8.0, 16.0));
+        const double got = run(fs, {path(st)}).peak_gain_db;
+        CHECK(std::fabs(got - toDb(top)) < 1e-3, "fs %.0f %.0f Hz pair reads %.4f, dense scan %.4f", fs, near, got, toDb(top));
+    }
+}
+
+// Raw and deviation-form sections find their own centre from the poles; a deviation-form Linkwitz keeps its response at 384 kHz.
+static void testCoefficientSections(double fs) {
+    const double hz = offGrid(5000.0);
+    double b[5];
+    CHECK(n60::designEqSection(0, fs, hz, 12.0, 20.0, b), "design");
+    const std::vector<float> raw = {float(b[0]), float(b[1]), float(b[2]), float(b[3]), float(b[4])};
+    const std::vector<n60_headroom_stage> st = {stage(N60_HEADROOM_STAGE_BIQUAD, raw)};
+    CHECK(std::fabs(run(fs, {path(st)}).peak_gain_db - 12.0) < 0.02, "fs %.0f raw section reads %.4f", fs, run(fs, {path(st)}).peak_gain_db);
+    for (double low : {20.0, 45.0}) {
+        CHECK(n60::designEqSection(0, fs, offGrid(low), 12.0, 20.0, b), "design");
+        // b0 = n0 + n1 + n2, b1 = -n1 - 2 n2, b2 = n2, a1 = d1 + 2 d0 - 2, a2 = 1 - d0 - d1, solved for the deviations.
+        const double d0 = 1.0 + b[3] + b[4], d1 = -b[3] - 2.0 * b[4];
+        const std::vector<float> dev = {float(b[0] + b[1] + b[2]), float(-b[1] - 2.0 * b[2]), float(b[2]), float(d0), float(d1)};
+        const std::vector<n60_headroom_stage> ds = {stage(N60_HEADROOM_STAGE_DEVIATION, dev)};
+        const auto r = run(fs, {path(ds)});
+        CHECK(std::fabs(r.peak_gain_db - 12.0) < 0.02 && std::fabs(r.peak_hz / offGrid(low) - 1.0) < 0.002,
+              "fs %.0f deviation section at %.0f Hz reads %.4f at %.2f", fs, low, r.peak_gain_db, r.peak_hz);
+        int rc = 0;
+        const std::vector<float> four(dev.begin(), dev.end() - 1);
+        const std::vector<n60_headroom_stage> bad = {stage(N60_HEADROOM_STAGE_DEVIATION, four)};
+        run(fs, {path(bad)}, false, {}, 0.0, &rc);
+        CHECK(rc == N60_HEADROOM_ERR_STAGE, "short deviation section %d", rc);
+    }
+}
+
+// A FIR has no centre to add: the peak of a sharp resonance is closed in on.
+static void testNarrowFirPeak(double fs) {
+    const double w0 = 2.0 * M_PI * offGrid(1000.0) / fs, decay = w0 / 40.0;  // about Q 20
+    std::vector<float> h(size_t(14.0 / decay));
+    for (size_t i = 0; i < h.size(); ++i) h[i] = float(2.0 * decay * std::exp(-decay * double(i)) * std::cos(w0 * double(i)));
+    n60_headroom_stage f{};
+    f.kind = N60_HEADROOM_STAGE_FIR;
+    f.tap_count = uint32_t(h.size());
+    f.taps = h.data();
+    double top = 0;
+    for (double k = -0.01; k <= 0.01; k += 0.0004) {
+        double re = 0, im = 0;
+        for (size_t i = 0; i < h.size(); ++i) {
+            re += h[i] * std::cos(w0 * (1.0 + k) * double(i));
+            im += h[i] * std::sin(w0 * (1.0 + k) * double(i));
+        }
+        top = std::max(top, std::hypot(re, im));
+    }
+    const auto r = run(fs, {path({f})});
+    CHECK(r.peak_gain_db >= toDb(top) - 1e-3 && r.peak_gain_db < toDb(top) + 0.01, "fs %.0f FIR reads %.4f, dense scan %.4f", fs, r.peak_gain_db, toDb(top));
+}
+
 int main() {
     CHECK(n60_headroom_abi_version() == N60_HEADROOM_ABI_VERSION, "abi");
     for (double fs : kRates) {
@@ -292,6 +415,11 @@ int main() {
         testTreatmentInjection(fs);
         testWeightsKeepTheHighestGain(fs);
         testSilentSidePeakAboveOneKilohertz(fs);
+        testNarrowBandsReadTheirFullGain(fs);
+        testMatchedAndResonantTypes(fs);
+        testOverlappingBands(fs);
+        testCoefficientSections(fs);
+        testNarrowFirPeak(fs);
         // A +6 dB peaking filter reads +6.0 dB at its centre (640 Hz is on the 1/48-octave grid).
         for (double hz : {640.0, 1000.0}) {
             std::vector<float> peq = {0, static_cast<float>(hz), 6.0f, 1.0f};
@@ -402,7 +530,14 @@ int main() {
             const n60_headroom_result r = run(fs, {path(st)});
             CHECK(r.peak_gain_db > 4.0 && r.peak_gain_db < 8.5 && r.peak_hz < 12.0, "linkwitz peak %.3f at %.2f Hz", r.peak_gain_db, r.peak_hz);
         }
-        // Grid: 10 Hz to 0.45 fs at 48 steps per octave.
+        // A high shelf whose corner is near the top keeps rising above 0.45 fs; its plateau at fs / 2 is the whole boost.
+        for (const float corner : {0.41f, 0.45f}) {
+            std::vector<float> shelf = {2, static_cast<float>(corner * fs), 12.0f, 0.7f};
+            std::vector<n60_headroom_stage> st = {stage(N60_HEADROOM_STAGE_PEQ, shelf)};
+            const n60_headroom_result r = run(fs, {path(st)});
+            CHECK(std::fabs(r.peak_gain_db - 12.0) < 0.05, "high shelf at %.2f fs reads %.3f", corner, r.peak_gain_db);
+        }
+        // Grid: 10 Hz to 0.45 fs at 48 steps per octave, and one point just below fs / 2.
         {
             std::vector<float> g = {1.0f};
             std::vector<n60_headroom_stage> a = {stage(N60_HEADROOM_STAGE_GAIN, g)};

@@ -317,7 +317,7 @@ final class HeadroomCoverageTests: XCTestCase {
             XCTAssertTrue(engine.showsRoutedOutputHeadroom)
             // The Dynamics page shows this card in place of the stereo list once the routed session runs; the sidebar takes 280 pt.
             let width = size.width - 280
-            let page = HostedPage(ProductionRoutedWayLimitersCard(engine: engine), size: CGSize(width: width, height: size.height))
+            let page = HostedPage(ProductionRoutedWayLimitersCard(engine: engine, apply: { _ in }), size: CGSize(width: width, height: size.height))
             page.settle()
             let line = HeadroomNaming.outputLine + " " + RoutedWayLimiterRow.headroomApplyText
             let text = try XCTUnwrap(page.selectableTexts.first { $0.text == line }, "\(page.selectableTexts.map(\.text))")
@@ -326,6 +326,200 @@ final class HeadroomCoverageTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(frame.minX, -0.5, "\(size.width): \(frame)")
                 XCTAssertLessThanOrEqual(frame.maxX, width + 0.5, "\(size.width): \(frame)")
             }
+        }
+    }
+
+    /// S45 (G177): Clear takes out the trims the text names and nothing else.
+    func testClearingTheTrimsKeepsEverythingElse() {
+        var settings = OutputProtectionSettings()
+        settings.independent = true
+        settings.set(.init(enabled: false, ceilingDB: -3, trimDB: -4), at: 0)
+        settings.set(.init(trimDB: -2), at: 1)
+        settings.set(.init(trimDB: -5), at: 2)
+        let cleared = RoutedWayLimiterRow.clearingProgrammeTrims(count: 2, settings: settings)
+        XCTAssertNil(RoutedWayLimiterRow.programmeTrimText(labels: ["Left", "Right"], settings: cleared))
+        XCTAssertEqual(cleared.lane(0), .init(enabled: false, ceilingDB: -3, trimDB: 0))
+        XCTAssertEqual(cleared.lane(1).trimDB, 0)
+        XCTAssertEqual(cleared.lane(2).trimDB, -5, "an output the text does not name keeps its trim")
+        XCTAssertTrue(cleared.independent)
+    }
+
+    /// The buttons a hosted view shows, with their own actions and frames. SwiftUI draws them without AppKit controls, and a
+    /// mouse event only lands when the window fits the display and the app is active, which a CI Mac does not promise. This
+    /// style looks like the default one and hands out each button's real trigger, so no screen is involved.
+    @MainActor private final class ShownButtons {
+        struct Entry { var press: () -> Void; var frame = CGRect.null }
+        var entries: [UUID: Entry] = [:]
+    }
+
+    private struct RecordingButtonStyle: PrimitiveButtonStyle {
+        var shown: ShownButtons
+        func makeBody(configuration: Configuration) -> some View { Recorded(shown: shown, configuration: configuration) }
+
+        private struct Recorded: View {
+            var shown: ShownButtons
+            var configuration: PrimitiveButtonStyleConfiguration
+            @State private var id = UUID()
+
+            var body: some View {
+                let _ = shown.entries[id, default: .init(press: {})].press = configuration.trigger
+                Button(configuration)
+                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }, action: { shown.entries[id]?.frame = $0 })
+                    .onDisappear { shown.entries[id] = nil }
+            }
+        }
+    }
+
+    /// The line as the card shows it, on the engine's own settings: Clear, Undo, and a fit at both sizes (AGENTS.md section 13).
+    func testTheTrimsCanBeClearedAndPutBack() throws {
+        struct Host: View {
+            var engine: AudioIOEngine
+            var profiles: ProductProfileController
+            var shown: ShownButtons
+            var body: some View {
+                VStack { // as in the card: the page keeps its width while the line shows nothing
+                    RoutedProgrammeTrimsLine(
+                        labels: ["Left", "Right"], settings: engine.dynamicsConfiguration.outputProtection ?? OutputProtectionSettings(),
+                        apply: { next in
+                            var c = engine.dynamicsConfiguration
+                            c.outputProtection = next
+                            try? engine.replaceDynamicsConfiguration(c)
+                        }, profiles: profiles)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .buttonStyle(RecordingButtonStyle(shown: shown))
+            }
+        }
+        let policy = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: [])).dynamicsConfiguration
+        for width in [1_000.0, 1_640] {
+            let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: []))
+            defer { try? engine.replaceDynamicsConfiguration(policy) } // the settings also reach a shared policy
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("n60-trims-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let profiles = ProductProfileController(engine: engine, storageURL: root.appendingPathComponent("p.json"))
+            var c = engine.dynamicsConfiguration, settings = OutputProtectionSettings()
+            settings.set(.init(ceilingDB: -2, trimDB: -4), at: 0)
+            settings.set(.init(trimDB: -3), at: 1)
+            c.outputProtection = settings
+            try engine.replaceDynamicsConfiguration(c)
+            let shown = ShownButtons()
+            let page = HostedPage(Host(engine: engine, profiles: profiles, shown: shown), size: CGSize(width: width, height: 200))
+            /// Presses the one button the line shows, after checking that it is laid out inside the page, right of the text.
+            func pressTheButton() throws {
+                XCTAssertFalse(page.window.isVisible, "nothing here may need a window on screen")
+                XCTAssertEqual(shown.entries.count, 1)
+                let button = try XCTUnwrap(shown.entries.values.first), text = try XCTUnwrap(page.selectableTexts.first?.view)
+                XCTAssertGreaterThan(button.frame.width, 20)
+                XCTAssertGreaterThanOrEqual(button.frame.minX, text.convert(text.bounds, to: page.hosting).maxX)
+                XCTAssertTrue(page.hosting.bounds.contains(button.frame), "\(button.frame)")
+                button.press()
+                page.settle()
+            }
+            XCTAssertTrue(page.selectableTexts.contains { $0.text.contains("Left -4.0 dB, Right -3.0 dB") }, "\(page.selectableTexts.map(\.text))")
+            try pressTheButton()
+            XCTAssertEqual(engine.dynamicsConfiguration.outputProtection?.lane(0), .init(ceilingDB: -2))
+            XCTAssertEqual(engine.dynamicsConfiguration.outputProtection?.lane(1).trimDB, 0)
+            XCTAssertEqual(page.selectableTexts.map(\.text), [RoutedWayLimiterRow.trimsClearedText])
+            try pressTheButton()
+            XCTAssertEqual(engine.dynamicsConfiguration.outputProtection, settings, "Undo")
+
+            // After a Clear, another change ends the offer, even when the values later come back to the cleared ones.
+            try pressTheButton()
+            let after = try XCTUnwrap(engine.dynamicsConfiguration.outputProtection)
+            XCTAssertEqual(page.selectableTexts.map(\.text), [RoutedWayLimiterRow.trimsClearedText])
+            for next in [OutputProtectionSettings(), after] {
+                c.outputProtection = next
+                try engine.replaceDynamicsConfiguration(c)
+                page.settle()
+                XCTAssertEqual(page.selectableTexts.map(\.text), [], "no old Undo")
+                XCTAssertTrue(shown.entries.isEmpty)
+            }
+            c.outputProtection = settings
+            try engine.replaceDynamicsConfiguration(c)
+            page.settle()
+
+            // Another preset with the very same settings ends it too: nothing else on the page changes then.
+            try pressTheButton()
+            XCTAssertEqual(page.selectableTexts.map(\.text), [RoutedWayLimiterRow.trimsClearedText])
+            let first = profiles.selectedContentPresetID
+            _ = profiles.saveCurrentContentPreset(named: "Same settings")
+            XCTAssertNotEqual(profiles.selectedContentPresetID, first)
+            page.settle()
+            XCTAssertEqual(engine.dynamicsConfiguration.outputProtection, after)
+            XCTAssertEqual(page.selectableTexts.map(\.text), [], "the Undo belonged to the other preset")
+            XCTAssertTrue(shown.entries.isEmpty)
+            c.outputProtection = settings
+            try engine.replaceDynamicsConfiguration(c)
+            page.settle()
+            for text in page.selectableTexts {
+                XCTAssertLessThan(text.view.convert(text.view.bounds, to: page.hosting).maxX, width - 40, "the text leaves room for the button")
+            }
+        }
+    }
+
+    // MARK: Narrow boosts (G173)
+
+    /// Every section type the Equalizer publishes, at a centre halfway between two grid points: the estimate is the rendered gain.
+    func testNarrowBoostsReadWhatTheGraphRenders() throws {
+        for rate in Self.rates {
+            for near in [120.0, 1_000, 9_000] {
+                let hz = 10 * exp2(((48 * log2(near / 10)).rounded(.down) + 0.5) / 48)
+                for (type, q) in [(0, 20.0), (0, 8), (8, 12), (16, 20), (16, 10), (24, 14)] {
+                    var left = UnifiedGraphLane()
+                    left.eq = [UnifiedGraphPEQSection(type: type, frequencyHz: hz, gainDB: 12, q: q)]
+                    let spec = try UnifiedGraphConfiguration(sampleRate: rate, lanes: [left, UnifiedGraphLane()]).makeSpec()
+                    let result = analyse(spec, lanes: 2)[0]
+                    XCTAssertTrue(result.isComplete)
+                    let host = try UnifiedGraphHost(spec: spec)
+                    defer { host.release() }
+                    let peak = try render(host, rate: rate, hz: hz, seconds: near < 1_000 ? 1 : 0.2, amplitudes: [0.05])[0]
+                    let what = "type \(type) Q \(q) at \(Int(hz)) Hz, rate \(rate)"
+                    XCTAssertEqual(result.peakGainDB, 12, accuracy: 0.05, what)
+                    XCTAssertGreaterThanOrEqual(result.peakGainDB, db(peak / 0.05) - 0.02, what)
+                }
+            }
+        }
+    }
+
+    // MARK: Level match with Quiet Zone (G177)
+
+    /// The feed adds nothing to the match and does not make it approximate; an Audio Unit rack inside it still does.
+    func testTheLevelMatchReadsThroughTheQuietZoneFeed() async throws {
+        for rate in Self.rates {
+            var plain = try fedSpec(rate: rate, volume: 0.5, authorised: false, innerRack: false)
+            let fed = try await AuditionSideAnalyser.analyse(spec: plain)
+            XCTAssertFalse(fed.isApproximate, "rate \(rate)")
+            plain.stages.removeAll { $0.kind == N60_STAGE_EXTERNAL.rawValue }
+            let without = try await AuditionSideAnalyser.analyse(spec: plain)
+            XCTAssertEqual(fed.powerRatio, without.powerRatio, accuracy: 1e-9)
+            let racked = try await AuditionSideAnalyser.analyse(spec: try fedSpec(rate: rate, volume: 0.5, authorised: false, innerRack: true))
+            XCTAssertTrue(racked.isApproximate, "rate \(rate)")
+        }
+    }
+
+    // MARK: Export (G174)
+
+    func testAnExportNamesTheRackAndTheFeedAndRendersTheSame() throws {
+        for rate in Self.rates {
+            let feed = try fedSpec(rate: rate, volume: 1, authorised: true, innerRack: false)
+            let named = FilterExportPlan(spec: feed).exclusions
+            XCTAssertTrue(named.contains { $0.name == "Quiet Zone feed" && $0.neverExported }, "\(named.map(\.name))")
+            XCTAssertFalse(named.contains { $0.name == "Audio Unit rack" }, "no rack is loaded")
+            let inside = FilterExportPlan(spec: try fedSpec(rate: rate, volume: 1, authorised: true, innerRack: true)).exclusions
+            XCTAssertTrue(inside.contains { $0.name == "Audio Unit rack" }, "\(inside.map(\.name))")
+
+            // Multichannel: the rack runs ahead of the graph, which does not show it.
+            var c = UnifiedGraphConfiguration(sampleRate: rate, lanes: [UnifiedGraphLane(), UnifiedGraphLane()])
+            c.bassManagement = UnifiedGraphBassManagement(
+                crossoverHz: 80, redirectDB: UnifiedGraphBassManagement.twoMainMeanRedirectDB, subwoofers: [UnifiedGraphSubwoofer()])
+            let published = try c.makeSpec()
+            let without = FilterExportPlan(spec: published)
+            let with = FilterExportPlan(spec: SignalPathModel.effectiveSpec(
+                published: published, rack: SignalPathRack(latencyFrames: 64, channelCount: 2)))
+            XCTAssertFalse(without.exclusions.contains { $0.name == "Audio Unit rack" })
+            XCTAssertEqual(with.exclusions.filter { $0.name == "Audio Unit rack" }.count, 1)
+            XCTAssertEqual(with.renderSpec, without.renderSpec, "naming the rack changes no exported filter")
         }
     }
 

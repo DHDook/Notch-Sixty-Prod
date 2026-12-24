@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""E38 S42 (G167, G168): the Output headroom estimate against rendered peaks, acoustic reference lab at the eight standard rates.
+"""E38 S42 and S45 (G167, G168, G173): the Output headroom estimate against rendered peaks, acoustic reference lab at the eight standard rates.
 
 Builds the production core (C++20) with e38_headroom_probe.cpp.
 way:    a crossover output fed by two programmes with trims g0 and g1, plus a Quiet Zone feed. Independent model, all in phase at
@@ -9,8 +9,10 @@ silent: a room treatment on a side with no programme of its own. The treatment's
         the low rate, one down and one up) and its filter |E| = |sin(pi f / fsLow)| are worked out here again, and the render must
         match that within 0.3 dB up to 1,050 Hz. No rendered tone may pass the estimate, and the estimate is at most the EQ's
         12 dB times the filter's highest value, 1.
+narrow: a +12 dB boost of Q 4 to 20 halfway between two points of the estimate's 1/48-octave grid. The boost (RBJ peaking filter,
+        worked out here) is 12 dB at its centre: estimate and render must both read that within 0.02 dB.
 """
-from math import cos, log10, pi, sin, sqrt
+from math import cos, log10, log2, pi, sin, sqrt
 from pathlib import Path
 import re
 import shutil
@@ -91,6 +93,15 @@ def main():
     ways, silents = [r for r in rows if r[0] == "way"], [r for r in rows if r[0] == "silent"]
     require(len(ways) == len(RATES) * len(TRIMS) and len(silents) == len(RATES) * len(TONES), "unexpected row count")
     require({int(r[1]) for r in ways} == set(RATES) == {int(r[1]) for r in silents}, "a rate is missing")
+    narrows = [r for r in rows if r[0] == "narrow"]
+    require(len(narrows) == len(RATES) * 9 and {int(r[1]) for r in narrows} == set(RATES), "narrow rows are missing")
+    require({int(r[3]) for r in narrows} == {4, 10, 20}, "a Q is missing")
+    for _, rate, hz, q, estimate, rendered in narrows:
+        steps = 48 * log2(float(hz) / 10)
+        require(abs(steps - round(steps - 0.5) - 0.5) < 1e-3, "%s Hz is not between two grid points" % hz)
+        want = db(peaking_gain(float(hz), int(rate), float(hz), 12, float(q)))
+        for name, value in (("estimate", float(estimate)), ("render", float(rendered))):
+            require(abs(value - want) < 0.02, "%s Hz, boost at %s Hz Q %s: %s %.3f dB, model %.3f" % (rate, hz, q, name, value, want))
     worst = 0.0
     for _, rate, case, estimate, rendered in ways:
         g0, g1 = TRIMS[int(case)]
@@ -109,7 +120,7 @@ def main():
         require(rendered <= estimate, "%s Hz tone %s: rendered %.3f dB passes the estimate %.3f" % (rate, tone, rendered, estimate))
         require(estimate <= 12.01, "%s Hz: the estimate %.3f dB is more than the bound" % (rate, estimate))
     print("headroom estimate: crossover output with Quiet Zone within %.2g dB of the model and the render; treatment on a silent "
-          "side never above the estimate (closest %.1f dB), %d rates" % (worst, closest, len(RATES)))
+          "side never above the estimate (closest %.1f dB); narrow boosts within 0.02 dB; %d rates" % (worst, closest, len(RATES)))
 
 
 if __name__ == "__main__":
