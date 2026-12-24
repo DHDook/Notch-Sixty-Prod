@@ -12,6 +12,10 @@ final class OutputSampleRatePickerModel {
     private(set) var current: Double?
     private(set) var error: String?
     private(set) var isSetting = false
+    /// E30 G48: an undo refused because another change was still running. Kept when that change ends, unlike `error`.
+    private(set) var undoNotice: String?
+    /// What the Dashboard's row shows.
+    var message: String? { error ?? undoNotice }
 
     @ObservationIgnored private let controller: any OutputSampleRateControlling
     @ObservationIgnored private var deviceID: AudioDeviceID?
@@ -42,6 +46,7 @@ final class OutputSampleRatePickerModel {
         generation += 1  // a set still in flight for the old device is dropped when it finishes
         isSetting = false
         error = nil
+        undoNotice = nil
         requested = nil
         defer { history.observeLiveChange() }
         guard let newID else { rates = []; current = nil; return }
@@ -74,7 +79,11 @@ final class OutputSampleRatePickerModel {
         guard route != nil else { return }
         joinsUndo = true
         history.configure(undoManager: undoManager, live: { [weak self] in self?.current ?? nil }, applyAsync: { [weak self] rate in
-            guard let self, let rate, let route, let deviceID, !isSetting else { throw OutputSampleRateError.busy }
+            guard let self, let rate, let route, let deviceID else { throw OutputSampleRateError.busy }
+            guard !isSetting else {
+                undoNotice = "The undo was not done, because the sample rate was still changing."
+                throw OutputSampleRateError.busy
+            }
             begin(rate)
             try await run(rate, deviceID: deviceID, through: route, undoingFrom: nil)
         })
@@ -111,6 +120,7 @@ final class OutputSampleRatePickerModel {
     private func begin(_ rate: Double) {
         isSetting = true
         error = nil
+        undoNotice = nil
         requested = rate
     }
 

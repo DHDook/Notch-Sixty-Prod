@@ -688,6 +688,7 @@ struct ProductionRootView: View {
             ProductionMetersView(
                 engine: engine,
                 assistant: product.headroomAssistant,
+                startPlayback: { try await product.startProcessing() },
                 requestedPage: navigation.requestedMetersPage,
                 onPageRequestTaken: { navigation.requestedMetersPage = nil },
                 overload: product.overloadStepDown

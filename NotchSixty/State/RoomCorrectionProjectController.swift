@@ -317,6 +317,9 @@ final class RoomCorrectionProjectController: ObservableObject {
     @Published var seatPresetInProgress = false
     /// The snapshot hash of each preset design already asked for (designs never change once stored).
     var seatPresetHashes: [UUID: String] = [:]
+    /// E30 G41: what the saved snapshots name, and the watch on their list. Set by `connectSnapshots`.
+    var snapshotCorrectionNames: () -> SnapshotCorrectionNames = { SnapshotCorrectionNames() }
+    var snapshotListObservation: AnyCancellable?
     /// The selected system's project read from disk while the page holds none, with its file's date (main actor reads).
     var seatPresetStoredProject: (fileDate: Date, project: RoomCorrectionProject)?
     /// E30 S3: the live system's context, stamped on each new design while `e30.everyday` is on. Set by `ProductController`.
@@ -425,6 +428,8 @@ final class RoomCorrectionProjectController: ObservableObject {
             lastGeneratedTargetReport = nil
             refreshSelectedDesignVerification(in: loaded)
             lastErrorDescription = nil
+            // Next turn: a backup restore puts the projects back before the snapshots that name their designs.
+            Task { @MainActor [weak self] in self?.dropUnnamedSnapshotDesigns() }
             return
         }
 
@@ -869,6 +874,7 @@ final class RoomCorrectionProjectController: ObservableObject {
             measurementContext: design.measurementContext
         )
         let preset = seatPresetsEnabled ? current.seatPresets?.first { $0.designID == design.id } : nil
+        if everydayEnabled, design.effectiveKind != .timingOnly { summary.designStrength = design.parameters.strength ?? 1 }
         summary.seatPresetID = preset?.id
         summary.seatPresetName = preset?.name
         return summary
@@ -994,6 +1000,7 @@ final class RoomCorrectionProjectController: ObservableObject {
         }
         if design.effectiveKind.isLaneKind {
             try deployLaneDesign(design)
+            adoptStrength(of: design)
             return
         }
         let report = try verification(for: design)
@@ -1012,6 +1019,7 @@ final class RoomCorrectionProjectController: ObservableObject {
             calibrationSummary: summary
         )
         lastErrorDescription = nil
+        adoptStrength(of: design)
     }
 
     func selectDesign(id: UUID, modifiedAt: Date = Date()) throws {
@@ -1030,6 +1038,7 @@ final class RoomCorrectionProjectController: ObservableObject {
             throw RoomCorrectionProjectControllerError.designNotFound(id)
         }
         updated.designs.removeAll { $0.id == id }
+        updated.snapshotDesigns?.removeAll { $0.designID == id }
         if updated.selectedDesignID == id { updated.selectedDesignID = nil }
         updated.modifiedAt = modifiedAt
         try persistAndPublish(updated)

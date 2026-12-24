@@ -11,6 +11,23 @@ extension AudioIOEngine {
         return seatLevel.calibrations[uid]
     }
 
+    /// The stored offset, when it holds for what plays now. It was measured with the selected output's volume alone, so it says
+    /// nothing while other outputs with volumes of their own play too (G11).
+    var usableSeatOffsetDB: Double? { otherSetupOutputs.isEmpty ? seatLevelCalibration?.usableOffsetDB : nil }
+
+    nonisolated static let severalOutputsSeatLevelNote =
+        "This setup plays to several outputs, each with a volume of its own, so the level at your seat cannot be followed."
+
+    /// Why a stored seat level is not shown on the Loudness card; nil when it is, or there is none (G11, G12).
+    func seatLevelHiddenNote(outputLUFS: Double?, wide: Bool) -> String? {
+        guard seatLevelCalibration?.usableOffsetDB != nil else { return nil }
+        if usableSeatOffsetDB == nil { return Self.severalOutputsSeatLevelNote }
+        if seatDeviceVolumeDB == nil { return "The level at your seat is not shown: this output does not report its volume in decibels." }
+        if masterVolumeConfiguration.muted { return nil }
+        guard wide, outputLUFS == nil else { return nil }
+        return "The level at your seat needs the output loudness, which is not measured for this routing."
+    }
+
     /// The selected output's own volume in dB; nil when it does not report one.
     var seatDeviceVolumeDB: Double? {
         guard let volume = seatLevel.deviceVolume, volume.outputUID == selectedOutputDevice?.uid else { return nil }
@@ -18,12 +35,15 @@ extension AudioIOEngine {
     }
 
     /// True when the contour can use Calibrated Level on the selected output now.
-    var calibratedLevelSourceAvailable: Bool { seatLevelCalibration?.usableOffsetDB != nil && seatDeviceVolumeDB != nil }
+    var calibratedLevelSourceAvailable: Bool { usableSeatOffsetDB != nil && seatDeviceVolumeDB != nil }
 
     /// Says why a stored Calibrated Level setting plays as System Volume; nil when it does not, or with the flag off.
     var calibratedLevelFallbackNote: String? {
         guard seatLevel.isEnabled, dynamicsConfiguration.loudnessContour.levelSource == .calibrated,
               !calibratedLevelSourceAvailable else { return nil }
+        if seatLevelCalibration?.usableOffsetDB != nil, usableSeatOffsetDB == nil {
+            return Self.severalOutputsSeatLevelNote + " System Volume is used instead of Calibrated Level."
+        }
         return "Calibrated Level needs a level stored for this output in the Level step of system setup. System Volume is used until then."
     }
 
@@ -75,7 +95,7 @@ extension AudioIOEngine {
     /// stage's own master gain, so only the device's volume counts here. A wide graph applies the software volume after the
     /// graph, so it counts here too (silence: minus infinity, the core's 0 dB). Mute changes nothing: it is silent either way.
     func seatProgrammeLevelDB(wide: Bool) -> Double? {
-        guard let offset = seatLevelCalibration?.usableOffsetDB, let deviceDB = seatDeviceVolumeDB else { return nil }
+        guard let offset = usableSeatOffsetDB, let deviceDB = seatDeviceVolumeDB else { return nil }
         var volume = deviceDB
         if wide, masterVolumeCapabilities.controlMode == .softwareDSP {
             volume += MasterVolumeConfiguration.softwareTaperDB(forLevel: masterVolumeConfiguration.level) ?? -.infinity
@@ -98,7 +118,7 @@ extension AudioIOEngine {
     /// The estimated level at the seat for Meters; nil hides it (flag off, no usable calibration, muted, volume or loudness
     /// unknown). `outputLUFS` is the short-term loudness at the output, which already holds the software volume.
     func estimatedSeatLevelDB(outputLUFS: Double?) -> Double? {
-        guard let outputLUFS, let offset = seatLevelCalibration?.usableOffsetDB, let deviceDB = seatDeviceVolumeDB,
+        guard let outputLUFS, let offset = usableSeatOffsetDB, let deviceDB = seatDeviceVolumeDB,
               !masterVolumeConfiguration.muted else { return nil }
         let level = n60_measure_seat_level_db(offset, outputLUFS, deviceDB)
         return level.isFinite ? level : nil

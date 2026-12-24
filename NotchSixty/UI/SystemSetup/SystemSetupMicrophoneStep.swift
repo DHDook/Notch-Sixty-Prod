@@ -58,8 +58,13 @@ struct SystemSetupMicrophoneStep: View {
                 Button("Raise") { model.raiseLevel() }.disabled(model.level.atCeiling || model.autoLevelRunning)
                 Spacer()
                 if let reading = monitor.reading {
-                    Text("\(reading.slowDB, specifier: "%.1f") dB(C)").monospacedDigit()
+                    Text(Self.meterText(reading.slowDB, calibrated: monitor.isCalibrated)).monospacedDigit()
+                        .accessibilityIdentifier("setup.level.meter")
                 }
+            }
+            if monitor.reading != nil, !monitor.isCalibrated {
+                Text(Self.uncalibratedNote).font(DesignType.caption.font).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             HStack {
                 if model.autoLevelRunning {
@@ -86,6 +91,14 @@ struct SystemSetupMicrophoneStep: View {
         }
         .onDisappear { monitor.stop(); model.stopNoise() }
     }
+
+    /// E30 G9: dB(C) only once the microphone has an absolute calibration; until then the meter reads its digital level.
+    static func meterText(_ slowDB: Double, calibrated: Bool) -> String {
+        String(format: "%.1f ", slowDB) + (calibrated ? SystemSetupTerm.dBC : .dBFS).technicalName
+    }
+
+    static let uncalibratedNote = "The microphone is not calibrated, so the meter shows its digital level (dBFS), not the "
+        + "loudness in the room. It does not reach \(Int(SystemSetupLevelPlan.targetSPLdBC)): set a comfortable level by ear or with a sound level meter."
 
     /// E12 S29: the microphone's calibration file is imported here, not in a tab the sheet blocks.
     private var calibrationFile: some View {

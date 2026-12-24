@@ -35,6 +35,21 @@ final class PlaybackAdaptationPageTests: XCTestCase {
         func discardBufferedFrames() {}
     }
 
+    /// A quiet room: low steady noise, a poll's worth at each read.
+    private final class QuietRoomMonitor: AmbientMonitorTransporting {
+        let sampleRate = 48_000.0
+        private var seed: UInt32 = 1
+        func start() throws {}
+        func stop() {}
+        func readAvailableFrames(maximumFrames: Int) throws -> [Float] {
+            (0..<min(maximumFrames, 12_000)).map { _ in
+                seed = seed &* 1_664_525 &+ 1_013_904_223
+                return (Float(seed >> 8) / Float(1 << 23) - 1) * 0.001
+            }
+        }
+        func discardBufferedFrames() {}
+    }
+
     private struct Rig {
         var engine: AudioIOEngine
         var profiles: ProductProfileController
@@ -51,13 +66,13 @@ final class PlaybackAdaptationPageTests: XCTestCase {
     }
 
     /// A production controller stack on temporary storage. Reusing `root` is a relaunch.
-    private func makeRig(root: URL? = nil, guided: Bool = true) -> Rig {
+    private func makeRig(root: URL? = nil, guided: Bool = true, engine given: AudioIOEngine? = nil, quietRoom: Bool = false) -> Rig {
         let root = root ?? {
             let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
             addTeardownBlock { try? FileManager.default.removeItem(at: url) }
             return url
         }()
-        let engine = AudioIOEngine()
+        let engine = given ?? AudioIOEngine()
         let profiles = ProductProfileController(engine: engine, storageURL: root.appendingPathComponent("profiles.json"))
         let calibration = RoomCorrectionCalibrationController(
             engine: engine, inputCatalog: InputCatalog(devices: [microphone("mic"), microphone("mic2")]),
@@ -69,7 +84,7 @@ final class PlaybackAdaptationPageTests: XCTestCase {
             store: RoomCorrectionProjectStore(rootDirectory: root.appendingPathComponent("rc", isDirectory: true)))
         let ambient = AmbientCompensationController(
             engine: engine, profiles: profiles, microphone: calibration, projects: projects,
-            transportFactory: { _, _ in SilentMonitor() })
+            transportFactory: { _, _ in quietRoom ? QuietRoomMonitor() as any AmbientMonitorTransporting : SilentMonitor() })
         ambient.guidedBaselineEnabled = guided
         let quietZone = ActiveQuietZoneController(engine: engine, profiles: profiles, ambient: ambient)
         return Rig(engine: engine, profiles: profiles, calibration: calibration, projects: projects, ambient: ambient,
@@ -249,6 +264,64 @@ final class PlaybackAdaptationPageTests: XCTestCase {
         XCTAssertEqual(rig.profiles.selectedSystemProfile?.state.ambientCompensation?.quietBaseline, record,
                        "stored with the Playback System")
         XCTAssertFalse(rig.ambient.guidedQuietBaselineRunning)
+    }
+
+    /// G2: the whole path, from the button's action through the monitor's own polls and the playback reference of a running
+    /// session. A paused player passes, one that plays ends the check.
+    func testTheGuidedCheckReadsTheRealPollsAndThePlaybackReference() async throws {
+        struct Outputs: OutputDeviceCataloging {
+            let device = AudioOutputDevice(
+                deviceID: 41, uid: "dac", name: "DAC", nominalSampleRate: 48_000,
+                availableSampleRateRanges: [AudioSampleRateRange(minimum: 8_000, maximum: 384_000)], outputChannelCount: 2)
+            func outputDevices() throws -> [AudioOutputDevice] { [device] }
+        }
+        for amplitude in [0, 0.4] {
+            let engine = AudioIOEngine(deviceCatalog: Outputs())
+            _ = try engine.refreshOutputDevices()
+            try engine.selectOutput(uid: "dac")
+            let session = try CoreAudioTransportSession(testingSelectedOutput: try XCTUnwrap(engine.selectedOutputDevice), sampleRate: 48_000)
+            session.markIOStartedForTesting()
+            try engine.installTestingStereoSession(session)
+            let bridge = try XCTUnwrap(session.bridgeForTesting)
+            N60RealtimeAudioBridgeSetOutputGain(bridge, 1)
+            N60RealtimeAudioBridgeConfigureOutputGate(bridge, 0, 0)
+            let rig = makeRig(engine: engine, quietRoom: true)
+            XCTAssertEqual(engine.lifecycleState, .running)
+            try rig.ambient.beginGuidedQuietBaseline()
+            defer { rig.ambient.stopMonitoring(); session.stop(fadeOut: false) }
+            var position = 0
+            for _ in 0..<1_500 where rig.ambient.guidedQuietBaselineRunning {
+                for _ in 0..<4 { play(256, amplitude: amplitude, position: &position, through: bridge) }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            if amplitude > 0 {
+                XCTAssertEqual(rig.ambient.baselineCapture, .refused(.playing))
+                XCTAssertNil(rig.ambient.storedQuietBaseline)
+            } else {
+                XCTAssertNotNil(rig.ambient.storedQuietBaseline, "\(rig.ambient.baselineCapture)")
+            }
+        }
+    }
+
+    /// One capture and one output callback, as Core Audio would make them.
+    private func play(_ frames: Int, amplitude: Double, position: inout Int, through bridge: OpaquePointer) {
+        var input = (0..<frames).flatMap { i -> [Float] in
+            let v = Float(amplitude * sin(2 * .pi * 1_000 * Double(position + i) / 48_000))
+            return [v, v]
+        }
+        position += frames
+        var output = [Float](repeating: 0, count: frames * 2)
+        input.withUnsafeMutableBytes { inBytes in
+            output.withUnsafeMutableBytes { outBytes in
+                var inList = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+                    mNumberChannels: 2, mDataByteSize: UInt32(inBytes.count), mData: inBytes.baseAddress))
+                var outList = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+                    mNumberChannels: 2, mDataByteSize: UInt32(outBytes.count), mData: outBytes.baseAddress))
+                var stamp = AudioTimeStamp()
+                _ = N60CaptureIOProc(0, &stamp, &inList, &stamp, &outList, &stamp, UnsafeMutableRawPointer(bridge))
+                _ = N60OutputIOProc(0, &stamp, &inList, &stamp, &outList, &stamp, UnsafeMutableRawPointer(bridge))
+            }
+        }
     }
 
     func testGuidedBaselineIsRefusedWhilePlaying() throws {
@@ -456,5 +529,33 @@ final class PlaybackAdaptationPageTests: XCTestCase {
         }
         XCTAssertNil(modePicker(hosted(link: {})), "the page owns the mode picker when the flag is on")
         XCTAssertNotNil(modePicker(hosted(link: nil)), "flag off keeps today's picker")
+    }
+
+    // MARK: The real buttons (G1)
+
+    func testClickingMeasureQuietRoomStartsTheGuidedCheckAndCancelStopsIt() throws {
+        let rig = makeRig()
+        let hosted = page(rig, size: CGSize(width: 1_280, height: 1_400))
+        XCTAssertFalse(rig.ambient.guidedQuietBaselineRunning)
+        hosted.click(hosted.drawnControls[1])
+        XCTAssertTrue(rig.ambient.guidedQuietBaselineRunning, "Measure Quiet Room")
+        hosted.settle()
+        hosted.click(hosted.drawnControls[1])
+        XCTAssertFalse(rig.ambient.guidedQuietBaselineRunning, "Cancel")
+    }
+
+    func testClickingOpenPlaybackAdaptationOpensThePage() {
+        let rig = makeRig()
+        var opened = 0
+        let page = HostedPage(
+            ProductionActiveAcousticsWorkspace(
+                engine: rig.engine, ambient: rig.ambient, quietZone: rig.quietZone,
+                adaptiveQuietZone: AdaptiveQuietZoneShadow(quietZone: rig.quietZone, ambient: rig.ambient),
+                feedForwardSurvey: QuietZoneFeedForwardSurveyController(quietZone: rig.quietZone, calibration: rig.calibration),
+                feedForwardShadow: QuietZoneFeedForwardShadow(), feedForwardArming: nil, mimoTreatment: nil,
+                microphone: rig.calibration, projects: rig.projects, openPlaybackAdaptation: { opened += 1 }),
+            size: CGSize(width: 1_280, height: 2_400))
+        page.click(page.drawnControls[1])
+        XCTAssertEqual(opened, 1)
     }
 }

@@ -5,7 +5,7 @@ import SwiftUI
 
 /// Why the level cannot be stored yet, in the order the section asks for things.
 enum SeatLevelCaptureBlock: Equatable {
-    case noMicrophone, notCalibrated, amplifierNotConfirmed, noiseStopped, bassOnlyChannel, volumeUnknown, settling, noReading
+    case noMicrophone, notCalibrated, amplifierNotConfirmed, noiseStopped, bassOnlyChannel, volumeUnknown, severalOutputs, settling, noReading
 
     var text: String {
         switch self {
@@ -16,6 +16,7 @@ enum SeatLevelCaptureBlock: Equatable {
         case .noiseStopped: "Play the noise at a comfortable listening level."
         case .bassOnlyChannel: "Choose a full-range channel, or All channels without the bass-only channel."
         case .volumeUnknown: "This output does not report its volume in decibels, so the level at your seat cannot be followed."
+        case .severalOutputs: AudioIOEngine.severalOutputsSeatLevelNote
         case .settling: "Waiting for a steady reading…"
         case .noReading: "The meter is not reading yet."
         }
@@ -138,6 +139,7 @@ final class SeatLevelSetupModel: ObservableObject {
         guard input != nil else { return .noMicrophone }
         guard monitor.absoluteCalibration?.input == input else { return .notCalibrated }
         guard amplifierVolumeFixed else { return .amplifierNotConfirmed }
+        guard engine.otherSetupOutputs.isEmpty else { return .severalOutputs }
         guard engine.seatDeviceVolumeDB != nil else { return .volumeUnknown }
         guard model.noiseIsPlaying else { return .noiseStopped }
         guard !isBassOnly else { return .bassOnlyChannel }

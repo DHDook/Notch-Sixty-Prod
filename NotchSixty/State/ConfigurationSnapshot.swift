@@ -78,6 +78,7 @@ enum ConfigurationSnapshotHash {
         case nil: break
         }
         return resolve(reference, among: [engine.roomCorrectionConfiguration] + profiles.systemProfiles.map(\.state.roomCorrection))
+            ?? profiles.snapshotDesignLookup?(reference)
     }
 
     static func hash(_ configuration: RoomCorrectionConfiguration) -> String {

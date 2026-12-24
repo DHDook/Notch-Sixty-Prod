@@ -461,11 +461,10 @@ extension RoomCorrectionProjectController {
         var refused: SeatPresetSnapshotMatch?
         if let source = selectedSystemProject() {
             let sourceID = magnitudeSourceID(of: source)
-            for preset in source.seatPresets ?? [] {
+            // E30 G41: also the designs of an earlier strength that a snapshot still names, as the preset was then.
+            for preset in (source.seatPresets ?? []) + (source.snapshotDesigns ?? []).compactMap(\.preset) {
                 guard let design = source.designs.first(where: { $0.id == preset.designID }),
-                      let configuration = design.deploymentConfiguration else { continue }
-                let hash = seatPresetHashes[design.id] ?? ConfigurationSnapshotHash.hash(configuration)
-                seatPresetHashes[design.id] = hash
+                      let configuration = design.deploymentConfiguration, let hash = snapshotHash(of: design) else { continue }
                 guard isNamed(configuration, hash: hash) else { continue }
                 var reasons = plays ? [] : source.measurementReasons(preset, sourceID: sourceID)
                 if !plays, everydayEnabled, system?.roomCorrection.enabled != false,
@@ -530,7 +529,7 @@ extension RoomCorrectionProjectController {
 
     /// The selected Playback System's project, loaded when the page has not been opened yet; never another system's.
     func selectedSystemProject() -> RoomCorrectionProject? {
-        guard seatPresetsEnabled, let system = profiles.selectedSystemProfile else { return nil }
+        guard seatPresetsEnabled || everydayEnabled, let system = profiles.selectedSystemProfile else { return nil }
         if let project, project.playbackSystemID == system.id { return project }
         guard let id = system.state.roomCorrectionCalibration?.projectID, let stored = storedProject(id),
               stored.playbackSystemID == system.id else { return nil }
@@ -760,7 +759,7 @@ extension ProductProfileController {
 
 extension RoomCorrectionDesign {
     /// The configuration a deploy of this design installs, or nil when it has none.
-    fileprivate var deploymentConfiguration: RoomCorrectionConfiguration? {
+    var deploymentConfiguration: RoomCorrectionConfiguration? {
         if effectiveKind.isLaneKind {
             return laneInstall.map { RoomCorrectionConfiguration(enabled: true, lanes: $0) }
         }

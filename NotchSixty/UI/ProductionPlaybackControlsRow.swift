@@ -69,7 +69,7 @@ struct ProductionPlaybackControlsRow: View {
                 }
             }
             if FeatureFlags().isEnabled(.everyday) { rateNotices }
-            if let rateError = rateModel.error {
+            if let rateError = rateModel.message {
                 Label(rateError, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                     .accessibilityIdentifier("dashboard.rateError")
             }

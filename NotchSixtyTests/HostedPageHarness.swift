@@ -50,7 +50,7 @@ final class HostedPage {
         settle()
     }
 
-    deinit { MainActor.assumeIsolated { window.contentView = nil } }
+    deinit { MainActor.assumeIsolated { window.orderOut(nil); window.contentView = nil } }
 
     /// Lays the page out and runs the main run loop long enough for state changes to reach the AppKit controls.
     func settle(_ seconds: TimeInterval = 0.35) {
@@ -170,6 +170,50 @@ final class HostedPage {
         if let button = b as? NSButton { button.performClick(nil) } else { _ = b.sendAction(b.action, to: b.target) }
         settle()
         return true
+    }
+
+    // MARK: Clicking what SwiftUI draws itself (E30 S7)
+
+    /// SwiftUI draws glass buttons, check boxes and menu pickers itself, so they are no `controls`. Each still has a focus-ring
+    /// view with its laid-out frame, in view order, and a real click on it works once the window is on screen.
+    var drawnControls: [NSView] {
+        func walk(_ v: NSView) -> [NSView] {
+            (String(describing: type(of: v)).contains("FocusRing") ? [v] : []) + v.subviews.flatMap(walk)
+        }
+        return walk(hosting)
+    }
+
+    func frame(_ view: NSView) -> CGRect { view.convert(view.bounds, to: hosting) }
+
+    /// Clicks the middle of `view`. Not for a menu picker: its menu would wait for the user.
+    func click(_ view: NSView) {
+        show()
+        let middle = view.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+        drag(from: middle, to: middle)
+    }
+
+    /// Puts the window on screen, almost transparent. macOS may make it smaller to fit, which moves what is in it.
+    private func show() {
+        guard !window.isVisible else { return }
+        window.alphaValue = 0.02
+        window.orderFrontRegardless()
+        settle()
+    }
+
+    /// Presses at one window point and lets go at another (a slider).
+    func drag(from start: CGPoint, to end: CGPoint) {
+        show()
+        func send(_ type: NSEvent.EventType, _ point: CGPoint) {
+            guard let event = NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+                pressure: type == .leftMouseUp ? 0 : 1) else { return }
+            window.sendEvent(event)
+        }
+        send(.leftMouseDown, start)
+        if start != end { send(.leftMouseDragged, end) }
+        send(.leftMouseUp, end)
+        settle()
     }
 
     // MARK: Reading

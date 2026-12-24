@@ -188,7 +188,8 @@ final class OverloadStepDownUITests: XCTestCase {
         for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {
             let page = HostedPage(
                 ProductionMetersView(
-                    engine: engine, assistant: product.headroomAssistant, requestedPage: .transport, overload: coordinator),
+                    engine: engine, assistant: product.headroomAssistant, startPlayback: { try await product.startProcessing() },
+                    requestedPage: .transport, overload: coordinator),
                 size: size)
             for control in page.controls {
                 let frame = control.view.convert(control.view.bounds, to: page.hosting)
@@ -203,7 +204,7 @@ final class OverloadStepDownUITests: XCTestCase {
         let product = ProductController(audioEngine: engine)
         let (coordinator, _, _) = make(enabled: false)
         let page = HostedPage(
-            ProductionMetersView(engine: engine, assistant: product.headroomAssistant, requestedPage: .transport, overload: coordinator),
+            ProductionMetersView(engine: engine, assistant: product.headroomAssistant, startPlayback: { try await product.startProcessing() }, requestedPage: .transport, overload: coordinator),
             size: CGSize(width: 1_280, height: 800))
         XCTAssertNil(page.controls.first { $0.searchText.contains("Restore all") })
     }

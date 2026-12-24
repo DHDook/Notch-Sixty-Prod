@@ -763,7 +763,7 @@ final class SetupCommitTests: XCTestCase {
             quiet.level = 0.2
             try app.engine.setMasterVolumeLevel(0.2)
             _ = try app.engine.restoreSystemVolume(now)
-            app.engine.volumeSafety.switchToUndo = (quiet, now)
+            app.engine.volumeSafety.switchToUndo = .init(before: quiet, restored: now, reported: now)
             _ = await profiles.commit(Self.change { $0.group = .captured(Self.group(["dac", "gone"])) })
             XCTAssertEqual(app.engine.masterVolumeConfiguration.level, 0.6, accuracy: 1e-9, "a refused change starts nothing")
             app.engine.transport.buildTransportInterceptorForTesting = { _ in throw UnroutedBuild() }
@@ -833,7 +833,7 @@ final class SetupCommitTests: XCTestCase {
             let systemID = try XCTUnwrap(app.profiles.selectedSystemProfileID)
             app.profiles.setSelectedSystemCorrectionStrength(0.5)
             app.profiles.strengthUnsettled[systemID] = .init(
-                changeID: UUID(), settled: 0.8, restores: app.profiles.correctionRestoreCount)
+                changeID: UUID(), settled: 0.8, restores: app.profiles.correctionRestores[systemID, default: 0])
             if refusedAtOnce {
                 var refused = false  // once: the way back works
                 app.engine.transport.setupWriteObserverForTesting = { step in
