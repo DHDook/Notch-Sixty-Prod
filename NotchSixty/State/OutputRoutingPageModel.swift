@@ -47,16 +47,23 @@ final class OutputRoutingPageModel: ObservableObject {
     /// E39 S3: edits to the wiring waiting for Apply, by way. Nothing is stored until `applyConnections()`.
     @Published private(set) var draft: [UUID: PhysicalOutputEndpoint] = [:]
 
+    /// E39 S6g (G97): a tweeter's high-pass would drop by more than an octave; the page asks, `confirmLowering` stores it.
+    @Published var pendingLowering: HighPassLowering?
+    private var unconfirmed: (shown: OutputSetupDocument?, next: OutputSetupDocument, stored: () -> Void)?
+
     private let load: () -> OutputSetupDocument?
     private let store: (OutputSetupDocument) throws -> Void
+    private let confirmedStore: ((OutputSetupDocument) throws -> Void)?
     private let legacy: () -> LegacyRoutingNotice?
 
     init(
         load: @escaping () -> OutputSetupDocument?, store: @escaping (OutputSetupDocument) throws -> Void,
+        confirmedStore: ((OutputSetupDocument) throws -> Void)? = nil,
         legacy: @escaping () -> LegacyRoutingNotice? = { nil }
     ) {
         self.load = load
         self.store = store
+        self.confirmedStore = confirmedStore
         self.legacy = legacy
     }
 
@@ -393,20 +400,41 @@ final class OutputRoutingPageModel: ObservableObject {
     private func fail(_ error: Error) { errorText = error.localizedDescription }
 
     /// Checks the edited document, writes it through the shared store and re-reads it. A refusal leaves the stored
-    /// document as it was and puts the reason in `errorText`.
-    @discardableResult
-    private func commit(_ next: OutputSetupDocument) -> Bool {
-        if let issue = next.issue { fail(issue); return false }
+    /// document as it was and puts the reason in `errorText`. `whenStored` runs once it is stored, also after a question.
+    private func commit(_ next: OutputSetupDocument, whenStored: @escaping () -> Void = {}) {
+        write(next, with: store, whenStored: whenStored)
+    }
+
+    private func write(
+        _ next: OutputSetupDocument, with store: (OutputSetupDocument) throws -> Void, whenStored: @escaping () -> Void
+    ) {
+        if let issue = next.issue { return fail(issue) }
         var stored = false
         do {
             try store(next)
             errorText = nil
             rebuildNotes = []
             stored = true
+        } catch SpeakerSetupRefusal.highPassLowered(let lowering) where confirmedStore != nil {
+            errorText = nil
+            unconfirmed = (load(), next, whenStored)
+            pendingLowering = lowering
         } catch { fail(error) }
         document = load()?.withDetectedChannels(from: devices)
         pruneDraft()
-        return stored
+        if stored { whenStored() }
+    }
+
+    /// The user confirmed. Not when the setup is another one by now (a system switch while the question was open).
+    func confirmLowering() {
+        pendingLowering = nil
+        guard let confirmedStore, let change = unconfirmed else { return }
+        unconfirmed = nil
+        guard load() == change.shown else {
+            errorText = "The setup changed in the meantime, so nothing was stored. Make the change again."
+            return
+        }
+        write(change.next, with: confirmedStore, whenStored: change.stored)
     }
 
     // MARK: Connections (E39 S3)
@@ -480,7 +508,7 @@ final class OutputRoutingPageModel: ObservableObject {
         if let first = connectionIssues.first { return errorText = first.text }
         var next = document
         next.routing = effectiveRouting
-        if commit(next) { draft = [:] }
+        commit(next) { [weak self] in self?.draft = [:] }
     }
 
     // MARK: Old routing (E39 G4)
@@ -511,9 +539,9 @@ final class OutputRoutingPageModel: ObservableObject {
                     next.group.members[index].channelsInUse = Int(endpoint.channelIndex) + 1
                 }
             }
-            if commit(next) {
-                draft = [:]
-                rebuildNotes = rebuilt.notes
+            commit(next) { [weak self] in
+                self?.draft = [:]
+                self?.rebuildNotes = rebuilt.notes
             }
         } catch { fail(error) }
     }

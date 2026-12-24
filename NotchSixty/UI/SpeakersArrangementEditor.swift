@@ -73,6 +73,9 @@ final class SpeakersArrangementEditorModel: ObservableObject, SpeakerArrangement
     private weak var calibration: MultichannelCalibrationController?
     private var calibrationWatch: AnyCancellable?
     @Published private(set) var speakerChoices = SystemSetupSpeakerChoices()
+    /// E39 S6g (G97): the choices wait here while the card asks about a tweeter's high-pass.
+    @Published var pendingLowering: HighPassLowering?
+    private var choicesToConfirm: SystemSetupSpeakerChoices?
     @Published private(set) var arrangement: SystemArrangement?
     @Published var message: String?
     private var isLoading = false
@@ -95,6 +98,8 @@ final class SpeakersArrangementEditorModel: ObservableObject, SpeakerArrangement
 
     /// Reads the stored arrangement (or derives one from the stored bass settings, as the wizard does).
     func reload() {
+        pendingLowering = nil  // the question was about the settings shown before
+        choicesToConfirm = nil
         isLoading = true
         defer { isLoading = false }
         let snapshot = profiles.captureSystemState()
@@ -208,7 +213,7 @@ final class SpeakersArrangementEditorModel: ObservableObject, SpeakerArrangement
     }
 
     /// Rebuilds the arrangement from the choices and writes it. A refusal puts everything back and says why.
-    private func rebuildAndApply() {
+    private func rebuildAndApply(lowerHighPass: HighPassConsent = .ask) {
         let previousArrangement = arrangement
         let previousChoices = SystemSetupArrangementPlanner.choices(
             from: previousArrangement ?? SystemSetupArrangementPlanner.arrangement(
@@ -232,12 +237,19 @@ final class SpeakersArrangementEditorModel: ObservableObject, SpeakerArrangement
                 arrangement: profiles.selectedSystemProfile?.state.systemArrangement, bass: base.bassManagement))
         do {
             try SystemArrangementApplier.apply(
-                updated, base: base, topologyPreset: topologyPreset, profiles: profiles, engine: engine)
+                updated, base: base, topologyPreset: topologyPreset, profiles: profiles, engine: engine,
+                lowerHighPass: lowerHighPass)
             arrangement = updated
             let layout = speakerChoices.layout
             speakerChoices = SystemSetupArrangementPlanner.choices(from: updated)
             speakerChoices.layout = layout
             message = nil
+        } catch SpeakerSetupRefusal.highPassLowered(let lowering) {
+            // Nothing was written. The page shows what plays until the user has answered (E39 S6g, G97).
+            choicesToConfirm = speakerChoices
+            pendingLowering = lowering
+            message = nil
+            speakerChoices = previousChoices
         } catch {
             message = error.localizedDescription
             restore(base: base, previous: previousArrangement)
@@ -245,6 +257,15 @@ final class SpeakersArrangementEditorModel: ObservableObject, SpeakerArrangement
             speakerChoices = previousChoices
         }
         refreshCrossoverSuggestion()
+    }
+
+    /// The user confirmed the question about the tweeter's high-pass (G87).
+    func confirmLowering() {
+        pendingLowering = nil
+        guard let choices = choicesToConfirm else { return }
+        choicesToConfirm = nil
+        speakerChoices = choices
+        rebuildAndApply(lowerHighPass: .confirmed)
     }
 
     /// Puts the stored bass settings and arrangement back after a refused edit.
@@ -283,6 +304,8 @@ struct SpeakersArrangementEditorCard: View {
         .padding(DesignSpacing.l.pt)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.regularMaterial, in: .rect(cornerRadius: DesignRadius.medium.pt))
+        .highPassLoweringDialog(
+            Binding(get: { model.pendingLowering }, set: { model.pendingLowering = $0 })) { model.confirmLowering() }
         .onChange(of: profiles.selectedSystemProfileID) { _, _ in model.reload(); model.refreshCrossoverSuggestion() }
         .onAppear { model.attach(calibration: calibration) }
     }
