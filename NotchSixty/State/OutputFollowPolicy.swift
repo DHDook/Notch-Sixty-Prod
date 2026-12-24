@@ -22,6 +22,8 @@ enum OutputFollowBlock: String, Equatable, Sendable {
     case hardwareAcceptance
     case measurementCapture
     case engineFailed
+    /// A speaker-setup change is stopping, writing or starting again (E39 S6f, G91).
+    case setupChange
 }
 
 enum OutputFollowPauseReason: Equatable, Sendable {
@@ -99,7 +101,7 @@ struct OutputFollowPolicy: Sendable {
         guard !state.ownDeviceUIDs.contains(uid) else { return .none }
 
         // Excluded states hold the pending default until they end (note 11), in a fixed order.
-        for block in [OutputFollowBlock.safeLaunch, .hardwareAcceptance, .measurementCapture, .engineFailed]
+        for block in [OutputFollowBlock.safeLaunch, .hardwareAcceptance, .measurementCapture, .engineFailed, .setupChange]
         where state.blocks.contains(block) {
             return .defer(.blocked(block))
         }

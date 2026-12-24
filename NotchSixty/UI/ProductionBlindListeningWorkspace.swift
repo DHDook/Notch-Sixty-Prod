@@ -291,6 +291,10 @@ struct ProductionBlindListeningWorkspace: View {
     }
 
     private func play(_ side: BlindFilePlayer.Side, isX: Bool = false) {
+        do { try engine.requireStoredCrossover() } catch {  // E39 S6f (G60): the player never goes through Start
+            errorMessage = error.localizedDescription
+            return
+        }
         engine.takeDeviceFromProcessingOffHold()  // E38 I6: the file player needs the output; a silent session ends first
         guard engine.lifecycleState == .idle, let filePlayer, session?.isComplete == false else { return }
         guard filePlayer.play(side) else {

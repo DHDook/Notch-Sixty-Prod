@@ -18,7 +18,7 @@ extension PlaybackSystemState {
     }
 
     /// The devices this state feeds through a crossover.
-    fileprivate var crossoverDeviceUIDs: Set<String> {
+    var crossoverDeviceUIDs: Set<String> {
         if let legacyCrossover { return Set(legacyCrossover.routes.filter(\.enabled).map(\.destination.deviceUID)) }
         return activeSpeakerRouting.map(ActiveSpeakerFailsafe.crossoverDeviceUIDs) ?? []
     }
@@ -47,6 +47,10 @@ private extension SpeakerOutputBus {
 extension ProductProfileController {
     /// Why playback must not start now, or nil. The engine asks on every way in.
     var storedCrossoverBlock: StoredCrossoverMissingError? {
+        if !missingSetupParts.isEmpty {
+            return StoredCrossoverMissingError(
+                systemName: selectedSystemProfileName, restoreFailure: systemRestoreFailure, missingParts: missingSetupParts)
+        }
         guard let profile = selectedSystemProfile else { return unmappedCrossoverBlock }
         guard storedCrossoverIsMissing(profile.state) else { return nil }
         return StoredCrossoverMissingError(systemName: profile.name, restoreFailure: systemRestoreFailure)
@@ -106,6 +110,13 @@ extension ProductProfileController {
         guard let id = selectedSystemProfileID else { return storedCrossoverBlock?.localizedDescription }
         if case .refused(let reason) = selectSystemProfile(id) { return reason }
         return nil
+    }
+
+    /// E39 S6f (G90): the way out when the missing parts cannot be put back, for example because the system no longer
+    /// loads. The page asks first. A crossover that is missing still refuses every start.
+    func playWithoutMissingParts() {
+        missingSetupParts = []
+        clearError()
     }
 
     /// The Speakers page's way out of a block when the speakers no longer need a crossover. The page asks first.

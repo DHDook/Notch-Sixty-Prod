@@ -51,7 +51,7 @@ extension AudioIOEngine {
         }
         let name = { (uid: String) in outputs.first { $0.uid == uid }?.name ?? uid }
         // The aggregate needs the devices to itself (the same rule as every Lab measurement).
-        _ = MeasurementPlaybackPolicy.stopPlaybackIfRunning(self)
+        _ = try MeasurementPlaybackPolicy.stopPlaybackIfRunning(self)
         let result = try await AggregateOffsetMeasurer.measure(
             sampleRate: rate, masterChannel: masterChannel, satelliteChannel: satelliteChannel,
             inputChannelA: Int(setup.inputChannelA), inputChannelB: Int(setup.inputChannelB),

@@ -127,7 +127,7 @@ struct SpeakersPageEditState: Equatable, Sendable {
         if profileChanges, let profile = target.outputDeviceProfile {
             try profiles.replaceSelectedSystemOutputDeviceProfile(profile)
         }
-        if target.routing != live.routing { try profiles.replaceSelectedSystemSpeakerRouting(target.routing) }
+        if target.routing != live.routing { try profiles.replaceSelectedSystemSpeakerRouting(target.routing, lowerHighPass: .goingBack) }
         if target.arrangement != live.arrangement { try profiles.replaceSelectedSystemArrangement(target.arrangement) }
     }
 }

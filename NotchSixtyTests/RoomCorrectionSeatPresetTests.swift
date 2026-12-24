@@ -641,6 +641,24 @@ final class RoomCorrectionSeatPresetTests: XCTestCase {
         XCTAssertEqual(try projects.store.load(try XCTUnwrap(projects.project?.id)).seatPresets, stored)
     }
 
+    /// A setup change refuses the stored summary, so a rename or removal then is refused whole (E39 S6f).
+    func testRenameAndDeleteWaitForASetupChange() async throws {
+        let rig = try makeRig()
+        let (me, _) = try await makePresets(rig)
+        try await rig.projects.useSeatPreset(id: me.id)
+        let summary = rig.summary
+        rig.engine.transport.setupChangeRunning = true
+        XCTAssertThrowsError(try rig.projects.renameSeatPreset(id: me.id, to: "Armchair"))
+        XCTAssertThrowsError(try rig.projects.deleteSeatPreset(id: me.id))
+        await assertThrows({ try await rig.projects.useSeatPreset(id: rig.projects.seatPresets[1].id) })
+        rig.engine.transport.setupChangeRunning = false
+        XCTAssertEqual(try current(me, rig).name, "Just me")
+        XCTAssertEqual(rig.summary, summary)
+        XCTAssertEqual(rig.projects.seatPresetStatus(try current(me, rig)), .playing)
+        try rig.projects.renameSeatPreset(id: me.id, to: "Armchair")
+        XCTAssertEqual(rig.summary?.seatPresetName, "Armchair")
+    }
+
     func testPresetsBelongToTheirPlaybackSystem() async throws {
         let rig = try makeRig()
         let (me, _) = try await makePresets(rig)
@@ -750,7 +768,7 @@ final class RoomCorrectionSeatPresetTests: XCTestCase {
         XCTAssertEqual(service.store.snapshots.count, count, "no 'Before restoring' is left", line: line)
     }
 
-    /// Snapshots do not carry the strength, so a preset made at another one would play while the slider says otherwise.
+    /// A restore does not put the strength back, so a preset made at another one would play while the slider says otherwise.
     func testASnapshotWithAPresetOfAnotherStrengthIsRefused() async throws {
         for multiDAC in [false, true] {
             flags.setEnabled(multiDAC, for: .multiDAC)
@@ -811,7 +829,7 @@ final class RoomCorrectionSeatPresetTests: XCTestCase {
         let plain = try XCTUnwrap(rig.profiles.selectedSystemProfile?.state)
         var group = plain
         group.systemArrangement = Self.arrangement(devices: ["out", "second"])
-        rig.profiles.putBackSelectedSystem(group)
+        try rig.profiles.storeSelectedSystemState(group)
         let (me, sofa) = try await makePresets(rig)
         try await rig.projects.useSeatPreset(id: sofa.id)
         let saved = snapshots(rig).save(named: "Group")
@@ -819,7 +837,7 @@ final class RoomCorrectionSeatPresetTests: XCTestCase {
         try await rig.projects.useSeatPreset(id: me.id)
         var state = try XCTUnwrap(rig.profiles.selectedSystemProfile?.state)
         state.systemArrangement = nil
-        rig.profiles.putBackSelectedSystem(state)
+        try rig.profiles.storeSelectedSystemState(state)
         let refused = SeatPresetSnapshotMatch.outOfDate(name: "Whole sofa", reasons: ["The speaker arrangement changed."])
         flags.setEnabled(true, for: .multiDAC)
         guard case .current? = rig.projects.seatPresetSnapshotMatch(for: correction, restoring: saved.system) else {
@@ -843,10 +861,10 @@ final class RoomCorrectionSeatPresetTests: XCTestCase {
             var state = try XCTUnwrap(rig.profiles.selectedSystemProfile?.state)
             let plain = state
             state.systemArrangement = Self.arrangement()
-            rig.profiles.putBackSelectedSystem(state)
+            try rig.profiles.storeSelectedSystemState(state)
             try await assertOutOfDate(sofa, rig, says: "The speaker arrangement changed.")
             assertRestoreRefused(service, saved.id, rig, says: "The speaker arrangement changed.")
-            rig.profiles.putBackSelectedSystem(plain)
+            try rig.profiles.storeSelectedSystemState(plain)
             XCTAssertEqual(service.refusals(for: saved), [], "put back, it fits again")
         }
     }

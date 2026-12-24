@@ -1142,6 +1142,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             message = calibration.outputGroupRefusal ?? "Work out the bass design first."
             return
         }
+        let system = profiles.selectedSystemProfileID
         do {
             let before = profiles.measurementCalibrationSnapshot()
             let roomBefore = (engine.roomCorrectionConfiguration, selectedRoomCorrectionSummary)
@@ -1149,6 +1150,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             let composed = try plan.map { try composeInstall(room: roomOnlyInstall, bass: $0) }
             if let composed { try await engine.precomputeRoomCorrectionPlans(for: composed) }
             let levels = try bass.applying(to: profile)
+            try profiles.requireSystemSelected(system)
             if let composed, calibration.measuresOutputGroup {
                 try profiles.applyGroupMeasurementProfile(levels, roomCorrection: RoomCorrectionConfiguration(enabled: true, lanes: composed))
             } else {
@@ -1293,12 +1295,13 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             message = reason
             return
         }
+        let system = profiles.selectedSystemProfileID
         do {
             try profiles.requireGroupCrossoverLoaded()
             if !correctionIsPrepared { prepareCorrection() }
             guard correctionIsPrepared else { return }
             if effectiveCorrectionKind == .timingOnly {
-                try await applyTimingOnlyCorrection()
+                try await applyTimingOnlyCorrection(for: system)
                 flow.choices.correctionApplied = true
                 message = nil
                 return
@@ -1323,6 +1326,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
                     try await engine.precomputeRoomCorrectionPlans(for: finalInstall)
                 }
                 try profiles.requireGroupCrossoverLoaded() // the system can change while the design runs
+                try profiles.requireSystemSelected(system)
                 roomOnlyInstall = finalRoom
                 abxRooms = nil
                 try profiles.replaceSelectedSystemRoomCorrection(
@@ -1338,7 +1342,8 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
                 let design = try await roomProjects.generateDesignOffMain(
                     parameters: SystemSetupCorrectionPlan.parameters(limitHz: correctionLimitHz), name: "Guided Setup \(correctionTarget.title)")
                 let report = try await roomProjects.verificationOffMain(for: design)
-                try await roomProjects.deploySelectedDesignOffMain()
+                try profiles.requireSystemSelected(system)
+                try await roomProjects.deploySelectedDesignOffMain() // reuses the report above, so it does not wait
                 seatPredictions = SystemSetupSeatPrediction.make(from: report)
                 if let predicted = design.predictedLeftResponse, let measured = roomProjects.project?.aggregate?.leftResponse {
                     correctionPrediction = .responses(predicted: predicted, measured: measured)
@@ -1357,7 +1362,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     /// E38 S5 (I2, note 6): timing only. Zero-dB grids with the seats' shared excess phase on the front lanes, composed
     /// with the Bass step's grids, planned at every output rate; only then is the profile changed. No video fallback:
     /// a plan that does not fit is refused with the reason and the previous correction stays.
-    private func applyTimingOnlyCorrection() async throws {
+    private func applyTimingOnlyCorrection(for system: UUID?) async throws {
         let included = includedSeatCount
         guard included >= SystemSetupTimingOnly.minimumSeats else {
             throw RoomCorrectionTimingOnlyError.needsThreeSeats(included: included)
@@ -1371,6 +1376,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         let plans = timingOnlyPlans
         try await Task.detached(priority: .userInitiated) { try plans(install, rates, cache) }.value
         try profiles.requireGroupCrossoverLoaded()
+        try profiles.requireSystemSelected(system)
         roomOnlyInstall = roomInstall
         abxRooms = nil
         try profiles.replaceSelectedSystemRoomCorrection(

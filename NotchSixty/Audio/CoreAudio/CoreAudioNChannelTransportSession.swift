@@ -1305,7 +1305,8 @@ final class CoreAudioNChannelTransportSession {
         }
     }
 
-    func stop(fadeOut: Bool) {
+    /// `whenSilent` (E39 S6f, G61) runs after the fade and before the IO stops and the tap goes.
+    func stop(fadeOut: Bool, whenSilent: (() -> Void)? = nil) {
         guard !stopped else { return }
         stopped = true
         if fadeOut {
@@ -1315,6 +1316,7 @@ final class CoreAudioNChannelTransportSession {
             // The callback-owned ramp above has ended (or timed out); make silence permanent before teardown.
             N60LiveNChannelBridgeSetOutputGain(bridge, 0)
         }
+        whenSilent?()
         satelliteController?.stop(drain: fadeOut)  // E37 S2: the satellites stop first; the master was already ramped to silence
         if isOutputStarted, let outputIOProcID {
             AudioDeviceStop(outputDeviceID, outputIOProcID)

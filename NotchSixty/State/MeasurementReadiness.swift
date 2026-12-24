@@ -146,20 +146,26 @@ struct MeasurementPlaybackControl {
     var stop: () -> Void
     /// E38 I6 (G32): takes the device from a silent processing-off session; the readiness query has no side effect.
     var takeDevice: () -> Void = {}
+    /// E39 S6f (G60): throws while the selected Playback System's stored crossover is not in the engine.
+    var requireCrossover: () throws -> Void = {}
 
     @MainActor
     static func engine(_ engine: AudioIOEngine) -> MeasurementPlaybackControl {
         MeasurementPlaybackControl(
             isRunning: { engine.lifecycleState != .idle },
             stop: { engine.stop() },
-            takeDevice: { engine.takeDeviceFromProcessingOffHold() })
+            takeDevice: { engine.takeDeviceFromProcessingOffHold() },
+            requireCrossover: { try engine.requireStoredCrossover() })
     }
 }
 
 /// E24 S2: one playback policy for every measure path.
 enum MeasurementPlaybackPolicy {
+    /// Throws, with nothing stopped, while the stored crossover is missing (E39 S6f, G60): a measurement plays straight to
+    /// the outputs and never goes through Start, which refuses for the same reason.
     @MainActor
-    static func stopPlaybackIfRunning(_ control: MeasurementPlaybackControl) -> String? {
+    static func stopPlaybackIfRunning(_ control: MeasurementPlaybackControl) throws -> String? {
+        try control.requireCrossover()
         // E38 I6: a measurement needs the device, so it first takes it from a silent processing-off session, which
         // the coordinator silences again once the measurement's session has ended.
         control.takeDevice()
@@ -172,7 +178,8 @@ enum MeasurementPlaybackPolicy {
     /// `AudioIOEngine.stop()` tears the transport down through the normal fade, which also ends
     /// any armed Quiet Zone feed-forward session via the transport's own disarm path.
     @MainActor
-    static func stopPlaybackIfRunning(_ engine: AudioIOEngine) -> String? {
+    static func stopPlaybackIfRunning(_ engine: AudioIOEngine) throws -> String? {
+        try engine.requireStoredCrossover()
         engine.takeDeviceFromProcessingOffHold()  // E38 I6: as `MeasurementPlaybackControl.engine`
         return stopPlaybackIfRunning(isRunning: engine.lifecycleState != .idle) { engine.stop() }
     }

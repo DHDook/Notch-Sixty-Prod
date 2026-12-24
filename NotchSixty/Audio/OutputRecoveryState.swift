@@ -31,6 +31,20 @@ final class OutputRecoveryState {
     private(set) var sampleRateChangesHandled: UInt64 = 0
     /// E23 S8 (G73): the device mute or volume to put back when the exclusive hold ends.
     @ObservationIgnored private(set) var exclusiveHoldRestores: [String: ExclusiveOutputAccess.ProtectionRestore] = [:]
+    /// E39 S6f (G61): devices are muted between two sessions (`AudioIOEngine+CrossoverGapSilence.swift`). `owned`: a change
+    /// will start the session again or end the gap itself.
+    @ObservationIgnored var crossoverGap = (active: false, owned: false, generation: UInt64(0))
+    /// E39 S6f (G98): the same records on disk, for those of a setup change; the app sets it, and nothing is kept without it.
+    @ObservationIgnored var muteRecords: SetupMuteRecordStore?
+    /// G98: records of the last run whose device is still as that run left it, or was not seen yet: each is checked again
+    /// right before its first restore (`AudioIOEngine+MuteRecovery.swift`).
+    @ObservationIgnored private(set) var uncheckedMutes: [String: SetupMuteRecordStore.Phase] = [:]
+    /// G98: Safe Launch waits for the user's choice, and what the last run muted waits with it.
+    @ObservationIgnored var mutesWaitForSafeLaunch = false
+    /// G98: the generation of the gap that began with the last run's records, until a launch takes it over.
+    @ObservationIgnored var lastRunGap: UInt64?
+    /// G98: named once more after the first session is built, which clears the last error, if it is still silent.
+    @ObservationIgnored var leftMutedUID: String?
     /// E23 G76: the holder-liveness check of the current hold carries this value; every exit from the hold bumps it.
     @ObservationIgnored private(set) var exclusiveHoldWatchGeneration: UInt64 = 0
     /// E40 S3: the rate each device of the current transport was built at, so a rate change made after the build
@@ -89,7 +103,42 @@ final class OutputRecoveryState {
     func setResumeAfterWake(_ value: Bool) { resumeAfterWake = value }
     func setExclusiveHoldRestore(_ value: ExclusiveOutputAccess.ProtectionRestore?, for uid: String) {
         exclusiveHoldRestores[uid] = value
+        // A record that began with a setup change stays on disk through a hold by another app that follows it.
+        guard let muteRecords, value?.forSetupChange == true || muteRecords.entries[uid] != nil else { return }
+        var stored = value
+        stored?.forSetupChange = true
+        muteRecords.set(stored.map { .init(restore: $0) }, for: uid)
     }
+    /// G98: on disk before the device is changed.
+    func willMute(_ record: ExclusiveOutputAccess.ProtectionRestore) {
+        var record = record
+        record.forSetupChange = true
+        muteRecords?.set(.init(restore: record), for: record.uid)
+    }
+    /// G98: the device of `uid` is about to be put back, or (`false`) refused it.
+    func setRestoring(_ restoring: Bool, for uid: String) {
+        endMuteChecks(of: uid)
+        guard var entry = muteRecords?.entries[uid] else { return }
+        entry.phase = restoring ? .restoring : .muted
+        muteRecords?.set(entry, for: uid)
+    }
+    /// G98: takes over what the last run left, once. False when it left nothing.
+    func loadMutesFromLastRun() -> Bool {
+        var took = false
+        for (uid, entry) in muteRecords?.takeLastRun() ?? [:] where exclusiveHoldRestores[uid] == nil {
+            exclusiveHoldRestores[uid] = entry.restore
+            uncheckedMutes[uid] = entry.phase
+            took = true
+        }
+        return took
+    }
+    /// A kept record is checked again until its first restore, because Safe Launch can wait for a long time.
+    func noteMuteCheck(of uid: String, keeping record: ExclusiveOutputAccess.ProtectionRestore?) {
+        if record == nil { endMuteChecks(of: uid) }
+        setExclusiveHoldRestore(record, for: uid)
+    }
+    /// From here on the device's state is this run's own doing.
+    func endMuteChecks(of uid: String) { uncheckedMutes[uid] = nil }
     /// Invalidates any liveness check already scheduled and returns the value the next one must carry.
     func advanceExclusiveHoldWatch() -> UInt64 {
         exclusiveHoldWatchGeneration &+= 1

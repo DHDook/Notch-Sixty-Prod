@@ -686,7 +686,8 @@ final class CoreAudioBinauralHeadphoneTransportSession {
         }
     }
 
-    func stop(fadeOut: Bool) {
+    /// `whenSilent` (E39 S6f, G61) runs after the fade and before the IO stops and the tap goes.
+    func stop(fadeOut: Bool, whenSilent: (() -> Void)? = nil) {
         guard !stopped else { return }
         stopped = true
         if fadeOut {
@@ -695,6 +696,7 @@ final class CoreAudioBinauralHeadphoneTransportSession {
         if fadeOut, let bridge {
             N60BinauralHeadphoneBridgeSetOutputGain(bridge, 0)
         }
+        whenSilent?()
         if isOutputStarted, let outputIOProcID {
             AudioDeviceStop(selectedOutput.deviceID, outputIOProcID)
             isOutputStarted = false

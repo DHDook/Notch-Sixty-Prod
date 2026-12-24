@@ -35,7 +35,7 @@ extension MultichannelCalibrationController {
             throw MultichannelCalibrationCampaignError.outputRequired
         }
         guard let routing = engine.speakerRoutingConfiguration, routing.enabled else { throw WayMeasurerError.routingRequired }
-        setPlaybackNotice(MeasurementPlaybackPolicy.stopPlaybackIfRunning(engine))
+        setPlaybackNotice(try MeasurementPlaybackPolicy.stopPlaybackIfRunning(engine))
         let settings = microphone.sweepSettings(sampleRate: output.nominalSampleRate, levelDBFS: Self.wayPassLevelDBFS)
         return try SpeakerMeasurementLabRoutedWayAcquisitionPlanner().prepare(
             wayID: wayID, routing: routing,

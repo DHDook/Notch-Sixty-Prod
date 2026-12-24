@@ -750,7 +750,7 @@ final class ProcessingOffSilenceTests: XCTestCase {
         let control = MeasurementPlaybackControl.engine(engine)
         XCTAssertFalse(control.isRunning(), "processing reads off")
         XCTAssertTrue(engine.transportActive, "asking changed nothing")
-        XCTAssertNil(MeasurementPlaybackPolicy.stopPlaybackIfRunning(control))
+        XCTAssertNil(try MeasurementPlaybackPolicy.stopPlaybackIfRunning(control))
         XCTAssertFalse(engine.transportActive, "the explicit take ended the silent session")
     }
 

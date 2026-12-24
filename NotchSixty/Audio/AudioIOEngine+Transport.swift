@@ -655,6 +655,8 @@ extension AudioIOEngine {
     }
 
     func tearDownTransport(fadeOut: Bool, cause: TransportTeardownCause = .other) {
+        let gapMute = crossoverGapMute(cause: cause)  // E39 S6f (G61)
+        defer { endCrossoverGapIfAbandoned(by: cause) }
         liveGenerator = nil
         transport.setFoldMatrixInUse(nil)
         auditionOverride = nil
@@ -681,7 +683,7 @@ extension AudioIOEngine {
             // E4 S25 follow-up: the reference ring dies with the session; the pump must not outlive it.
             feedForwardLiveDriver.stop()
             speakerDrive.resetAnchorFanout()
-            session.stop(fadeOut: fadeOut)
+            session.stop(fadeOut: fadeOut, whenSilent: gapMute)
             transport.setSession(nil)
         }
         if let session = nChannelTransportSession {
@@ -692,13 +694,13 @@ extension AudioIOEngine {
                 feedForwardLiveDriver.stop()
                 speakerDrive.resetAnchorFanout()
             }
-            session.stop(fadeOut: fadeOut)
+            session.stop(fadeOut: fadeOut, whenSilent: gapMute)
             nChannelTransportSession = nil
         }
         if let session = binauralHeadphoneTransportSession {
             let counters = session.counters()
             transport.archive(counters)
-            session.stop(fadeOut: fadeOut)
+            session.stop(fadeOut: fadeOut, whenSilent: gapMute)
             transport.setBinauralHeadphoneSession(nil)
         }
         programs.clearActivePrograms()
@@ -721,7 +723,7 @@ extension AudioIOEngine {
 
     func handleDeviceListChanged() {
         do { try refreshOutputDevices() } catch { return }
-        guard let selectedUID = outputGroupReferenceUID ?? routeConfiguration.selectedOutputUID else { return }
+        guard let selectedUID = outputGroupReferenceUID ?? routeConfiguration.selectedOutputUID else { return retryPendingExclusiveRestore() }
         let selectedIsPresent = outputDevices.contains { $0.uid == selectedUID }
         let groupComplete = absentGroupMemberUIDs().isEmpty  // E39 S5: any missing member stops the whole group
         let spatialSourceUID = headphoneDeviceProfileConfiguration?.spatialMode == .virtualSpeakers

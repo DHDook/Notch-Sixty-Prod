@@ -1417,6 +1417,7 @@ final class SpeakerOptimizerMeasurementController: ObservableObject {
             throw SpeakerOptimizerMeasurementControllerError
                 .measurementAlreadyActive
         }
+        try engine.requireStoredCrossover()  // E39 S6f (G60): this plays straight to the outputs, past Start
         engine.takeDeviceFromProcessingOffHold()  // E38 I6: the measurement needs the device; a silent session ends first
         guard engine.lifecycleState == .idle else {
             throw SpeakerOptimizerMeasurementControllerError

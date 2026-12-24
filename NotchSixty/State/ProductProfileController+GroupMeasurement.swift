@@ -5,6 +5,13 @@ import Foundation
 // (E39 S6d), which refuses before anything changes while the system's crossover is not loaded, and puts engine and store
 // back when either refuses. Main actor, control plane only; never sets an arm.
 
+/// A design finished after another Playback System was selected.
+struct DesignedSystemChangedError: LocalizedError, Equatable {
+    var errorDescription: String? {
+        "Another Playback System was selected while this was being designed, so it was not applied. Measure and design again for this system."
+    }
+}
+
 /// What a design changes, for Revert.
 enum MeasurementCalibrationSnapshot: Equatable, Sendable {
     case profile(OutputDeviceProfileConfiguration?)
@@ -23,6 +30,12 @@ extension ProductProfileController {
     /// group in the engine is not that system's. Nothing to check without a group.
     func requireGroupCrossoverLoaded() throws {
         if engine.activeOutputGroup != nil, let block = storedCrossoverBlock { throw block }
+    }
+
+    /// A design is for the system that was selected when it started. The next one can have its own crossover loaded, so
+    /// the check above is not enough. Asked after the last wait, right before the design is written.
+    func requireSystemSelected(_ id: UUID?) throws {
+        guard selectedSystemProfileID == id else { throw DesignedSystemChangedError() }
     }
 
     /// Writes `profile` back: into the ways the group's speakers and subs play through, else the output device profile.

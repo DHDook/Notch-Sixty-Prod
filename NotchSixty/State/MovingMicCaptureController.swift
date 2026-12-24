@@ -147,7 +147,7 @@ final class MovingMicCaptureController: ObservableObject {
             let rate: Double
             switch route {
             case .levelSession(let request):
-                if let stopped = environment.stopPlaybackIfRunning() { notice = stopped }
+                if let stopped = try environment.stopPlaybackIfRunning() { notice = stopped }
                 rate = request.sampleRate
             case .liveGraph(let microphone, let channel, let outputRate):
                 monitor.stop()

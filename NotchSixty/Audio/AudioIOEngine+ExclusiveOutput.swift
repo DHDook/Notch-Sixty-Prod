@@ -168,10 +168,12 @@ extension AudioIOEngine {
         let (outcome, restore) = ExclusiveOutputAccess.protect(
             deviceID: output.deviceID, uid: output.uid, controller: masterVolumeController)
         var protection = outcome
+        recovery.crossoverGap.active = false  // the hold keeps this device muted now, for the other app (G61)
         // A restore still pending from an earlier hold on this device (refused, unplugged, or stopped while held) keeps
         // the original state, so the engine's own earlier mute is never mistaken for the user's.
         if let pending = recovery.exclusiveHoldRestores[output.uid] {
             recovery.setExclusiveHoldRestore(pending.merged(with: restore), for: output.uid)
+            if restore != nil { recovery.endMuteChecks(of: output.uid) }  // G98: muted by this run now
             if outcome == .alreadyMuted, pending.unmute { protection = .muted }
             if outcome == .refused, pending.volume != nil,
                let level = (try? masterVolumeController.inspect(deviceID: output.deviceID))?.level,
@@ -194,7 +196,7 @@ extension AudioIOEngine {
     /// True while the selected output still carries a mute or volume the engine set for a hold (G91).
     var exclusiveRestorePendingForSelectedOutput: Bool {
         guard let uid = selectedOutputDevice?.uid else { return false }
-        return recovery.exclusiveHoldRestores[uid] != nil
+        return recovery.exclusiveHoldRestores[uid] != nil && !isMutedForCrossoverGap(uid)
     }
 
     /// G86: an in-app volume or mute change while another app holds a protected device (held, or idle after Stop with
@@ -204,7 +206,8 @@ extension AudioIOEngine {
     func foldMasterVolumeIntoPendingRestore(_ configuration: MasterVolumeConfiguration) -> Bool {
         guard let output = selectedOutputDevice else { return false }
         let pending = recovery.exclusiveHoldRestores[output.uid]
-        guard exclusiveHoldProtectsSelectedOutput || (pending != nil && exclusiveHolder(of: output) != nil) else {
+        guard exclusiveHoldProtectsSelectedOutput || isMutedForCrossoverGap(output.uid)
+            || (pending != nil && exclusiveHolder(of: output) != nil) else {
             return false
         }
         let current = masterVolumeConfiguration
@@ -229,13 +232,21 @@ extension AudioIOEngine {
     /// while held leave it muted), or Core Audio refuses; a later rebuild, device-list change or hold retries it.
     @discardableResult
     func restoreExclusiveHoldProtection() -> Bool {
+        let checked = checkMutesFromLastRun()  // E39 G98: the user may have changed the device since
         var allRestored = true
-        for (uid, record) in recovery.exclusiveHoldRestores.sorted(by: { $0.key < $1.key }) {
+        for (uid, record) in recovery.exclusiveHoldRestores.sorted(by: { $0.key < $1.key })
+        where !isMutedForCrossoverGap(uid) {
             guard let device = outputDevices.first(where: { $0.uid == uid }),
                   exclusiveHolder(of: device) == nil,
-                  ExclusiveOutputAccess.restore(
-                    limitingVolume(of: record, output: device), deviceID: device.deviceID, controller: masterVolumeController)
+                  recovery.uncheckedMutes[uid] == nil || checked.contains(uid) else {
+                allRestored = false
+                continue
+            }
+            recovery.setRestoring(true, for: uid)
+            guard ExclusiveOutputAccess.restore(
+                limitingVolume(of: record, output: device), deviceID: device.deviceID, controller: masterVolumeController)
             else {
+                recovery.setRestoring(false, for: uid)
                 allRestored = false
                 continue
             }
@@ -265,14 +276,18 @@ extension AudioIOEngine {
 
     /// The message after a successful build: nil normally, or why a pending restore still has not happened.
     func exclusiveRestoreMessageAfterRebuild() -> String? {
-        pendingRestoreMessage(restored: restoreExclusiveHoldProtection())
+        endCrossoverGap()  // E39 S6f (G61): the new session keeps other apps off the device now
+        defer { recovery.leftMutedUID = nil }  // G98
+        return pendingRestoreMessage(restored: restoreExclusiveHoldProtection())
             ?? (volumeSafety.refusedDeviceLevel == nil ? nil : volumeSafety.shownMessage)  // E30 S5
+            ?? leftMutedMessage
     }
 
     /// Quit: a last try at pending restores (a holder that let go while the engine was idle and whose release was not
     /// seen), then the volume monitor stops. Records still pending (held, refused, absent) are lost with the session
-    /// (G84).
+    /// (G84), except those of a setup change, which the next launch tries again (E39 G98).
     func stopMasterVolumeForTermination() {
+        recovery.crossoverGap.active = false
         restoreExclusiveHoldProtection()
         masterVolumeController.stopMonitoring()
     }
@@ -297,12 +312,15 @@ extension AudioIOEngine {
 
     /// Why a present device is still muted: another app still holds it, or Core Audio refused the unmute. An absent
     /// device waits for its replug without a message.
-    private func pendingRestoreMessage(restored: Bool) -> String? {
+    func pendingRestoreMessage(restored: Bool) -> String? {
         guard !restored else { return nil }
         for uid in recovery.exclusiveHoldRestores.keys.sorted() {
             guard let device = outputDevices.first(where: { $0.uid == uid }) else { continue }
             if let holder = exclusiveHolder(of: device) {
                 return ExclusiveOutputAccess.stillHeldMessage(holderName: holder.name, outputName: device.name)
+            }
+            if recovery.exclusiveHoldRestores[uid]?.forSetupChange == true {
+                return ExclusiveOutputAccess.restoreAfterChangeFailedMessage(outputName: device.name)
             }
             return ExclusiveOutputAccess.restoreFailedMessage(outputName: device.name)
         }

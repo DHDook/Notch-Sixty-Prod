@@ -16,6 +16,8 @@ import Foundation
 protocol OutputFollowSwitching: AnyObject {
     var selectedOutputUID: String? { get }
     var isFailed: Bool { get }
+    /// A speaker-setup change is running (E39 S6f, G91): the output must not be switched under it.
+    var setupChangeRunning: Bool { get }
     func switchFollowedOutput(to uid: String, resume: Bool, prepare: () throws -> Void) throws
     /// E15 S4 (G7): starts processing on the already selected output (after a paused output got a binding).
     func start() throws
@@ -31,6 +33,7 @@ extension OutputFollowSwitching {
 
 extension AudioIOEngine: OutputFollowSwitching {
     var isFailed: Bool { lifecycleState == .failed }
+    var setupChangeRunning: Bool { transport.setupChangeRunning }
 }
 
 /// What the coordinator needs from the Playback System store.
@@ -305,6 +308,7 @@ final class OutputFollowCoordinator: ObservableObject, OutputFollowEngineControl
         state.needsMappingProfileIDs = profiles.systemProfileIDsNeedingMapping
         var blocks = externalBlocks()
         if engine.isFailed { blocks.insert(.engineFailed) }
+        if engine.setupChangeRunning { blocks.insert(.setupChange) }
         state.blocks = blocks
         return state
     }

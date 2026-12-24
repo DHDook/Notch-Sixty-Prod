@@ -2,9 +2,9 @@ import Foundation
 
 // E30 S2 (`e30.everyday`): correction strength on Room Correction and the setup Correction step.
 //
-// The value lives on the playback system (`PlaybackSystemState.correctionStrength`, nil is 1). Snapshots do not
-// carry it yet (E30 G41). The core scales the correction (`strength` in `n60_correct_design_params` and `n60_correct_preview_params`, correct ABI
-// v12); this file only gathers the value, asks the core for a new design from the stored project off the main actor, and
+// The value lives on the playback system (`PlaybackSystemState.correctionStrength`, nil is 1). A snapshot
+// holds it, but a restore does not put it back yet (E30 G41). The core scales the correction (`strength` in
+// `n60_correct_design_params` and `n60_correct_preview_params`, correct ABI v12); this file only gathers the value, asks the core for a new design from the stored project off the main actor, and
 // publishes it through the normal deploy path (the same swap every deployment uses). Bass alignment, crossovers,
 // protection and timing-only designs are not scaled by the core. Strength 0 parks the room-correction stage (it is
 // switched off, a bit-exact pass); raising it again re-synthesises and switches it back on. Control plane only.

@@ -59,7 +59,7 @@ protocol MovingMicCaptureEnvironment: AnyObject {
     var microphoneCalibration: RoomCorrectionMicrophoneCalibration? { get }
     func route() throws -> MovingMicRoute
     /// The level-session path stops normal playback first and returns the notice to show.
-    func stopPlaybackIfRunning() -> String?
+    func stopPlaybackIfRunning() throws -> String?
     func makePlayback(for route: MovingMicRoute) -> MovingMicPlayback
     /// Calls `onChange` when the selected output changes; the take stops. The returned token keeps it alive.
     func observeOutputUID(_ onChange: @escaping @MainActor (String?) -> Void) -> AnyObject
@@ -212,7 +212,9 @@ final class EngineMovingMicEnvironment: MovingMicCaptureEnvironment {
         return .levelSession(try levelEnvironment.makeRequest())
     }
 
-    func stopPlaybackIfRunning() -> String? { MeasurementPlaybackPolicy.stopPlaybackIfRunning(calibration.playbackControl) }
+    func stopPlaybackIfRunning() throws -> String? {
+        try MeasurementPlaybackPolicy.stopPlaybackIfRunning(calibration.playbackControl)
+    }
 
     func makePlayback(for route: MovingMicRoute) -> MovingMicPlayback {
         switch route {

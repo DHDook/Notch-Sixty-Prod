@@ -338,6 +338,7 @@ extension RoomCorrectionProjectController {
 
     func renameSeatPreset(id: UUID, to name: String, now: Date = Date()) throws {
         guard !isSeatPresetBusy else { throw RoomCorrectionSeatPresetError.busy }
+        try profiles.engine.requireNoSetupChange()  // the stored summary is refused meanwhile (E39 S6f)
         var preset = try requiredSeatPreset(id)
         preset.name = try availableSeatPresetName(name, except: id)
         try storeSeatPreset(preset, now: now)
@@ -350,6 +351,7 @@ extension RoomCorrectionProjectController {
     /// Removes the preset. Its design stays in the design list, and if it is playing it keeps playing without a name.
     func deleteSeatPreset(id: UUID, now: Date = Date()) throws {
         guard !isSeatPresetBusy else { throw RoomCorrectionSeatPresetError.busy }
+        try profiles.engine.requireNoSetupChange()
         _ = try requiredSeatPreset(id)
         var updated = try requiredProject()
         updated.seatPresets?.removeAll { $0.id == id }
@@ -433,7 +435,7 @@ extension RoomCorrectionProjectController {
     /// The stored preset design a configuration snapshot names, so a snapshot taken while one preset played can still
     /// be restored or compared after a switch to another; nil when it names no preset or names what plays now. A preset
     /// that no longer fits is named with the reasons, and the restore is refused. The output, crossover and trims come
-    /// with the snapshot, so they are not compared. The strength does not (E30 G41), and the arrangement only with an
+    /// with the snapshot, so they are not compared. A restore leaves the strength as it is (E30 G41), and brings the arrangement only with an
     /// output group: those must be what the design was made at. `restoring` is the snapshot's system; nil, a comparison.
     func seatPresetSnapshotMatch(
         for reference: ConfigurationSnapshotCorrection, restoring system: PlaybackSystemState?
@@ -624,8 +626,8 @@ extension RoomCorrectionProjectController {
             stamp: profiles.currentCalibrationStamp())
     }
 
-    /// The write is for the Playback System and setup the work began with. A local check until #1052's shared
-    /// `requireSystemSelected(_:)` is on `main` (E10 G2).
+    /// The write is for the Playback System and setup the work began with. S11 part 2 moves the first check
+    /// to the shared `requireSystemSelected(_:)` (E10 G6).
     private func requireUnchanged(_ context: SeatPresetContext) throws {
         guard profiles.selectedSystemProfileID == context.systemID,
               profiles.systemSwitchRevision == context.switchRevision,
