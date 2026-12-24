@@ -311,7 +311,7 @@ struct ProductionSignalPathView: View {
     private var header: some View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
-                Text("Every stage the sound passes, in order, with its rate, latency, gain and headroom.")
+                Text("Every stage the sound passes, in order, with its rate, latency, gain and ceiling margin.")
                     .foregroundStyle(.secondary)
             }
             Spacer()
@@ -414,7 +414,7 @@ struct ProductionSignalPathView: View {
                 wideTable(model)
                 compactTable(model)
             }
-            Text("Headroom is the lane's ceiling minus the worst-case gain up to that stage. A dash means a stage in the chain cannot be bounded.")
+            Text("Ceiling margin is the lane's ceiling minus the worst-case gain up to that stage. A dash means a stage in the chain cannot be bounded.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -422,7 +422,7 @@ struct ProductionSignalPathView: View {
     private func wideTable(_ model: SignalPathModel) -> some View {
         Grid(alignment: .leading, horizontalSpacing: DesignSpacing.l.pt, verticalSpacing: DesignSpacing.xs.pt) {
             GridRow {
-                ForEach(["Stage", "Rate", "Bit depth", "Latency", "Gain", "Headroom", "Live"], id: \.self) {
+                ForEach(["Stage", "Rate", "Bit depth", "Latency", "Gain", "Ceiling margin", "Live"], id: \.self) {
                     Text($0).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 }
             }
@@ -459,7 +459,7 @@ struct ProductionSignalPathView: View {
                         Text(SignalPathRowText.latency(row)).monospacedDigit()
                     }
                     Text([SignalPathRowText.rate(row), row.bitDepth, "Gain " + SignalPathRowText.gain(row),
-                          "Headroom " + SignalPathRowText.headroom(row), SignalPathRowText.live(row, live: page.live, lane: model.lane)]
+                          "Ceiling margin " + SignalPathRowText.headroom(row), SignalPathRowText.live(row, live: page.live, lane: model.lane)]
                         .filter { !$0.isEmpty }.joined(separator: " · "))
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

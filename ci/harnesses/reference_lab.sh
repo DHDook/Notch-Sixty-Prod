@@ -118,6 +118,17 @@ if selected e38_zero_volume_reference; then
     echo "::endgroup::"
 fi
 
+# E38 S42: the Output headroom estimate against rendered peaks (crossover output with Quiet Zone; treatment on a silent side).
+if selected e38_headroom_reference; then
+    echo "::group::e38_headroom_reference"
+    if python3 -I ci/acoustic_reference_lab/e38_headroom_reference.py; then
+        passed+=(e38_headroom_reference)
+    else
+        failed+=(e38_headroom_reference)
+    fi
+    echo "::endgroup::"
+fi
+
 # E38 S1: moving-microphone spatial average (still and moving mic, multiroom) against the seats' power mean at the eight rates.
 if selected e38_movingmic_reference; then
     echo "::group::e38_movingmic_reference"
