@@ -118,6 +118,8 @@ struct n60_graph {
     uint32_t phase = 0;  // 0 idle, 1 warming, 2 fading
     uint32_t warmLeft = 0;
     uint32_t fadePos = 0;
+    uint64_t rebuildPlayed = 0;   // frames rendered since the rebuild began
+    uint32_t readingsApart = 0;   // the largest latency difference between the two graphs at a stage that keeps readings
     uint32_t readingsLeft = 0;  // frames for which the last rebuild's readings still settle (snapshot.hpp, settleReadings)
     bool fadeLinear = false;  // law of the rebuild in progress, decided at adoption
     uint32_t ancStages = 0;
@@ -364,8 +366,8 @@ void adopt(n60_graph *g) {
         return;
     }
     g->incoming = next;
-    g->readingsLeft = 0;
-    n60::beginReadings(g->current, next);  // E38 S50 (G196)
+    g->rebuildPlayed = 0;
+    g->readingsApart = n60::beginReadings(g->current, next);  // E38 S50 (G196)
     g->fadeLinear = fadesLinearly(g->current, next);
     const uint32_t latency = n60::snapshotLatency(next);
     const uint32_t cap = static_cast<uint32_t>(std::min(g->sampleRate, 4.0e6));
@@ -390,9 +392,8 @@ void adopt(n60_graph *g) {
 
 void finishRebuild(n60_graph *g, uint32_t result) {
     // result: 1 completed (incoming becomes live), 2 refused for CPU budget, 3 cancelled on non-finite output.
-    // Refused: the new graph was never heard, so nothing is counted ahead.
-    const uint32_t was = n60::snapshotLatency(g->current), now = n60::snapshotLatency(g->incoming);
-    g->readingsLeft = result == 2 ? 0u : std::max(was, now) - std::min(was, now);
+    // What a completed or cancelled fade counted ahead, or an earlier rebuild left over. Refused: the new graph was never heard.
+    if (result != 2) g->readingsLeft = std::max(g->readingsLeft, g->readingsApart);
     if (result == 1) {
         settleDenoiser(g, g->current, g->incoming);
         handOnReadings(g, g->incoming);
@@ -508,7 +509,9 @@ void rebuildBlock(n60_graph *g, float *const *out, uint32_t frames) {
     bool finite = true;
     for (uint32_t c = 0; finite && c < outCount; ++c) finite = allFinite(g->scratchLane[c], frames);
     // The new graph is heard only in a block of the fade that is not cancelled.
-    n60::commitReadings(g->current, g->incoming, finite && g->phase == 2 && g->incoming->fadeFrames != 0);
+    g->rebuildPlayed += frames;
+    n60::commitReadings(g->current, g->incoming, finite && g->phase == 2 && g->incoming->fadeFrames != 0, g->rebuildPlayed, frames);
+    g->readingsLeft -= std::min(g->readingsLeft, frames);
     if (!finite) {
         finishRebuild(g, 3);
         return;
@@ -552,7 +555,7 @@ void rebuildBlock(n60_graph *g, float *const *out, uint32_t frames) {
                 }
             }
             g->phase = 2;
-            n60::hearReadings(g->current, g->incoming, n60::snapshotLatency(g->current) == n60::snapshotLatency(g->incoming));
+            n60::hearReadings(g->current, g->incoming);
             g->rbState.store(2, std::memory_order_release);
         }
         return;

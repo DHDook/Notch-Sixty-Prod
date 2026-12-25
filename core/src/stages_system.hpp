@@ -72,9 +72,13 @@ uint64_t systemRiderCarry(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING;
 // hard-limit events, true peaks and the deepest limiter and rider reduction. Bounded (lanes squared, at most the graph's
 // channels), no allocation, no lock. `same` is the stage of `other` that continues `r`, or null.
 void holdProtectionReadings(SnapHeader *h, const StageRec &r, bool hold) N60_RT_NONBLOCKING;
-void commitProtectionReadings(SnapHeader *h, const StageRec &r, SnapHeader *other, const StageRec *same, bool otherHeard) N60_RT_NONBLOCKING;
+// `was`, `now`: the latency of each lane after the stage in either graph. Returns the difference in frames.
+int64_t beginProtectionReadings(SnapHeader *live, const StageRec &a, const uint32_t *was, SnapHeader *next, const StageRec &r,
+                                const uint32_t *now) N60_RT_NONBLOCKING;
+void commitProtectionReadings(SnapHeader *h, const StageRec &r, SnapHeader *other, const StageRec *same, bool otherHeard, uint64_t played,
+                              uint32_t frames) N60_RT_NONBLOCKING;
 void commitNewProtectionLanes(SnapHeader *next, const StageRec &r, const StageRec &was) N60_RT_NONBLOCKING;
-void hearProtectionReadings(SnapHeader *live, const StageRec &was, SnapHeader *next, const StageRec &r, bool sameLatency) N60_RT_NONBLOCKING;
+void hearProtectionReadings(SnapHeader *live, const StageRec &was, SnapHeader *next, const StageRec &r) N60_RT_NONBLOCKING;
 uint64_t foldProtectionReadings(SnapHeader *from, const StageRec &src, SnapHeader *to, const StageRec &dst) N60_RT_NONBLOCKING;
 
 // Control thread. ABI v70: the gain and state of a PAUSE_GATE stage; false for an id that is not one.

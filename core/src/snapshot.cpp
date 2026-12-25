@@ -1057,12 +1057,13 @@ MeterLane *meterAt(SnapHeader *h, const StageRec *r, uint32_t lane) N60_RT_NONBL
     return reinterpret_cast<MeterLane *>(laneState(h, *r, lane - r->laneFirst));
 }
 
-void commitMeter(MeterLane &to, MeterLane *other, bool otherHeard) N60_RT_NONBLOCKING {
+void commitMeter(MeterLane &to, MeterLane *other, bool otherHeard, uint64_t played, uint32_t frames) N60_RT_NONBLOCKING {
     float peak = to.heldPeak;
     if (other != nullptr && otherHeard) peak = std::max(peak, other->heldPeak);
     to.heldPeak = 0.0f;
     if (other != nullptr) other->heldPeak = 0.0f;
     atomicMaxFloat(to.peakBits, peak);
+    if (other != nullptr) other->overs.miss(to.overs, played, frames);
     const uint64_t fresh = to.overs.take(other != nullptr && otherHeard ? &other->overs : nullptr);
     if (fresh != 0) to.overRange.fetch_add(fresh, std::memory_order_relaxed);
 }
@@ -1084,24 +1085,47 @@ void holdReadings(SnapHeader *h, bool hold) N60_RT_NONBLOCKING {
 
 }  // namespace
 
-void beginReadings(SnapHeader *live, SnapHeader *next) N60_RT_NONBLOCKING {
+uint32_t beginReadings(SnapHeader *live, SnapHeader *next) N60_RT_NONBLOCKING {
     holdReadings(live, true);
     holdReadings(next, true);
+    int64_t most = 0;
+    uint32_t was[N60_GRAPH_MAX_CHANNELS], now[N60_GRAPH_MAX_CHANNELS];
+    const StageRec *t = stages(next);
+    for (uint32_t i = 0; i < next->stageCount; ++i) {
+        if (!keepsReadings(t[i])) continue;
+        const StageRec *a = sameStage(live, t[i]);
+        if (a == nullptr) continue;
+        snapshotLaneLatency(live, static_cast<uint32_t>(a - stages(live)) + 1, was);
+        snapshotLaneLatency(next, i + 1, now);
+        if (!isMeter(t[i])) {
+            most = std::max(most, beginProtectionReadings(live, *a, was, next, t[i], now));
+            continue;
+        }
+        for (uint32_t l = 0; l < t[i].laneCount; ++l) {
+            const uint32_t lane = t[i].laneFirst + l;
+            const MeterLane *m = meterAt(live, a, lane);
+            if (m == nullptr) continue;
+            const int64_t ahead = static_cast<int64_t>(was[lane]) - static_cast<int64_t>(now[lane]);
+            reinterpret_cast<MeterLane *>(laneState(next, t[i], l))->overs.begin(m->overs, ahead);
+            most = std::max(most, ahead < 0 ? -ahead : ahead);
+        }
+    }
+    return static_cast<uint32_t>(most);
 }
 
 void releaseReadings(SnapHeader *h) N60_RT_NONBLOCKING { holdReadings(h, false); }
 
-void commitReadings(SnapHeader *live, SnapHeader *next, bool nextHeard) N60_RT_NONBLOCKING {
+void commitReadings(SnapHeader *live, SnapHeader *next, bool nextHeard, uint64_t played, uint32_t frames) N60_RT_NONBLOCKING {
     const StageRec *a = stages(live);
     for (uint32_t i = 0; i < live->stageCount; ++i) {
         if (!keepsReadings(a[i])) continue;
         const StageRec *b = sameStage(next, a[i]);
         if (!isMeter(a[i])) {
-            commitProtectionReadings(live, a[i], next, b, nextHeard);
+            commitProtectionReadings(live, a[i], next, b, nextHeard, played, frames);
             continue;
         }
         for (uint32_t l = 0; l < a[i].laneCount; ++l) {
-            commitMeter(*reinterpret_cast<MeterLane *>(laneState(live, a[i], l)), meterAt(next, b, a[i].laneFirst + l), nextHeard);
+            commitMeter(*reinterpret_cast<MeterLane *>(laneState(live, a[i], l)), meterAt(next, b, a[i].laneFirst + l), nextHeard, played, frames);
         }
     }
     // What only the new graph has.
@@ -1110,13 +1134,13 @@ void commitReadings(SnapHeader *live, SnapHeader *next, bool nextHeard) N60_RT_N
         if (!keepsReadings(t[i])) continue;
         const StageRec *was = sameStage(live, t[i]);
         if (!isMeter(t[i])) {
-            if (was == nullptr) commitProtectionReadings(next, t[i], live, nullptr, false);
+            if (was == nullptr) commitProtectionReadings(next, t[i], live, nullptr, false, 0, 0);
             else commitNewProtectionLanes(next, t[i], *was);
             continue;
         }
         for (uint32_t l = 0; l < t[i].laneCount; ++l) {
             if (meterAt(live, was, t[i].laneFirst + l) != nullptr) continue;
-            commitMeter(*reinterpret_cast<MeterLane *>(laneState(next, t[i], l)), nullptr, false);
+            commitMeter(*reinterpret_cast<MeterLane *>(laneState(next, t[i], l)), nullptr, false, 0, 0);
         }
     }
 }
@@ -1124,25 +1148,25 @@ void commitReadings(SnapHeader *live, SnapHeader *next, bool nextHeard) N60_RT_N
 void settleReadings(SnapHeader *h) N60_RT_NONBLOCKING {
     const StageRec *t = stages(h);
     for (uint32_t i = 0; i < h->stageCount; ++i) {
-        if (t[i].kind == N60_STAGE_PROTECTION) commitProtectionReadings(h, t[i], h, nullptr, false);
+        if (t[i].kind == N60_STAGE_PROTECTION) commitProtectionReadings(h, t[i], h, nullptr, false, 0, 0);
         if (!isMeter(t[i])) continue;
-        for (uint32_t l = 0; l < t[i].laneCount; ++l) commitMeter(*reinterpret_cast<MeterLane *>(laneState(h, t[i], l)), nullptr, false);
+        for (uint32_t l = 0; l < t[i].laneCount; ++l) commitMeter(*reinterpret_cast<MeterLane *>(laneState(h, t[i], l)), nullptr, false, 0, 0);
     }
 }
 
-void hearReadings(SnapHeader *live, SnapHeader *next, bool sameLatency) N60_RT_NONBLOCKING {
+void hearReadings(SnapHeader *live, SnapHeader *next) N60_RT_NONBLOCKING {
     const StageRec *t = stages(next);
     for (uint32_t i = 0; i < next->stageCount; ++i) {
         if (!keepsReadings(t[i])) continue;
         const StageRec *was = sameStage(live, t[i]);
         if (was == nullptr) continue;
         if (!isMeter(t[i])) {
-            hearProtectionReadings(live, *was, next, t[i], sameLatency);
+            hearProtectionReadings(live, *was, next, t[i]);
             continue;
         }
         for (uint32_t l = 0; l < t[i].laneCount; ++l) {
             MeterLane *a = meterAt(live, was, t[i].laneFirst + l);
-            if (a != nullptr) reinterpret_cast<MeterLane *>(laneState(next, t[i], l))->overs.hear(a->overs, sameLatency);
+            if (a != nullptr) reinterpret_cast<MeterLane *>(laneState(next, t[i], l))->overs.hear(a->overs);
         }
     }
 }

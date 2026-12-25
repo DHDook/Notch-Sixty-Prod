@@ -205,19 +205,23 @@ uint64_t carryInputOvers(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING;
 //  - `commitReadings` (after both rendered a block): what was heard goes to the live graph's readings. While the new one only
 //    warms up that is the live one's own; during the fade it is the larger peak and the larger of the two counts (both count the
 //    same programme). A stage or lane that only one of them has keeps its own;
-//  - `hearReadings` (the fade starts): what the new graph counted unheard no longer counts. With the same latency both counts
-//    start here; otherwise (`sameLatency` false) the later graph still has to play what the other one already counted;
+//  - `hearReadings` (the fade starts): with the same latency at that stage both counts start here. A later new graph still has to
+//    play what the live one already counted; an earlier one is ahead by what the live one still has to play (HeldCount::miss);
 //  - `foldReadings` (just before the outgoing graph retires, also without a fade): what is still unread moves to its successor;
 //  - `settleReadings`: for as many frames as the two latencies differ, the graph that stays plays again what was already counted
 //    in the other, so after each block only what goes beyond that is new;
 //  - `releaseReadings`: the graph that stays measures for itself again.
 // Same stage id, kind and lane only. Peaks are not settled: with different latencies a peak that both play is read again when it
-// is heard again, which a peak-hold meter does not show.
+// is heard again, which a peak-hold meter does not show. Limit of the counts: with different latencies a new graph that also
+// sounds different (louder) can bring in what it counted in its unheard warm-up, and one that goes over at other moments than the
+// live one can have some of that taken for the same event. Both only while the graphs change over.
+// `beginReadings` returns the largest latency difference at such a stage, in frames; `played` counts the frames of the rebuild,
+// with the block just rendered of `frames`.
 // All bounded, no allocation, no lock, sound untouched, any rate and channel count, no latency; the control thread may read either
 // graph meanwhile. A new snapshot starts with nothing held. `foldReadings` returns the bytes moved.
-void beginReadings(SnapHeader *live, SnapHeader *next) N60_RT_NONBLOCKING;
-void commitReadings(SnapHeader *live, SnapHeader *next, bool nextHeard) N60_RT_NONBLOCKING;
-void hearReadings(SnapHeader *live, SnapHeader *next, bool sameLatency) N60_RT_NONBLOCKING;
+uint32_t beginReadings(SnapHeader *live, SnapHeader *next) N60_RT_NONBLOCKING;
+void commitReadings(SnapHeader *live, SnapHeader *next, bool nextHeard, uint64_t played, uint32_t frames) N60_RT_NONBLOCKING;
+void hearReadings(SnapHeader *live, SnapHeader *next) N60_RT_NONBLOCKING;
 void settleReadings(SnapHeader *h) N60_RT_NONBLOCKING;
 void releaseReadings(SnapHeader *h) N60_RT_NONBLOCKING;
 uint64_t foldReadings(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING;
@@ -227,11 +231,33 @@ uint64_t foldReadings(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING;
 // in the other one; a new rebuild keeps that much.
 struct HeldCount {
     uint64_t all, base, given;
-    uint64_t since() const { return all - base; }
-    void clear() { base = all; given = 0; }
+    uint64_t missed;  // new graph: what the live one counted from before this one began, part of since()
+    uint64_t opening; // new graph: what it counted in its first block
+    int64_t lead;     // new graph: how many frames it is ahead of the live one (negative: behind)
+    uint64_t since() const { return all - base + missed; }
+    void clear() { *this = HeldCount{all, all, 0, 0, 0, 0}; }
     void begin() {
         given -= std::min(given, since());
         base = all;
+        missed = opening = 0;
+        lead = 0;
+    }
+    // The new graph's count begins, `ahead` frames ahead of `live`, which has begun: it never plays what `live` still has to replay.
+    void begin(const HeldCount &live, int64_t ahead) {
+        *this = HeldCount{all, all, ahead > 0 ? live.given : 0, 0, 0, ahead};
+    }
+    // Nor what `live` plays in the first `lead` frames; the rest of the block in which those end is what this one played first.
+    // `played` frames so far, `frames` of them in the block just rendered. Being ahead, its count is never below the live one's:
+    // what is lacking later it could not play either (its own delay lines were empty).
+    void miss(const HeldCount &live, uint64_t played, uint32_t frames) {
+        if (lead <= 0) return;
+        if (played == frames) opening = since();
+        const uint64_t was = live.since();
+        if (played < static_cast<uint64_t>(lead) + frames) {
+            const uint64_t both = played > static_cast<uint64_t>(lead) ? opening : 0;
+            if (was > both) missed = std::max(missed, was - both);
+        }
+        if (was > since()) missed += was - since();
     }
     // What is new since the last call, of this count and (when the other graph is heard too) the other's.
     uint64_t take(const HeldCount *other) {
@@ -240,8 +266,9 @@ struct HeldCount {
         given += fresh;
         return fresh;
     }
-    void hear(HeldCount &live, bool sameLatency) {
-        if (sameLatency) live.begin();
+    void hear(HeldCount &live) {
+        if (lead > 0) return;
+        if (lead == 0) live.begin();
         base = all - std::min(since(), live.since());
     }
     // `was` retires and this count goes on.

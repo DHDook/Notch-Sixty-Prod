@@ -273,7 +273,7 @@ void countsOfTwoGraphs() {
     next.begin();
     live.all += 100;
     uint64_t given = live.take(nullptr);
-    next.hear(live, true);
+    next.hear(live);
     next.all += 50;
     given += live.take(&next);
     check(given == 150, "an over that only the new graph plays counts", (double)given);
@@ -287,6 +287,21 @@ void countsOfTwoGraphs() {
     next.begin();  // another change starts meanwhile: 10 are still to come
     next.all += 25;
     check(next.take(nullptr) == 15, "and what goes beyond it", 0);
+    // A new graph 10 frames ahead of one that still has 40 to repeat never plays what that one plays in its first 10 frames.
+    n60::HeldCount late{}, early{};
+    late.given = 40;
+    late.begin();
+    early.begin(late, 10);
+    late.all += 25;
+    early.all += 10;
+    early.miss(late, 8, 8);
+    check(late.take(nullptr) == 0 && early.since() == 35, "what the earlier graph never plays", (double)early.since());
+    late.all += 5 + 10;  // the old burst to the end: 5 before the early graph's first frame, 10 it plays itself
+    early.miss(late, 16, 8);
+    check(early.since() == 40, "the block in which the lead ends", (double)early.since());
+    early.all += 7;  // a new burst
+    early.hear(late);
+    check(late.take(&early) == 7, "only the new burst is new", (double)early.since());
 }
 }  // namespace
 

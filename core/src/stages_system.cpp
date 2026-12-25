@@ -3264,10 +3264,26 @@ void holdProtectionReadings(SnapHeader *h, const StageRec &r, bool hold) N60_RT_
     }
 }
 
-void commitProtectionReadings(SnapHeader *h, const StageRec &r, SnapHeader *other, const StageRec *same, bool otherHeard) N60_RT_NONBLOCKING {
+int64_t beginProtectionReadings(SnapHeader *live, const StageRec &a, const uint32_t *was, SnapHeader *next, const StageRec &r,
+                                const uint32_t *now) N60_RT_NONBLOCKING {
+    // One count for all lanes: the lane whose latency changes most stands for them.
+    int64_t ahead = 0;
+    for (uint32_t k = 0; k < r.laneCount; ++k) {
+        const uint32_t lane = laneOf(r, k);
+        if (!coversProtectionLane(a, lane)) continue;
+        const int64_t d = static_cast<int64_t>(was[lane]) - static_cast<int64_t>(now[lane]);
+        if (std::abs(d) > std::abs(ahead)) ahead = d;
+    }
+    reinterpret_cast<ProtShared *>(sharedState(next, r))->events.begin(reinterpret_cast<ProtShared *>(sharedState(live, a))->events, ahead);
+    return std::abs(ahead);
+}
+
+void commitProtectionReadings(SnapHeader *h, const StageRec &r, SnapHeader *other, const StageRec *same, bool otherHeard,
+                              uint64_t played, uint32_t frames) N60_RT_NONBLOCKING {
     ProtShared &s = *reinterpret_cast<ProtShared *>(sharedState(h, r));
-    const ProtShared *o = same != nullptr && otherHeard ? reinterpret_cast<const ProtShared *>(sharedState(other, *same)) : nullptr;
-    const uint32_t fresh = static_cast<uint32_t>(s.events.take(o != nullptr ? &o->events : nullptr));
+    ProtShared *o = same != nullptr ? reinterpret_cast<ProtShared *>(sharedState(other, *same)) : nullptr;
+    if (o != nullptr) o->events.miss(s.events, played, frames);
+    const uint32_t fresh = static_cast<uint32_t>(s.events.take(o != nullptr && otherHeard ? &o->events : nullptr));
     if (fresh != 0) s.clamps.fetch_add(fresh, std::memory_order_relaxed);
     for (uint32_t k = 0; k < r.laneCount; ++k) {
         commitProtLane(*reinterpret_cast<ProtLane *>(laneState(h, r, k)), protLaneAt(other, same, laneOf(r, k)), otherHeard);
@@ -3280,8 +3296,8 @@ void commitNewProtectionLanes(SnapHeader *next, const StageRec &r, const StageRe
     }
 }
 
-void hearProtectionReadings(SnapHeader *live, const StageRec &was, SnapHeader *next, const StageRec &r, bool sameLatency) N60_RT_NONBLOCKING {
-    reinterpret_cast<ProtShared *>(sharedState(next, r))->events.hear(reinterpret_cast<ProtShared *>(sharedState(live, was))->events, sameLatency);
+void hearProtectionReadings(SnapHeader *live, const StageRec &was, SnapHeader *next, const StageRec &r) N60_RT_NONBLOCKING {
+    reinterpret_cast<ProtShared *>(sharedState(next, r))->events.hear(reinterpret_cast<ProtShared *>(sharedState(live, was))->events);
 }
 
 uint64_t foldProtectionReadings(SnapHeader *from, const StageRec &src, SnapHeader *to, const StageRec &dst) N60_RT_NONBLOCKING {
