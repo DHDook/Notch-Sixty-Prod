@@ -351,9 +351,7 @@ final class RiderReleaseTests: XCTestCase {
                 XCTAssertLessThanOrEqual(off, 1, "step \(step) at \(rate)")
             }
             // No change may be refused for time: that would leave the limiter off. The load reads 0 only without a CPU budget.
-            var status = n60_rebuild_status()
-            status.structSize = UInt32(MemoryLayout<n60_rebuild_status>.size)
-            XCTAssertEqual(n60_graph_get_rebuild_status(OpaquePointer(try XCTUnwrap(rig.host.rawGraph)), &status), N60_STATUS_OK)
+            let status = try rebuildStatus(rig.host)
             XCTAssertGreaterThanOrEqual(status.completed, 7, "at \(rate)")
             XCTAssertEqual(status.refused + status.cancelled, 0, "at \(rate)")
             XCTAssertEqual(status.lastWarmupCpuPercent, 0, "at \(rate)")
@@ -390,6 +388,55 @@ final class RiderReleaseTests: XCTestCase {
             try allOff()
             XCTAssertNotNil(try limiterStage(rig), "still letting go at \(rate)")
             XCTAssertEqual(try UnifiedGraphLatency.describe(rig.host.currentSpec).maxFrames, before, "it adds no delay at \(rate)")
+        }
+    }
+
+    /// E38 S49 (G194): once the rider holds nothing the stage is gone from what the app lists, without a rebuild and without a
+    /// change in the sound.
+    func testTheKeptLimiterStageLeavesTheListsOnceTheRiderHasLetGo() throws {
+        for rate in Self.rates {
+            let rig = try rig(.stereo, rate: rate)
+            func listed(_ spec: UnifiedGraphSpec) -> Bool {
+                spec.stages.contains { $0.kind == N60_STAGE_PROTECTION.rawValue && $0.params.count >= 18 }
+            }
+            try edit(rig) {
+                $0.limiter.enabled = true
+                $0.limiter.ceilingDB = -3
+                $0.gainRider = GainRiderConfiguration(enabled: true, targetGainReductionDB: 0.5, maxReductionDB: 3, speed: .fast)
+            }
+            try play(rig.host, rate: rate, seconds: 1, amplitude: 0.9)
+            try edit(rig) {
+                $0.limiter.enabled = false
+                $0.limiter.truePeakGuardEnabled = false
+                $0.gainRider.enabled = false
+            }
+            try play(rig.host, rate: rate, seconds: 0.1, amplitude: 0.05)
+            XCTAssertTrue(listed(rig.host.currentSpec) && listed(rig.host.appliedSpec), "it still acts at \(rate)")
+            // The rider reads 0 below its resolution: at most a minute of sound.
+            var seconds = 0
+            while seconds < 60, try readout(rig).gainRiderAttenuationDB != 0 {
+                try play(rig.host, rate: rate, seconds: 1, amplitude: 0.05)
+                seconds += 1
+            }
+            XCTAssertLessThan(seconds, 60, "\(rate)")
+            // The lists wait a second of real time after a publish, in case nothing has played yet.
+            let deadline = Date().addingTimeInterval(5)
+            while listed(rig.host.currentSpec), Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+            let graphs = rig.host.graphChangeCount
+            XCTAssertFalse(listed(rig.host.currentSpec), "\(rate)")
+            XCTAssertFalse(listed(rig.host.appliedSpec), "\(rate)")
+            XCTAssertNotNil(try limiterStage(rig), "still in the graph at \(rate)")
+            try play(rig.host, rate: rate, seconds: 0.2, amplitude: 0.05)
+            XCTAssertEqual(try play(rig.host, rate: rate, seconds: 0.1, amplitude: 0.05), 0.05, accuracy: 0.0002, "nothing held back at \(rate)")
+            XCTAssertEqual(rig.host.graphChangeCount, graphs, "looking does not rebuild at \(rate)")
+            // Applying the listed graph again is no rebuild either.
+            XCTAssertNotEqual(try rig.host.apply(rig.host.currentSpec), .published, "\(rate)")
+            // Nor does a rebuild bring it back into the lists, not even for the second a new graph needs to play.
+            let before = try rebuilds(rig.host)
+            try edit(rig) { $0.compressor.enabled = true }
+            XCTAssertFalse(listed(rig.host.currentSpec) || listed(rig.host.appliedSpec), "after a rebuild at \(rate)")
+            try play(rig.host, rate: rate, seconds: 0.2, amplitude: 0.05)
+            XCTAssertGreaterThan(try rebuilds(rig.host), before, "\(rate)")
         }
     }
 
@@ -459,12 +506,159 @@ final class RiderReleaseTests: XCTestCase {
             try play(rig.host, rate: 48_000, seconds: 1.5, amplitude: 0.08, tone: 60.75)
             let after = try play(rig.host, rate: 48_000, seconds: 0.2, amplitude: 0.08, tone: 60.75)
             XCTAssertLessThan(after, before * 0.5, "the retuned notch takes the hum out, \(what)")
-            // The mains drifts: tracking follows.
-            try play(rig.host, rate: 48_000, seconds: 2.5, amplitude: 0.08, tone: 59.5)
-            rig.engine.pollMainsHumTracking()
-            XCTAssertTrue(rig.host.waitForDeferredBuilds())
-            XCTAssertEqual(rig.engine.dynamicsConfiguration.mainsNotch.fundamentalHz, 59.5, accuracy: 0.35, "tracked, \(what)")
+            // The mains drifts: tracking follows, without a rebuild (E38 S49, G191).
+            try run(rig.engine)
+            let graphs = try rebuilds(rig.host)
+            let left = try playAndPoll(rig, seconds: 9, tone: 60.35)
+            XCTAssertEqual(rig.engine.dynamicsConfiguration.mainsNotch.fundamentalHz, 60.35, accuracy: 0.05, "tracked, \(what)")
+            XCTAssertLessThan(left, after * 1.1, "as far down as right after Detect, \(what)")
+            XCTAssertEqual(try rebuilds(rig.host), graphs, "a retune posts one parameter, \(what)")
+            // Switched off, the notch stays where it is.
+            try edit(rig) { $0.mainsNotch.continuousTracking = false }
+            let held = rig.engine.dynamicsConfiguration.mainsNotch.fundamentalHz
+            try playAndPoll(rig, seconds: 8, tone: 60.6)
+            XCTAssertEqual(rig.engine.dynamicsConfiguration.mainsNotch.fundamentalHz, held, "switched off, \(what)")
         }
+    }
+
+    // MARK: Continuous Tracking (E38 S49, G191)
+
+    private func run(_ engine: AudioIOEngine) throws {
+        for state in [AudioLifecycleState.creatingTap, .creatingAggregate, .openingOutput, .starting, .running]
+        where engine.lifecycle.state != .running { try engine.setLifecycle(state) }
+        XCTAssertEqual(engine.lifecycle.state, .running)
+    }
+
+    private func rebuildStatus(_ host: UnifiedGraphHost) throws -> n60_rebuild_status {
+        var status = n60_rebuild_status()
+        status.structSize = UInt32(MemoryLayout<n60_rebuild_status>.size)
+        XCTAssertEqual(n60_graph_get_rebuild_status(OpaquePointer(try XCTUnwrap(host.rawGraph)), &status), N60_STATUS_OK)
+        return status
+    }
+
+    private func rebuilds(_ host: UnifiedGraphHost) throws -> UInt64 { UInt64(try rebuildStatus(host).completed) }
+
+    /// Plays a tone and polls once a second of sound, as the timer does. Returns the level of the last second.
+    @discardableResult
+    private func playAndPoll(_ rig: Rig, seconds: Int, tone: Double) throws -> Double {
+        var last = 0.0
+        for _ in 0..<seconds {
+            last = try play(rig.host, rate: rig.rate, seconds: 1.02, amplitude: 0.08, tone: tone)
+            rig.engine.pollMainsHumTracking()
+        }
+        return last
+    }
+
+    private func trackingRig(_ rate: Double, _ region: MainsRegion) throws -> Rig {
+        let rig = try rig(.stereo, rate: rate)
+        try edit(rig) {
+            $0.mainsNotch.enabled = true
+            $0.mainsNotch.region = region
+            $0.mainsNotch.continuousTracking = true
+        }
+        try run(rig.engine)
+        return rig
+    }
+
+    /// Bass notes beside the mains frequency, long and loud, leave the notch where it is; the hum moving does not.
+    func testTrackingFollowsTheHumAndNotTheBassAtEveryRate() throws {
+        for (index, rate) in Self.rates.enumerated() {
+            let fifty = index % 2 == 0
+            let rig = try trackingRig(rate, fifty ? .hz50 : .hz60), mains = fifty ? 50.0 : 60.0
+            func notch() -> Double { rig.engine.dynamicsConfiguration.mainsNotch.fundamentalHz }
+            // G1 and A1 beside 50 Hz; B flat 1 and B1 beside 60 Hz.
+            for note in fifty ? [48.9994, 51.9131, 55.0] : [58.2705, 61.7354, 65.4064] {
+                try playAndPoll(rig, seconds: 4, tone: note)
+                XCTAssertEqual(notch(), mains, "a note of \(note) Hz at \(rate)")
+            }
+            try playAndPoll(rig, seconds: 9, tone: mains + 0.3)
+            XCTAssertEqual(notch(), mains + 0.3, accuracy: 0.05, "the hum at \(rate)")
+        }
+    }
+
+    /// The engine's own timer does it, with no page open; it runs only while the switch is on and the engine runs.
+    func testTheEnginesTimerTracksOnlyWhileSwitchedOnAndRunning() async throws {
+        let rig = try rig(.stereo, rate: 48_000), engine = rig.engine
+        try edit(rig) { $0.mainsNotch.enabled = true; $0.mainsNotch.region = .hz50 }
+        try run(engine)
+        XCTAssertFalse(engine.mainsHumTracker.isPolling, "the switch is off")
+        try edit(rig) { $0.mainsNotch.continuousTracking = true }
+        XCTAssertTrue(engine.mainsHumTracker.isPolling)
+        try engine.setLifecycle(.reconfiguring)
+        XCTAssertFalse(engine.mainsHumTracker.isPolling, "not while the output is reopened")
+        try engine.setLifecycle(.running)
+        XCTAssertTrue(engine.mainsHumTracker.isPolling)
+
+        let deadline = Date().addingTimeInterval(60)
+        while abs(engine.dynamicsConfiguration.mainsNotch.fundamentalHz - 50.3) > 0.05, Date() < deadline {
+            try play(rig.host, rate: 48_000, seconds: 1.02, amplitude: 0.08, tone: 50.3)
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        XCTAssertEqual(engine.dynamicsConfiguration.mainsNotch.fundamentalHz, 50.3, accuracy: 0.05)
+
+        try edit(rig) { $0.mainsNotch.continuousTracking = false }
+        XCTAssertFalse(engine.mainsHumTracker.isPolling)
+        try edit(rig) { $0.mainsNotch.continuousTracking = true }
+        XCTAssertTrue(engine.mainsHumTracker.isPolling)
+        try engine.setLifecycle(.stopping)
+        XCTAssertFalse(engine.mainsHumTracker.isPolling, "stopped with the engine")
+    }
+
+    /// The notch does not move between the untreated and the treated part of a room-treatment check, and follows again after it.
+    func testTrackingWaitsForARoomTreatmentCheck() throws {
+        let rig = try trackingRig(48_000, .hz50), treatment = rig.engine.mimoGraphTreatment
+        treatment.probeSession = MIMOTreatmentProbeSession(
+            ticket: MIMOTreatmentProbeTicket(fingerprint: "test", seatIDs: [UUID()], issuedAt: Date()))
+        try playAndPoll(rig, seconds: 9, tone: 50.3)
+        XCTAssertEqual(rig.engine.dynamicsConfiguration.mainsNotch.fundamentalHz, 50)
+        treatment.probeSession?.end = .completed
+        try playAndPoll(rig, seconds: 9, tone: 50.3)
+        XCTAssertEqual(rig.engine.dynamicsConfiguration.mainsNotch.fundamentalHz, 50.3, accuracy: 0.05)
+    }
+
+    /// "Detect" has the detector to itself, and tracking goes on afterwards.
+    func testDetectHoldsTracking() async throws {
+        let rig = try trackingRig(48_000, .hz60), engine = rig.engine
+        let detecting = Task { try await engine.detectMainsHumOnce() }
+        while !engine.mainsHumTracker.held { await Task.yield() }
+        XCTAssertFalse(engine.mainsHumTracker.isPolling)
+        // Further away than tracking goes by itself.
+        try play(rig.host, rate: 48_000, seconds: 2.2, amplitude: 0.08, tone: 61.5)
+        let found = try await detecting.value
+        XCTAssertTrue(found)
+        XCTAssertEqual(engine.dynamicsConfiguration.mainsNotch.fundamentalHz, 61.5, accuracy: 0.35)
+        XCTAssertTrue(engine.mainsHumTracker.isPolling)
+        XCTAssertFalse(engine.mainsHumTracker.held)
+    }
+
+    /// A refused retune (or one while a message is on screen) neither shows nor removes a message.
+    func testARetuneLeavesTheMessageOnScreen() throws {
+        let rig = try trackingRig(48_000, .hz50)
+        rig.engine.setLastError("The output was unplugged.")
+        try playAndPoll(rig, seconds: 9, tone: 50.3)
+        XCTAssertEqual(rig.engine.dynamicsConfiguration.mainsNotch.fundamentalHz, 50.3, accuracy: 0.05)
+        XCTAssertEqual(rig.engine.lastErrorDescription, "The output was unplugged.")
+    }
+
+    /// What the notch did by itself is no edit: undo still works after it and does not take the notch back.
+    func testARetuneKeepsTheDynamicsPagesUndo() throws {
+        let rig = try trackingRig(48_000, .hz50), engine = rig.engine
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        let history = ProductionDynamicsView.makeHistory()
+        history.configure(
+            undoManager: undo, live: { engine.dynamicsConfiguration }, apply: { try engine.replaceDynamicsConfiguration($0) })
+        let before = engine.dynamicsConfiguration
+        try edit(rig) { $0.compressor.ratio = 6 }
+        history.record(before: before, after: engine.dynamicsConfiguration, name: "Ratio", coalesceKey: nil)
+        try playAndPoll(rig, seconds: 9, tone: 50.3)
+        history.observeLiveChange()
+        let tracked = engine.dynamicsConfiguration.mainsNotch.fundamentalHz
+        XCTAssertEqual(tracked, 50.3, accuracy: 0.05)
+        XCTAssertTrue(undo.canUndo)
+        undo.undo()
+        XCTAssertEqual(engine.dynamicsConfiguration.compressor.ratio, before.compressor.ratio)
+        XCTAssertEqual(engine.dynamicsConfiguration.mainsNotch.fundamentalHz, tracked, "the notch stays on the hum")
     }
 
     // MARK: Level meters and multiband per reader (E38 S48, G186)
@@ -496,6 +690,39 @@ final class RiderReleaseTests: XCTestCase {
             for reader in [DynamicsReadingShares.Reader.meters, .snapshots] {
                 XCTAssertEqual(host.meter(stageId: stage, lane: 0, for: reader)?.peak, 0, "once at \(rate)")
                 XCTAssertEqual(host.overRangeSamples(stageId: stage, lane: 0, for: reader), 0, "once at \(rate)")
+            }
+        }
+    }
+
+    /// E38 S49 (G192): a burst the outgoing graph plays after the publish read it, up to the end of the crossfade, reaches every
+    /// reader once: the output meter's peak and overs, and the hard limit's event.
+    func testWhatTheOldGraphPlaysAfterAPublishReachesEveryReaderOnceAtEveryRate() throws {
+        for rate in Self.rates {
+            var loud = UnifiedGraphLane(), quiet = UnifiedGraphLane()
+            loud.preGain = 1
+            quiet.preGain = 0.001
+            var configuration = UnifiedGraphConfiguration(sampleRate: rate, lanes: [loud, loud])
+            configuration.outputProtection = UnifiedGraphOutputProtection()
+            let old = try configuration.makeSpec()
+            configuration.lanes = [quiet, quiet]
+            // Another topology, so this is a rebuild and not a posted gain.
+            let next = try configuration.makeSpec().insertingExternalRackStage(latencyFrames: 0)
+            let host = try UnifiedGraphHost(spec: old)
+            defer { host.release() }
+            let stage = N60_LSTAGE_METER_OUT
+            try play(host, rate: rate, seconds: 0.1, amplitude: 0.05)
+            for reader in [DynamicsReadingShares.Reader.meters, .snapshots] { _ = host.meter(stageId: stage, lane: 0, for: reader) }
+            XCTAssertEqual(try host.apply(next), .published)
+            // Only the old graph is heard at the start of the fade, and it is 60 dB louder.
+            try play(host, rate: rate, seconds: 0.25, amplitude: 1.4)
+            for reader in [DynamicsReadingShares.Reader.meters, .snapshots] {
+                XCTAssertGreaterThan(try XCTUnwrap(host.meter(stageId: stage, lane: 0, for: reader)).peak, 1, "\(reader) at \(rate)")
+                XCTAssertGreaterThan(host.overRangeSamples(stageId: stage, lane: 0, for: reader), 0, "\(reader) at \(rate)")
+            }
+            try play(host, rate: rate, seconds: 0.05, amplitude: 1.4)
+            for reader in [DynamicsReadingShares.Reader.meters, .snapshots] {
+                XCTAssertLessThan(try XCTUnwrap(host.meter(stageId: stage, lane: 0, for: reader)).peak, 0.01, "once, \(reader) at \(rate)")
+                XCTAssertEqual(host.overRangeSamples(stageId: stage, lane: 0, for: reader), 0, "once, \(reader) at \(rate)")
             }
         }
     }

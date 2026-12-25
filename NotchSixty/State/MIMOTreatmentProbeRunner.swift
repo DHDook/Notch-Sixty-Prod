@@ -108,8 +108,8 @@ final class MIMOTreatmentProbeRunner: ObservableObject {
             for seat in seats {
                 try Task.checkCancellation()
                 let captured = try await capturer.capture(seatID: seat, treated: true)
-                // A probe that ended during the capture (limit, fault, change) makes this capture invalid.
-                guard let session = treatment.probeSession, session.isLive, session.armed else {
+                // A probe that ended during the capture (limit, fault, change, or a rebuild no poll has seen yet) makes it invalid.
+                guard treatment.confirmStillTreating(), let session = treatment.probeSession, session.isLive, session.armed else {
                     throw MIMOTreatmentProbeRunnerError.probeEnded(treatment.probeSession?.end ?? .userStopped)
                 }
                 treatedMeasurements.append(contentsOf: captured)

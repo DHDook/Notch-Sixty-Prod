@@ -15,7 +15,7 @@ struct ProductionDynamicsView: View {
     @State private var mainsDetectionMessage: String?
     @State private var actionError: String?
     @Environment(\.undoManager) private var undoManager
-    @State private var history = EditHistory<DynamicsConfiguration>()
+    @State private var history = Self.makeHistory()
     /// E33 S4: numbered groups, the dynamic EQ link row and navigator accessibility. Off keeps today's page.
     private let enhanced = FeatureFlags().isEnabled(.eqPageEnhancements)
     /// E33 S4: switches to the Equalizer page; the band is passed through `EQBandFocusRequest`.
@@ -130,7 +130,7 @@ struct ProductionDynamicsView: View {
                 DynamicsStartFromMenu(
                     hasUnsavedDynamicsEdits: {
                         guard let preset = profiles?.selectedContentPreset else { return false }
-                        return preset.state.dynamics != engine.dynamicsConfiguration
+                        return preset.state.dynamics != engine.dynamicsConfiguration.takingTrackedHum(from: preset.state.dynamics)
                     },
                     apply: { point in update(name: "Start from \(point.title)") { $0 = point.applying(to: $0) } })
             }
@@ -828,6 +828,7 @@ struct ProductionDynamicsView: View {
 
             HStack {
                 Toggle("Continuous Tracking", isOn: boolBinding({ $0.mainsNotch.continuousTracking }, { $0.mainsNotch.continuousTracking = $1 }))
+                    .help("Follows a hum that drifts slowly, up to about half a hertz. Press Detect for a hum further away. Waits while a Quiet Zone or a room treatment is on.")
                 Spacer()
                 Button(mainsDetectInFlight ? "Detecting…" : "Detect") {
                     guard !mainsDetectInFlight else { return }
@@ -1266,6 +1267,11 @@ struct ProductionDynamicsView: View {
             },
             endGesture: { history.endGesture(after: engine.dynamicsConfiguration) }
         )
+    }
+
+    /// The frequency Continuous Tracking found is not an edit: a retune keeps the steps, and an undo keeps the frequency.
+    static func makeHistory() -> EditHistory<DynamicsConfiguration> {
+        EditHistory(normalize: { $0.withoutTrackedHum }, adjustRestored: { $0.takingTrackedHum(from: $1) })
     }
 
     private func configureHistory() {

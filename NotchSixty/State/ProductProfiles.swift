@@ -1570,7 +1570,9 @@ final class ProductProfileController: ObservableObject {
 
     var selectedContentPresetIsDirty: Bool {
         guard let preset = selectedContentPreset else { return true }
-        return preset.state != captureContentState()
+        var current = captureContentState()
+        current.dynamics = current.dynamics.takingTrackedHum(from: preset.state.dynamics)  // E38 S49: following the hum is no edit
+        return preset.state != current
     }
 
     var selectedSystemProfileIsDirty: Bool {

@@ -378,8 +378,9 @@ final class UnifiedGraphEngineTests: XCTestCase {
             XCTAssertTrue(active.truePeakGuardActive, "guard on, rate \(rate)")
 
             XCTAssertEqual(try host.apply(try configuration(limiter: false).makeSpec()), .published, "rate \(rate)")
-            try render(0, 8)
-            _ = host.dynamicsReadings()  // discard what the swap-over block measured
+            // To the end of the crossfade: what the old graph still limits until then is in the first read (E38 S49, G192).
+            try render(0, Int((rate * 0.1 / 512).rounded(.up)))
+            _ = host.dynamicsReadings()
             try render(0, 8)
             let bypassed = try XCTUnwrap(host.dynamicsReadings(), "rate \(rate)")
             XCTAssertEqual(bypassed.limiterGainReductionDB, 0, "bypassed reduction, rate \(rate)")

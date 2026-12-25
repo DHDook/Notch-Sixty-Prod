@@ -487,6 +487,29 @@ final class MIMOTreatmentProbeTests: XCTestCase {
         XCTAssertFalse(r2.treatment.isArmed)
     }
 
+    /// E38 S49 (G193): a rebuild no poll has seen yet ends the check when the capture ends, and that capture is not kept.
+    func testARebuildDuringATreatedCaptureEndsTheCheckAndDropsTheCapture() async throws {
+        let r = try rig(rate: 48_000)
+        guard case .success = ticket(r) else { return XCTFail() }
+        let capturer = FakeCapturer(rate: 48_000)
+        capturer.treatment = r.treatment
+        var held = readback()
+        r.treatment.checkNow = { [self] in
+            guard r.treatment.isArmed else { return }
+            held.held = 1
+            r.treatment.observe(context: self.context(rate: 48_000), readback: held)
+        }
+        let runner = MIMOTreatmentProbeRunner(
+            treatment: r.treatment, capturer: capturer,
+            armProbe: { [self] in try await r.treatment.requestProbeArm(context: self.context(rate: 48_000)) })
+        try await runner.captureControls()
+        await XCTAssertThrowsErrorAsync(try await runner.armAndMeasureTreated()) { _ in }
+        XCTAssertFalse(r.treatment.isArmed)
+        XCTAssertTrue(runner.treatedMeasurements.isEmpty)
+        XCTAssertNotEqual(r.treatment.probeSession?.end, .completed)
+        XCTAssertEqual(r.treatment.arm.lastDisarmReason, .transportReconfigured)
+    }
+
     /// G57: a stimulus that cannot be removed is a state of its own, after the controls and after the treated pass.
     func testAFailedStimulusRemovalIsAVisibleStateAfterEveryStep() async throws {
         let r = try rig(rate: 48_000)

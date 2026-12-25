@@ -313,6 +313,11 @@ bool fadesLinearly(const n60::SnapHeader *live, const n60::SnapHeader *next) N60
     return std::memcmp(a, b, sizeof a) == 0;
 }
 
+// Realtime thread, just before `current` retires: its unread meter and limiter maxima go to its successor (E38 S49, G192).
+void handOnReadings(n60_graph *g, n60::SnapHeader *next) N60_RT_NONBLOCKING {
+    g->rtBudget -= std::min(g->rtBudget, n60::foldReadings(g->current, next));
+}
+
 // Realtime thread: take a published snapshot. A fade-less snapshot replaces the live one at once;
 // otherwise it starts a rebuild. While a rebuild runs the next published snapshot waits in pending.
 void adopt(n60_graph *g) {
@@ -345,8 +350,10 @@ void adopt(n60_graph *g) {
     const bool deferred = next->fadeFrames == 0 && (carryPending || shedPending);
     // MIMO treatment goes silent in whichever instance is replaced and stays so until the host disarms and re-arms it.
     n60::mimoRebuildMute(next, true);
+    n60::markReadings(g->current);  // E38 S49 (G192)
     if (next->fadeFrames == 0 && !deferred) {
         settleDenoiser(g, g->current, next);
+        handOnReadings(g, next);
         retireSnapshot(g, g->current);
         g->current = next;
         g->liveSnap.store(next, std::memory_order_release);
@@ -381,6 +388,7 @@ void finishRebuild(n60_graph *g, uint32_t result) {
     // result: 1 completed (incoming becomes live), 2 refused for CPU budget, 3 cancelled on non-finite output.
     if (result == 1) {
         settleDenoiser(g, g->current, g->incoming);
+        handOnReadings(g, g->incoming);
         retireSnapshot(g, g->current);
         g->current = g->incoming;
         g->liveSnap.store(g->current, std::memory_order_release);

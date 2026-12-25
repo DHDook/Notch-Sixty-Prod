@@ -88,6 +88,9 @@ struct MeterLane {
     uint32_t oversGen;      // the generation parameter the count was last cleared for
     uint32_t oversWasOn;    // detect was 1 in the previous block (the history is stale when it was 0)
     OversDetector over;
+    // E38 S49 (G192), realtime thread only: every over-range sample this lane has counted, and that total when the rebuild that
+    // replaces its snapshot began, so what both graphs counted in that rebuild is handed on once (`foldReadings`).
+    uint64_t overAll, overAllAtAdopt;
 };
 
 n60_status validateInputOversParams(const float *p) {
@@ -708,6 +711,7 @@ n60_status buildSnapshot(const n60_graph_desc &d, uint32_t epoch, SnapHeader **o
                     m->oversGen = 0;
                     m->oversWasOn = 0;
                     m->over.init();
+                    m->overAll = m->overAllAtAdopt = 0;
                     break;
                 }
                 case N60_STAGE_GAIN: {
@@ -1013,6 +1017,58 @@ uint64_t carryInputOvers(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING {
     return bytes;
 }
 
+namespace {
+
+const StageRec *sameStage(const SnapHeader *h, const StageRec &like) N60_RT_NONBLOCKING {
+    const StageRec *t = stages(h);
+    for (uint32_t j = 0; j < h->stageCount; ++j) {
+        if (t[j].id == like.id && t[j].kind == like.kind) return &t[j];
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+void markReadings(SnapHeader *live) N60_RT_NONBLOCKING {
+    if (live == nullptr) return;
+    const StageRec *t = stages(live);
+    for (uint32_t i = 0; i < live->stageCount; ++i) {
+        if (t[i].kind == N60_STAGE_PROTECTION) markProtectionReadings(live, t[i]);
+        if (t[i].kind != N60_STAGE_METER_IN && t[i].kind != N60_STAGE_METER_OUT) continue;
+        for (uint32_t l = 0; l < t[i].laneCount; ++l) {
+            MeterLane &m = *reinterpret_cast<MeterLane *>(laneState(live, t[i], l));
+            m.overAllAtAdopt = m.overAll;
+        }
+    }
+}
+
+uint64_t foldReadings(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING {
+    if (from == nullptr || to == nullptr) return 0;
+    uint64_t moved = 0;
+    const StageRec *dst = stages(to);
+    for (uint32_t i = 0; i < to->stageCount; ++i) {
+        const bool meter = dst[i].kind == N60_STAGE_METER_IN || dst[i].kind == N60_STAGE_METER_OUT;
+        if (!meter && dst[i].kind != N60_STAGE_PROTECTION) continue;
+        const StageRec *src = sameStage(from, dst[i]);
+        if (src == nullptr) continue;
+        if (!meter) {
+            moved += foldProtectionReadings(from, *src, to, dst[i]);
+            continue;
+        }
+        for (uint32_t l = 0; l < dst[i].laneCount; ++l) {
+            const uint32_t lane = dst[i].laneFirst + l;
+            if (lane < src->laneFirst || lane >= src->laneFirst + src->laneCount) continue;
+            MeterLane &a = *reinterpret_cast<MeterLane *>(laneState(from, *src, lane - src->laneFirst));
+            MeterLane &b = *reinterpret_cast<MeterLane *>(laneState(to, dst[i], l));
+            atomicMaxFloat(b.peakBits, bitsFloat(a.peakBits.exchange(0, std::memory_order_relaxed)));
+            const uint64_t over = countToHandOn(a.overRange.exchange(0, std::memory_order_relaxed), a.overAll - a.overAllAtAdopt, b.overAll);
+            if (over != 0) b.overRange.fetch_add(over, std::memory_order_relaxed);
+            moved += sizeof(uint32_t) + sizeof(uint64_t);
+        }
+    }
+    return moved;
+}
+
 bool readDynamics(SnapHeader *snap, uint32_t stageId, uint32_t lane, n60_dynamics_readback *out) {
     const StageRec *r = findStage(snap, stageId);
     if (r == nullptr) return false;
@@ -1073,6 +1129,7 @@ void runMeter(MeterLane &m, const float *buf, uint32_t frames) {
         sum = std::fma(double(buf[i]), double(buf[i]), sum);
     }
     if (over != 0) m.overRange.fetch_add(over, std::memory_order_relaxed);
+    m.overAll += over;
     const uint32_t pb = floatBits(peak);
     uint32_t seen = m.peakBits.load(std::memory_order_relaxed);
     while (pb > seen && !m.peakBits.compare_exchange_weak(seen, pb, std::memory_order_relaxed)) {

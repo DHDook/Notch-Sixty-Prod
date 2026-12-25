@@ -96,6 +96,16 @@ final class MIMOGraphTreatment: ObservableObject {
     /// (the graph must show arm = 0 and trip = 0 first).
     private(set) var latchMayBeHeld = false
     private var armedFingerprint: String?
+    /// E38 S49 (G193): the core holds the treatment off after every rebuild, also one no route in the app announced (a dither
+    /// change from outside, a full parameter queue). `coreHasTreated` is true once a reading since the arm showed the stage on
+    /// and not held; `heldReadings` counts the readings in a row that showed it held before that. Both restart at every arm.
+    private var coreHasTreated = false
+    private var heldReadings = 0
+    /// Readings (one per poll, 250 ms) a new arm may still read held: the arm word is applied at the next block, and the latch
+    /// it cleared is reported at the end of that block. An arm still held after this never treated anything.
+    static let heldReadingsAllowedAfterArming = 4
+    /// Reads the core and checks the switch now, between two polls (the engine sets it).
+    var checkNow: (() -> Void)?
     /// E19 S12b: the probe in progress or last ended (`MIMOGraphTreatment+Probe.swift`). In memory only; never a permit.
     @Published var probeSession: MIMOTreatmentProbeSession?
     /// E19 S12c-ui-b (G49): the result of the last ended probe, set only by `probeResult(seats:sampleRate:)`. The screen's permit
@@ -275,6 +285,8 @@ final class MIMOGraphTreatment: ObservableObject {
         guard var live = stage else { throw ArmRefusal.noStagedDesign }
         try arm.arm(environment: environment(context))
         armedAsProbe = probe
+        coreHasTreated = false
+        heldReadings = 0
         armedFingerprint = currentFingerprint(live, context, selfQualified: probe ? true : nil)
         if probe { probeArmed() }
         lastRefusal = nil
@@ -299,7 +311,11 @@ final class MIMOGraphTreatment: ObservableObject {
         // A disarm word that did not reach the core is re-posted until it does.
         if let pending = pendingPublish { post(pending) }
         probeObserveUnarmed(context: context)
-        guard arm.isArmed else { return }
+        guard arm.isArmed else {
+            // Unarmed: a held latch (a rebuild since the last arm) must be cleared before the next one.
+            if let readback, readback.held != 0 { latchMayBeHeld = true }
+            return
+        }
         if !flags.isEnabled(.mimoTreatment) { arm.disarm(.featureSwitchedOff); return }
         arm.observe(environment(context))
         guard arm.isArmed else { return }
@@ -316,12 +332,33 @@ final class MIMOGraphTreatment: ObservableObject {
         }
         if armedAsProbe, probeObserveArmed(readback: readback, hardLimitGainReductionDB: hardLimitGainReductionDB) { return }
         if let readback, readback.faultLatched != 0 { arm.disarm(.treatmentFault); return }
+        if let readback, heldByRebuild(readback) { arm.disarm(.transportReconfigured); return }
         // Dead-man lease (E19 G22): every poll tick while armed changes word [6]; a silent host latches the core's fault.
         if var beating = stage {
             beating.heartbeat = beating.heartbeat >= UnifiedGraphMIMOStage.maxHeartbeat ? 1 : beating.heartbeat + 1
             stage = beating
             post(beating)
         }
+    }
+
+    /// True when the core holds an armed treatment off, which only a rebuild does without a fault or a trip. At once after a
+    /// reading that showed it on; a new arm first gets the time its arm word needs.
+    private func heldByRebuild(_ readback: n60_mimo_readback) -> Bool {
+        guard readback.held != 0 else {
+            heldReadings = 0
+            if readback.state != 0 { coreHasTreated = true }
+            return false
+        }
+        heldReadings += 1
+        return coreHasTreated || heldReadings >= Self.heldReadingsAllowedAfterArming
+    }
+
+    /// Checks the core now and says whether the treatment is still on, so a capture that ends just after a rebuild is not kept
+    /// as a treated one. Only ever disarms.
+    func confirmStillTreating() -> Bool {
+        checkNow?()
+        if arm.isArmed, heldReadings > 0 { arm.disarm(.transportReconfigured) }
+        return arm.isArmed
     }
 
     private func environment(_ context: Context) -> LiveTreatmentEnvironment {

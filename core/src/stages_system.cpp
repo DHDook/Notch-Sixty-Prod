@@ -622,6 +622,7 @@ struct ProtShared {
     std::atomic<uint32_t> sustainedNowBits;  // ABI v68: sustained limiter reduction (dB, float bits) at the end of the last block
     std::atomic<uint32_t> sustainedPreBits;  // ABI v68: the same with the rider's needed share added
     std::atomic<uint32_t> clamps;            // ABI v43: safety-clamp events since the last read (relaxed; read and reset by the control thread)
+    uint32_t clampsAll, clampsAtAdopt;       // E38 S49 (G192), realtime thread only: every event so far, and that total when the rebuild that replaces this snapshot began
     ProtCfg cfg;                              // cached: pow/exp are not redone every block
     // followed by float val[cap]; uint64_t idx[cap]
 };
@@ -2354,6 +2355,7 @@ inline void protLimitSample(ProtShared &sh, const ProtCfg &c, double attackStep,
     }
     if (safety > c.ceilLin) {
         sh.clamps.fetch_add(1u, std::memory_order_relaxed);
+        ++sh.clampsAll;
         const float sg = c.ceilLin / std::fmax(safety, kEps);
         for (uint32_t l = 0; l < n; ++l) hp[l][off] *= sg;
     }
@@ -2467,6 +2469,7 @@ void protClampPass(ProtShared &sh, const ProtCfg &c, uint32_t n, float *const *h
     for (uint32_t s = 0; s < count; ++s) {
         if (safetyA[s] > c.ceilLin) {
             sh.clamps.fetch_add(1u, std::memory_order_relaxed);
+            ++sh.clampsAll;
             const float sg = c.ceilLin / std::fmax(safetyA[s], kEps);
             for (uint32_t l = 0; l < n; ++l) hp[l][s] *= sg;
         }
@@ -3201,6 +3204,35 @@ uint64_t systemRiderCarry(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING {
         }
     }
     return bytes;
+}
+
+void markProtectionReadings(SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING {
+    ProtShared &s = *reinterpret_cast<ProtShared *>(sharedState(h, r));
+    s.clampsAtAdopt = s.clampsAll;
+}
+
+uint64_t foldProtectionReadings(SnapHeader *from, const StageRec &src, SnapHeader *to, const StageRec &dst) N60_RT_NONBLOCKING {
+    ProtShared &a = *reinterpret_cast<ProtShared *>(sharedState(from, src));
+    ProtShared &b = *reinterpret_cast<ProtShared *>(sharedState(to, dst));
+    const uint32_t events = static_cast<uint32_t>(
+        countToHandOn(a.clamps.exchange(0u, std::memory_order_relaxed), a.clampsAll - a.clampsAtAdopt, b.clampsAll));
+    if (events != 0) b.clamps.fetch_add(events, std::memory_order_relaxed);
+    uint64_t moved = sizeof(uint32_t);
+    for (uint32_t k = 0; k < dst.laneCount; ++k) {
+        for (uint32_t j = 0; j < src.laneCount; ++j) {
+            if (laneOf(src, j) != laneOf(dst, k)) continue;
+            ProtLane &la = *reinterpret_cast<ProtLane *>(laneState(from, src, j));
+            ProtLane &lb = *reinterpret_cast<ProtLane *>(laneState(to, dst, k));
+            atomicMaxFloat(lb.inTpBits, bitsToFloat(la.inTpBits.exchange(0, std::memory_order_relaxed)));
+            atomicMaxFloat(lb.outTpBits, bitsToFloat(la.outTpBits.exchange(0, std::memory_order_relaxed)));
+            atomicMaxFloat(lb.grMaxBits, bitsToFloat(la.grMaxBits.exchange(0, std::memory_order_relaxed)));
+            atomicMaxFloat(lb.preTpBits, bitsToFloat(la.preTpBits.exchange(0, std::memory_order_relaxed)));
+            atomicMaxFloat(lb.riderMaxBits, bitsToFloat(la.riderMaxBits.exchange(0, std::memory_order_relaxed)));
+            moved += 5 * sizeof(uint32_t);
+            break;
+        }
+    }
+    return moved;
 }
 
 uint32_t systemRebuildMute(SnapHeader *h, bool silentNow) N60_RT_NONBLOCKING {
