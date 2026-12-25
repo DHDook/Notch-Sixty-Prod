@@ -53,14 +53,10 @@ extension SystemSetupFlowModel {
     /// Plays the test tone on one speaker (or the sub) inside the safe range, or stops it when it is already playing there.
     func playByEarTone(lane: Int) {
         if noiseIsPlaying, level.target == .lane(lane) { stopNoise(); return }
-        if speakersToTrim.isEmpty {
-            selectNoiseTarget(lane: lane)
-            levelEnterByEarRange()
-        } else {
-            stopNoise()
-            if noiseIsPlaying { return }
-            selectByEarTarget(lane: lane)
-        }
+        // G200: a level raised on one speaker is used on the other too, in a pair as in a wide layout.
+        stopNoise()
+        if noiseIsPlaying { return }
+        selectByEarTarget(lane: lane)
         toggleNoiseIfStopped()
     }
 
@@ -84,6 +80,7 @@ extension SystemSetupFlowModel {
             try editStereoAlignment { alignment in
                 if side == .left { alignment.left.trimDB = wanted } else { alignment.right.trimDB = wanted }
             }
+            noteByEarPairTrim(side, wanted)
             message = nil
         } catch { message = error.localizedDescription }
     }

@@ -2855,7 +2855,9 @@ final class ProductProfileController: ObservableObject {
         if !setupChange || state.headphoneDeviceProfile != engine.headphoneDeviceProfileConfiguration {
             try step("headphone profile") { try engine.replaceHeadphoneDeviceProfileConfiguration(nil) }
         }
-        if !setupChange || state.outputDeviceProfile != engine.outputDeviceProfileConfiguration {
+        // E38 S52 (G201): a change of speaker trims alone leaves the playing layout in place; it is set live below.
+        if !setupChange || (state.outputDeviceProfile != engine.outputDeviceProfileConfiguration
+                            && !engine.takesLiveSpeakerTrims(from: state.outputDeviceProfile)) {
             try step("speaker output profile") { try engine.replaceOutputDeviceProfileConfiguration(nil) }
         }
         // E39 S6d: the routing goes from the old one to the new one in one step, after the bass switch it depends on; a

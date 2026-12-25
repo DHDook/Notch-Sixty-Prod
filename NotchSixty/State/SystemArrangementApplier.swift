@@ -20,6 +20,33 @@ enum SystemArrangementApplier {
         // and that is confirmed in the routing editor alone.
         let routing = groupRouting(compiled, arrangement: arrangement, previous: base.systemArrangement)
         if groups, case .captured(let routing) = routing { try profiles.requireHighPassKept(by: routing, consent: .ask) }
+        // E38 S52 (G203): the writes are one graph publish and one roll back, so a later refusal leaves neither a new
+        // crossover with the earlier arrangement nor the reverse.
+        let earlier = profiles.captureSystemState()
+        let alignment = engine.appliedStereoAlignment
+        func rollBack() {
+            putBack(earlier, alignment: alignment, routingWritten: routing.isCaptured, profiles: profiles, engine: engine)
+        }
+        do {
+            try engine.batchingGraphPublishes {
+                do {
+                    try write(compiled, target: target, arrangement: arrangement, routing: routing,
+                              profiles: profiles, engine: engine)
+                } catch {
+                    rollBack()  // in the same batch, so the partial change is never heard
+                    throw error
+                }
+            }
+        } catch {
+            try? engine.batchingGraphPublishes { rollBack() }  // the publish at the end was refused
+            throw error
+        }
+    }
+
+    private static func write(
+        _ compiled: CompiledArrangement, target: PlaybackSystemState, arrangement: SystemArrangement,
+        routing: SetupPart<SpeakerRoutingConfiguration?>, profiles: ProductProfileController, engine: AudioIOEngine
+    ) throws {
         // Clearing the profile first keeps each validation true whichever way the bass switch moves. It also refuses before
         // anything is stored while the system's crossover is not loaded (E39 S6d, G68).
         // E38 S51: the layout that plays stays in place; at most its speakers' trims change, live.
@@ -34,6 +61,28 @@ enum SystemArrangementApplier {
         try engine.applyStereoAlignment(compiled.stereoAlignment)
         if case .captured(let routing) = routing {
             try profiles.replaceSelectedSystemSpeakerRouting(routing)
+        }
+    }
+
+    /// Puts back what `write` changed, part by part; a part that did not change is not written again.
+    private static func putBack(
+        _ earlier: PlaybackSystemState, alignment: StereoBassAlignment?, routingWritten: Bool,
+        profiles: ProductProfileController, engine: AudioIOEngine
+    ) {
+        let now = profiles.captureSystemState()
+        let profileMoved = now.outputDeviceProfile != earlier.outputDeviceProfile
+        let bassMoved = now.bassManagement != earlier.bassManagement
+        if (profileMoved || bassMoved), !engine.takesLiveSpeakerTrims(from: earlier.outputDeviceProfile) {
+            try? profiles.replaceSelectedSystemOutputDeviceProfile(nil)
+        }
+        if bassMoved { try? profiles.replaceSelectedSystemBassManagement(earlier.bassManagement) }
+        if profileMoved { try? profiles.replaceSelectedSystemOutputDeviceProfile(earlier.outputDeviceProfile) }
+        if now.systemArrangement != earlier.systemArrangement {
+            try? profiles.replaceSelectedSystemArrangement(earlier.systemArrangement)
+        }
+        if engine.appliedStereoAlignment != alignment { try? engine.applyStereoAlignment(alignment) }
+        if routingWritten, now.speakerRouting != earlier.speakerRouting {
+            try? profiles.replaceSelectedSystemSpeakerRouting(earlier.speakerRouting, lowerHighPass: .goingBack)
         }
     }
 
