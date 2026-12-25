@@ -423,7 +423,7 @@ final class QuietZoneFeedForwardSurveyController: ObservableObject {
                 base: baseSettings, path: pathState.path, sampleRate: output.nominalSampleRate)
             if pathState.path == .subOutput {
                 try startClassASeatPasses(
-                    output: output, seat: seat, settings: settings, bass: bass, pathState: pathState,
+                    output: output, seat: seat, settings: settings, bass: Self.mainsAndSub(bass), pathState: pathState,
                     arrangement: arrangement, preview: preview, thenLeakage: thenLeakage)
                 return
             }
@@ -603,6 +603,23 @@ extension QuietZoneFeedForwardSurveyController {
         var outputs: [AudioOutputDevice]
     }
 
+    /// The crossover as the live feed uses it (`hostedQuietZoneSplitter`): a compiled arrangement stores no stereo split
+    /// mode, because its outputs come from the profile or the routing, so it is named here.
+    private static func mainsAndSub(_ bass: BassManagementConfiguration) -> BassManagementConfiguration {
+        var bass = bass
+        bass.physicalOutputMode = .mainsSub
+        return bass
+    }
+
+    /// Two mains and one sub, each on its own output. On a group the three outputs may be spread over the devices, so the
+    /// leader alone can have fewer than three (E39 S6c, G21). For measuring only: what live Quiet Zone accepts is
+    /// `TwoChannelAncEligibility`, unchanged.
+    static func canMeasureBassPath(_ arrangement: SystemArrangement) -> Bool {
+        arrangement.isTwoMainsOneSub
+            || (arrangement.outputs.group.members.count > 1 && arrangement.layout == .stereo
+                && arrangement.bass == .dspToSubOutputs && arrangement.subOutputs.count == 1)
+    }
+
     private func classARoute(output: AudioOutputDevice) throws -> ClassARoute {
         let engine = quietZone.engine
         // E39 S6c (G21): a group's own route; it refuses a speaker whose driver must not get a full sweep.
@@ -670,7 +687,7 @@ extension QuietZoneFeedForwardSurveyController {
         settings: RoomCorrectionSweepSettings, bass: BassManagementConfiguration, pathState: AncBassPathState,
         arrangement: SystemArrangement, preview: Double?, thenLeakage: Bool
     ) throws {
-        guard arrangement.isTwoMainsOneSub else { throw SubPathMeasurement.PlanError.unsupportedShape }
+        guard Self.canMeasureBassPath(arrangement) else { throw SubPathMeasurement.PlanError.unsupportedShape }
         let route = try classARoute(output: output)
         let program = try RoomCorrectionSweepGenerator().makeProgram(settings: settings)
         let passes = try SubPathMeasurement.seatPasses(
@@ -723,7 +740,7 @@ extension QuietZoneFeedForwardSurveyController {
         survey: QuietZoneFeedForwardDesignSurvey, program: RoomCorrectionSweepProgram, bassPath: AncBassPathState
     ) throws {
         let route = try classARoute(output: output)
-        let bass = quietZone.engine.bassManagementConfiguration
+        let bass = Self.mainsAndSub(quietZone.engine.bassManagementConfiguration)
         let passes = try SubPathMeasurement.seatPasses(
             program: program, bass: bass, map: route.map, outputChannelCount: Int(route.plan.physicalChannelCount))
         let signals = try SubPathMeasurement.leakageSignals(passes: passes)
