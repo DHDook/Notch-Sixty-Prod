@@ -812,7 +812,8 @@ graduated in its last slice, and is added to this section by its first slice PR.
   - [x] S49 `e38/tracking-and-rebuild-window` (needs-owner; G191 to G194): continuous hum tracking in the shipped app; peaks and hard-limit events during a graph change; every rebuild ends an armed room-treatment check; the leftover limiter stage goes when the rider has let go
   - [x] S50 `e38/hum-detector-lowpass` (needs-owner; G195 to G197): the hum detector hears only the mains range; a graph change repeats no reading; a Detect while tracking counts as an edit
   - [x] S51 `e38/by-ear-trim-multichannel` (needs-owner; G120): Simple setup's Levels by ear trims every speaker of a layout of three or more channels on one device, live
-  - [ ] S52 `e38/by-ear-leftovers` (needs-owner; G199 to G203): the two-channel by-ear step resumes and compares like the wide one; Cancel while playing; by-ear trims on groups and with an active crossover
+  - [x] S52 `e38/by-ear-leftovers` (needs-owner; G199, G200, G201, G203): the two-channel by-ear step resumes and compares like the wide one; Cancel while playing; re-applying Speakers is one batch
+  - [ ] S53 `e38/by-ear-routed-trims` (needs-owner; G202, G231): by-ear trims on a group of devices and with an active crossover
   - I13 Dashboard events banner (owner, 12 Dec 2026; `docs/epics/E38.md`)
     - [x] S26 `e38/dashboard-events-dismiss` (low-risk): the "events in the last day" banner can be dismissed until a newer event arrives; action banners unchanged
   - I10 Compressor Mix, upward compression and Expander presets (owner admitted, 8 Dec 2026; `docs/epics/E38.md` I10)

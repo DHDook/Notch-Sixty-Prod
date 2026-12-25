@@ -289,17 +289,17 @@ final class SystemSetupSpeakerTrimsTests: XCTestCase {
             XCTAssertNil(model.restoreFailure)
             XCTAssertEqual(rig.engine.outputDeviceProfileConfiguration, earlier)
             XCTAssertEqual(rig.profiles.selectedSystemProfile?.state.outputDeviceProfile, earlier)
-            if !groups {  // with output groups on, leaving is a setup change, which stops playback for it (G201)
-                XCTAssertEqual(session.routePlan.speakerCalibrations[.frontLeft]?.trimDB, -3)
-                XCTAssertTrue(rig.engine.nChannelTransportSession === session)
-            }
+            // G201: only trims differ, so they go back live, with output groups on or off.
+            XCTAssertEqual(session.routePlan.speakerCalibrations[.frontLeft]?.trimDB, -3)
+            XCTAssertTrue(rig.engine.nChannelTransportSession === session)
             guard closes else { continue }
             model.begin(preset: .simple)
             settle(model)
             XCTAssertEqual(model.step, .levels, model.message ?? "")
             XCTAssertEqual(trim(rig, .frontLeft), -8)
             XCTAssertEqual(trim(rig, .frontRight), -2)
-            if !groups { XCTAssertEqual(session.routePlan.speakerCalibrations[.frontRight]?.trimDB, -2, "and plays") }
+            XCTAssertEqual(session.routePlan.speakerCalibrations[.frontRight]?.trimDB, -2, "and plays")
+            XCTAssertTrue(rig.engine.nChannelTransportSession === session)
         }
     }
 
@@ -377,6 +377,213 @@ final class SystemSetupSpeakerTrimsTests: XCTestCase {
         XCTAssertNil(rig.model.puttingBackByEarTrims(moved), "another output")
         rig.model.flow.choices.alignmentApplied = true
         XCTAssertNil(rig.model.puttingBackByEarTrims(profile), "a measured alignment is newer")
+    }
+
+    // MARK: The two-channel pair (G199, G200)
+
+    private func atPairLevels(_ rig: OfflineSetupRig) {
+        let model = rig.model
+        model.begin(preset: .simple)
+        model.chooseOutput(uid: OfflineSetupRig.outputUID)
+        model.next()
+        model.chooseSimpleSpeakers(withSub: false)
+        model.next()
+        XCTAssertEqual(model.step, .levels, model.message ?? "")
+        XCTAssertTrue(model.simpleCanTrim)
+    }
+
+    func testATwoChannelRunClosedAtLevelsOrDoneComesBackWithItsTrimsPlayingAtEveryRate() throws {
+        for rate in SignalPathFixtures.rates {
+            for (atDone, groups) in [(false, false), (true, false), (false, true), (true, true)] {
+                let label = "\(rate) Hz, done \(atDone), groups \(groups)"
+                let rig = try OfflineSetupRig(rate: rate, seats: 1, outputChannels: 2)
+                defer { rig.tearDown() }
+                let model = rig.model
+                model.outputGroupsEnabled = groups
+                let earlier = rig.engine.appliedStereoAlignment
+                atPairLevels(rig)
+                settle(model)
+                for _ in 0..<4 { model.nudgeSimpleTrim(.right, byDB: -1) }
+                if atDone { model.next() }
+                model.closeForLater()
+                settle(model)
+                XCTAssertNil(model.restoreFailure, label)
+                XCTAssertEqual(rig.engine.appliedStereoAlignment, earlier, label)
+                model.begin(preset: .simple)
+                settle(model)
+                XCTAssertEqual(model.step, atDone ? .save : .levels, "\(label): \(model.message ?? "")")
+                XCTAssertEqual(rig.engine.appliedStereoAlignment?.right.trimDB, -4, "\(label): the trim plays")
+                XCTAssertEqual(model.simpleTrimDB(.right), -4, label)
+                if !atDone { model.next() }
+                model.save()
+                XCTAssertEqual(rig.profiles.selectedSystemProfile?.state.systemArrangement?.stereoAlignment?.right.trimDB,
+                               -4, "\(label): Save keeps it")
+                XCTAssertEqual(rig.engine.appliedStereoAlignment?.right.trimDB, -4, label)
+            }
+        }
+    }
+
+    func testATrimTurnedDownElsewhereAfterCloseIsNotUndoneByResuming() throws {
+        for groups in [false, true] {
+            let rig = try OfflineSetupRig(rate: 48_000, seats: 1, outputChannels: 2)
+            defer { rig.tearDown() }
+            let model = rig.model
+            model.outputGroupsEnabled = groups
+            atPairLevels(rig)
+            settle(model)
+            model.nudgeSimpleTrim(.right, byDB: -4)
+            model.nudgeSimpleTrim(.left, byDB: -2)
+            model.closeForLater()
+            settle(model)
+            // As the Speakers page does: the right one goes further down.
+            var arrangement = try XCTUnwrap(SystemArrangementMigration.migrated(
+                rig.profiles.captureSystemState(), detectedChannelCount: 2).systemArrangement
+                ?? model.sessions.load(key: model.sessionKey)?.flow.choices.arrangement)
+            var feeds = StereoBassAlignment()
+            feeds.right.trimDB = -12
+            arrangement.stereoAlignment = feeds
+            try rig.profiles.replaceSelectedSystemArrangement(arrangement)
+            try rig.engine.applyStereoAlignment(feeds)
+            model.begin(preset: .simple)
+            settle(model)
+            XCTAssertEqual(rig.engine.appliedStereoAlignment?.right.trimDB, -12, "groups \(groups)")
+            XCTAssertEqual(model.simpleTrimDB(.right), -12, "groups \(groups)")
+            XCTAssertEqual(model.simpleTrimDB(.left), -2, "the untouched one keeps the run's trim, groups \(groups)")
+        }
+    }
+
+    func testAChangeMadeElsewhereAfterCloseIsNotOverwrittenByResuming() throws {
+        for groups in [false, true] {
+            let rig = try OfflineSetupRig(rate: 48_000, seats: 1, outputChannels: 2)
+            defer { rig.tearDown() }
+            let model = rig.model
+            model.outputGroupsEnabled = groups
+            atPairLevels(rig)
+            settle(model)
+            model.closeForLater()
+            settle(model)
+            var bass = rig.profiles.captureSystemState().bassManagement
+            bass.frequencyHz = 120
+            try rig.engine.replaceBassManagementConfiguration(bass)
+            model.begin(preset: .simple)
+            settle(model)
+            XCTAssertEqual(rig.profiles.captureSystemState().bassManagement.frequencyHz, 120, "groups \(groups)")
+            // With groups on, resuming writes nothing by itself; without, it would have to, so the run waits for Next.
+            if !groups { XCTAssertEqual(model.step, .topology) }
+        }
+    }
+
+    func testAToneLevelRaisedOnOneSpeakerOfAPairIsUsedOnTheOtherToo() throws {
+        let rig = try OfflineSetupRig(rate: 48_000, seats: 1, outputChannels: 2)
+        defer { rig.tearDown() }
+        let model = rig.model
+        atPairLevels(rig)
+        model.playByEarTone(lane: 0)  // offline the pair has no session for the tone; the level plan is what is under test
+        XCTAssertEqual(model.level.target, .lane(0))
+        let start = model.level.levelDB
+        model.raiseByEarTone()
+        let raised = model.level.levelDB
+        XCTAssertGreaterThan(raised, start)
+        model.playByEarTone(lane: 1)
+        XCTAssertEqual(model.level.target, .lane(1))
+        XCTAssertEqual(model.level.levelDB, raised, "one level for every speaker, as in a wide layout")
+        model.lowerByEarTone()
+        model.playByEarTone(lane: 0)
+        XCTAssertEqual(model.level.levelDB, start, "the left one does not keep the higher level it had")
+        model.stopNoise()
+    }
+
+    // MARK: Cancel while playing (G201) and Speakers applied again (G203)
+
+    func testAFirstRunCancelOrCloseWhilePlayingStopsAndPutsTheEarlierSystemBack() throws {
+        for closes in [false, true] {
+            let rig = try OfflineSetupRig(rate: 48_000, seats: 1, outputChannels: 6)
+            defer { rig.engine.removeTestingNChannelSession(); rig.tearDown() }
+            let model = rig.model
+            model.outputGroupsEnabled = false
+            let earlier = rig.profiles.captureSystemState()
+            atLevels(rig)
+            model.nudgeSpeakerTrim(.frontLeft, byDB: -3)
+            try startPlaying(rig)
+            if closes { model.closeForLater() } else { model.cancel() }
+            XCTAssertFalse(rig.engine.transportActive, "stopped, not restarted")
+            XCTAssertTrue(model.earlierSettingsAreBack, model.restoreFailure ?? "no message")
+            XCTAssertEqual(model.restoreFailure?.contains("Press Start"), true)
+            XCTAssertNil(model.restoreRetry)
+            XCTAssertNil(rig.engine.outputDeviceProfileConfiguration)
+            XCTAssertEqual(rig.profiles.captureSystemState().bassManagement, earlier.bassManagement)
+            XCTAssertEqual(rig.profiles.selectedSystemProfile?.state.outputDeviceProfile, earlier.outputDeviceProfile)
+        }
+    }
+
+    func testCancelWithSilenceWhenOffNeverTearsTheMutedOutputDown() throws {
+        for switchedOff in [false, true] {
+            let rig = try OfflineSetupRig(rate: 48_000, seats: 1, outputChannels: 6)
+            defer { rig.engine.endProcessingOffHold(); rig.engine.removeTestingNChannelSession(); rig.tearDown() }
+            let model = rig.model
+            model.outputGroupsEnabled = false
+            atLevels(rig)
+            try startPlaying(rig)
+            rig.engine.transport.processingOffHoldAllowed = true
+            if switchedOff { rig.engine.switchProcessingOff() }
+            var rebuilds = 0
+            rig.engine.transport.processingOffRestart = { rebuilds += 1 }
+            model.cancel()
+            XCTAssertEqual(rebuilds, 1, "the profile write rebuilds the muted session, switched off \(switchedOff)")
+            XCTAssertTrue(rig.engine.transport.processingOffHold, "held, not stopped, switched off \(switchedOff)")
+        }
+    }
+
+    /// The app quit without Close: the run's speakers are still in use, so nothing was "changed on another page".
+    func testResumingWithTheRunsSpeakersStillInUseStaysAtItsStep() throws {
+        for channels in [2, 6] {
+            let rig = try OfflineSetupRig(rate: 48_000, seats: 1, outputChannels: channels)
+            defer { rig.tearDown() }
+            let model = rig.model
+            model.outputGroupsEnabled = false
+            if channels == 2 { atPairLevels(rig) } else { atLevels(rig) }
+            settle(model)
+            let step = model.step
+            model.putBackSimpleSpeakers()
+            XCTAssertEqual(model.step, step, "\(channels) channels")
+        }
+    }
+
+    func testARefusedSpeakersChangeLeavesTheEarlierCrossoverAndArrangement() throws {
+        for atTheEnd in [false, true] {
+            let rig = try OfflineSetupRig(rate: 48_000, seats: 1, outputChannels: 6)
+            defer { rig.engine.removeTestingNChannelSession(); rig.tearDown() }
+            let model = rig.model
+            model.outputGroupsEnabled = false
+            atLevels(rig)
+            let session = try startPlaying(rig)
+            model.nudgeSpeakerTrim(.frontLeft, byDB: -3)
+            let before = rig.profiles.captureSystemState()
+            let bass = rig.engine.bassManagementConfiguration
+            model.back()
+            model.topologyPreset.crossoverHz += 20
+            if atTheEnd {
+                AudioIOEngine.batchEndFailureForTesting = LiveNChannelTransportError.configurationChangeRequiresRestart
+            } else {
+                session.testingRepublishFailure = .configurationChangeRequiresRestart
+            }
+            defer { AudioIOEngine.batchEndFailureForTesting = nil; session.testingRepublishFailure = nil }
+            model.next()
+            XCTAssertEqual(model.step, .topology)
+            XCTAssertNotNil(model.message)
+            XCTAssertEqual(rig.engine.bassManagementConfiguration, bass, "at the end: \(atTheEnd)")
+            XCTAssertEqual(rig.engine.outputDeviceProfileConfiguration, before.outputDeviceProfile)
+            let stored = try XCTUnwrap(rig.profiles.selectedSystemProfile?.state)
+            XCTAssertEqual(stored.bassManagement, before.bassManagement)
+            XCTAssertEqual(stored.systemArrangement, before.systemArrangement)
+            XCTAssertEqual(stored.outputDeviceProfile, before.outputDeviceProfile)
+            // The next try goes through.
+            session.testingRepublishFailure = nil
+            model.next()
+            XCTAssertEqual(model.step, .levels, model.message ?? "")
+            XCTAssertNotEqual(rig.engine.bassManagementConfiguration, bass)
+            XCTAssertEqual(trim(rig, .frontLeft), -3)
+        }
     }
 
     // MARK: Screen fit (AGENTS.md section 13)

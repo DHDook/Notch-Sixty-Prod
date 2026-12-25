@@ -219,12 +219,22 @@ extension SystemSetupFlowModel {
                 choices: speakerChoices, keeping: arrangement, group: nil)
         }
         let liveGroup = SpeakerSetupState.capture(engine: engine, profiles: profiles).group.value ?? nil
-        let speakers = try SpeakerSetupTargets.speakers(
+        var speakers = try SpeakerSetupTargets.speakers(
             arrangement, base: base, topologyPreset: topologyPreset, chosenOutput: device.uid, earlier: earlierSetup?.setup,
             played: earlierSetup?.played ?? [], engine: engine, profiles: profiles)
         var target = speakers.target
         if group == nil, let profile = target.outputDeviceProfile.value ?? nil, let trimmed = puttingBackByEarTrims(profile) {
             target.outputDeviceProfile = .captured(trimmed)
+        }
+        // G199: the pair's trims too; the levels kept from what plays are the earlier ones after a Close.
+        if group == nil, (target.outputDeviceProfile.value ?? nil) == nil,
+           let trimmed = puttingBackByEarPairTrims(speakers.arrangement) {
+            speakers.arrangement = trimmed
+            target.arrangement = .captured(trimmed)
+            if var feeds = target.stereoAlignment.value ?? nil, let trims = trimmed.stereoAlignment {
+                (feeds.left.trimDB, feeds.right.trimDB) = (trims.left.trimDB, trims.right.trimDB)
+                target.stereoAlignment = .captured(feeds)
+            }
         }
         let routing = target.routing.value ?? nil
 
@@ -514,6 +524,7 @@ extension SystemSetupFlowModel {
         if let device { saved.outputConfigurationChanged(outputUID: device.uid, sampleRate: device.nominalSampleRate) }
         resumeSpeakerChoices(&saved, device: device)
         flow = saved
+        yieldByEarTrimsToLaterEdits(since: session.flow.snapshot)
         let pastSpeakers = flow.step.index > SystemSetupStep.topology.index
         guard pastSpeakers, settingsWereBack || flow.choices.keptMeasurements == true || !speakersAreInUse else {
             speakersPending = !pastSpeakers && flow.completed.contains(.topology)

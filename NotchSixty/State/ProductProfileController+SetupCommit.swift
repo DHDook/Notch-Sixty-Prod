@@ -186,6 +186,7 @@ extension ProductProfileController {
         facts.changeRunning = engine.transport.setupChangeRunning
         facts.legacyRoutingOn = engine.multiOutputRoutingConfiguration?.enabled == true
         facts.headphoneProfileOn = engine.headphoneDeviceProfileConfiguration?.enabled == true
+        facts.takesLiveSpeakerTrims = engine.takesLiveSpeakerTrims(from: engine.outputDeviceProfileConfiguration)
         return facts
     }
 
