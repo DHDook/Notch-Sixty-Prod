@@ -103,7 +103,8 @@ final class UnifiedGraphHost: @unchecked Sendable {
     private let lock = NSLock()
     private var graph: OpaquePointer?
     private var limiterObservation: LimiterPeakObservation?  // E38 S44: under `lock`
-    private var readingShares = DynamicsReadingShares()  // E38 S46, S47: under `lock`
+    private var readingShares = DynamicsReadingShares()  // E38 S46, S47, S48: under `lock`
+    private var riderMayHoldUntil: TimeInterval = 0  // E38 S48 (G189): system uptime; under `lock`
     private(set) var spec: UnifiedGraphSpec
     /// E33 S10: the input-over detector's live state, kept here so a spec applied later never switches it back.
     private var inputOverDetect = false
@@ -402,6 +403,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
             return result
         }
         setFadeLaw(prepared.plan.law)
+        willPublishLocked(graph)
         let status = n60_graph_publish_prepared(graph, raw)
         if status == N60_STATUS_QUEUE_FULL {
             prepared.giveBack(raw)  // still the caller's (graph.h); the generation stays, so a retry can swap it
@@ -605,7 +607,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
         guard let graph else { throw UnifiedGraphError.invalidConfiguration("graph released") }
         // E31 S7 part 2b: a batch publishes its held spec at the end, which would override a post made under it.
         guard batchDepth == 0 else { throw UnifiedGraphError.requiresRebuild }
-        var wanted = withShedFlagsLocked(withDitherLocked(newSpec))
+        var wanted = withRiderReleaseLocked(withShedFlagsLocked(withDitherLocked(newSpec)))
         if let index = inputOversIndexLocked(in: wanted) {
             wanted.stages[index].params = [inputOverDetect ? 1 : 0, inputOverGeneration]
         }
@@ -708,6 +710,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
         // The live head pose (posted while the batch was open) wins over the pose the spec was made with.
         let livePose = binauralPoseLocked(spec)
         setFadeLaw(law)
+        willPublishLocked(graph)
         var status = newSpec.withDescription { n60_graph_publish(graph, $0) }
         if status == N60_STATUS_QUEUE_FULL {
             // Retired snapshots (a swap just before the batch) not yet collected: collect once and publish again.
@@ -1109,7 +1112,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
     /// detector) folded in. Under the lock.
     private func adjustedLocked(_ requested: UnifiedGraphSpec) -> UnifiedGraphSpec {
         // E33 S10: the live detector state belongs to the host; a spec from the translator carries detect 0, generation 0.
-        var newSpec = withShedFlagsLocked(withDitherLocked(requested))
+        var newSpec = withRiderReleaseLocked(withShedFlagsLocked(withDitherLocked(requested)))
         if let index = inputOversIndexLocked(in: newSpec) {
             newSpec.stages[index].params = [inputOverDetect ? 1 : 0, inputOverGeneration]
         }
@@ -1143,9 +1146,90 @@ final class UnifiedGraphHost: @unchecked Sendable {
             // A parameter that needs a new topology (or a full mailbox): publish instead.
         }
         setFadeLaw(law ?? fadeLawLocked(for: newSpec, requested: requestedLaw))
+        willPublishLocked(graph)
         let status = newSpec.withDescription { n60_graph_publish(graph, $0) }
         guard status == N60_STATUS_OK else { throw UnifiedGraphError.coreStatus(status.rawValue) }
         return didPublishLocked(newSpec)
+    }
+
+    /// Just before a publish, under the lock: a read reaches only the newest published graph, so what the running one gathered is
+    /// read off for every reader now. That is the always-on hard limits' events (E38 S48, G187; an armed room-treatment check
+    /// still drops its own first reading, so nothing from before arming ends it) and the level meters. What the old graph plays
+    /// from here to the end of the fade cannot be read. Also notes whether the Dynamic Gain Rider holds anything (G189).
+    private func willPublishLocked(_ graph: OpaquePointer) {
+        let meters: Set<UInt32> = [N60_STAGE_METER_IN.rawValue, N60_STAGE_METER_OUT.rawValue, N60_STAGE_FINAL_METER.rawValue]
+        let lanes = max(spec.inputChannels, spec.outputChannels)
+        for stage in spec.stages {
+            if stage.kind == N60_STAGE_PROTECTION.rawValue, UnifiedGraphOutputProtection.isHardLimit(stageId: stage.stageId) {
+                _ = sharedReading(graph, stageId: stage.stageId, lane: Self.firstLane(stage), for: nil)
+            } else if meters.contains(stage.kind) {
+                for lane in 0..<lanes {
+                    _ = sharedMeter(graph, stageId: stage.stageId, lane: lane, for: nil)
+                    _ = sharedOverRange(graph, stageId: stage.stageId, lane: lane, for: nil)
+                }
+            }
+        }
+        if riderHoldsLocked(graph) { riderMayHoldUntil = ProcessInfo.processInfo.systemUptime + Self.longestRiderRelease }
+    }
+
+    // MARK: Letting the Dynamic Gain Rider go with nothing else on (E38 S48, G189)
+
+    /// The slowest speed (30 s per 1/e) lets go of 24 dB down to 0.01 dB within this time (seconds).
+    private static let longestRiderRelease: TimeInterval = 240
+
+    private static func firstLane(_ stage: UnifiedGraphStageSpec) -> UInt32 {
+        stage.laneMask != 0 ? UInt32(stage.laneMask.trailingZeroBitCount) : stage.laneA
+    }
+
+    /// A limiter stage of the user's that carries a rider (never the always-on hard limit, which has none).
+    private static func hasRider(_ stage: UnifiedGraphStageSpec) -> Bool {
+        stage.kind == N60_STAGE_PROTECTION.rawValue && stage.params.count >= 18
+            && !UnifiedGraphOutputProtection.isHardLimit(stageId: stage.stageId)
+    }
+
+    /// The stage with limiter, true-peak detection, oversampling, soft clipper and rider off: it adds no delay, and passes the
+    /// programme unchanged once the rider has let go.
+    private static func riderOnly(_ stage: UnifiedGraphStageSpec) -> UnifiedGraphStageSpec {
+        var out = stage
+        for index in [0, 5, 7, 14] { out.params[index] = 0 }
+        out.params[6] = 1
+        return out
+    }
+
+    /// Any rider of the newest graph still takes more than 0.01 dB. A graph that has not rendered yet reads 0.
+    private func riderHoldsLocked(_ graph: OpaquePointer) -> Bool {
+        spec.stages.contains { stage in
+            Self.hasRider(stage)
+                && (sharedReading(graph, stageId: stage.stageId, lane: Self.firstLane(stage), for: nil)?.riderNowDb ?? 0) > 0.01
+        }
+    }
+
+    /// With the Limiter, True Peak Guard, Soft Clipper and Dynamic Gain Rider all off a spec has no limiter stage. While the rider
+    /// of the running graph still lets go, that stage stays in, doing only this, so the level comes back at the rider's speed and
+    /// not within the crossfade. Later parameter edits keep it (they need no rebuild); the next rebuild after it is done drops it.
+    /// Not when other limiters took over its outputs, nor when the core refuses the result. Under the lock.
+    private func withRiderReleaseLocked(_ requested: UnifiedGraphSpec) -> UnifiedGraphSpec {
+        let kept = Set(requested.stages.map(\.stageId))
+        guard let graph, spec.stages.contains(where: { Self.hasRider($0) && !kept.contains($0.stageId) }),
+              requested.sampleRate == spec.sampleRate, requested.inputChannels == spec.inputChannels,
+              requested.outputChannels == spec.outputChannels else { return requested }
+        let had = Set(spec.stages.map(\.stageId))
+        let takenOver = requested.stages.reduce(UInt64(0)) { Self.hasRider($1) && !had.contains($1.stageId) ? $0 | $1.laneMask : $0 }
+        var out = requested
+        var alreadyAlone = true
+        for index in spec.stages.indices.reversed() {
+            let stage = spec.stages[index]
+            guard Self.hasRider(stage), !kept.contains(stage.stageId), stage.laneMask & takenOver == 0 else { continue }
+            // Its place in the chain: ahead of the first stage that followed it and is still there.
+            let present = Set(out.stages.map(\.stageId))
+            let next = spec.stages[(index + 1)...].first { present.contains($0.stageId) }?.stageId
+            out.stages.insert(Self.riderOnly(stage), at: out.stages.firstIndex { $0.stageId == next } ?? out.stages.count)
+            alreadyAlone = alreadyAlone && Self.riderOnly(stage).params == stage.params
+        }
+        if alreadyAlone, out.hasSameTopology(as: spec) { return out }
+        guard riderHoldsLocked(graph) || ProcessInfo.processInfo.systemUptime < riderMayHoldUntil,
+              out.withDescription({ n60_graph_validate($0) }) == N60_STATUS_OK else { return requested }
+        return out
     }
 
     /// Bookkeeping after a snapshot of `newSpec` was queued. Under the lock.
@@ -1172,40 +1256,50 @@ final class UnifiedGraphHost: @unchecked Sendable {
         return out
     }
 
-    /// Peak and RMS of a meter stage lane (for example `N60_LSTAGE_FINAL_METER`).
-    func meter(stageId: UInt32, lane: UInt32) -> (peak: Float, rms: Float)? {
+    /// Peak and RMS of a meter stage lane (for example `N60_LSTAGE_FINAL_METER`). The peak is the highest since `reader` last asked.
+    func meter(stageId: UInt32, lane: UInt32, for reader: DynamicsReadingShares.Reader = .meters) -> (peak: Float, rms: Float)? {
         lock.lock(); defer { lock.unlock() }
         guard let graph else { return nil }
-        var peak: Float = 0
-        var rms: Float = 0
-        guard n60_graph_read_meter(graph, stageId, lane, &peak, &rms) == N60_STATUS_OK else {
-            return nil
-        }
-        return (peak, rms)
+        return sharedMeter(graph, stageId: stageId, lane: lane, for: reader)
     }
 
-    /// Over-range sample count of a meter stage lane since the previous read (reset by the read).
-    func overRangeSamples(stageId: UInt32, lane: UInt32) -> UInt64 {
+    /// Over-range sample count of a meter stage lane since `reader` last asked.
+    func overRangeSamples(stageId: UInt32, lane: UInt32, for reader: DynamicsReadingShares.Reader = .meters) -> UInt64 {
         lock.lock(); defer { lock.unlock() }
         guard let graph else { return 0 }
+        return sharedOverRange(graph, stageId: stageId, lane: lane, for: reader)
+    }
+
+    /// E38 S48 (G186): the only ways a level meter is read. The core clears the peak and the count on a read, so they are kept for
+    /// the other readers, as `sharedReading` does for the dynamics. nil `reader` only collects. Caller holds `lock`.
+    private func sharedMeter(
+        _ graph: OpaquePointer, stageId: UInt32, lane: UInt32, for reader: DynamicsReadingShares.Reader?
+    ) -> (peak: Float, rms: Float)? {
+        var peak: Float = 0
+        var rms: Float = 0
+        guard n60_graph_read_meter(graph, stageId, lane, &peak, &rms) == N60_STATUS_OK else { return nil }
+        return (readingShares.take(peak: peak, stageId: stageId, lane: lane, for: reader), rms)
+    }
+
+    private func sharedOverRange(
+        _ graph: OpaquePointer, stageId: UInt32, lane: UInt32, for reader: DynamicsReadingShares.Reader?
+    ) -> UInt64 {
         var count: UInt64 = 0
         guard n60_graph_read_over_range(graph, stageId, lane, &count) == N60_STATUS_OK else { return 0 }
-        return count
+        return readingShares.take(overRange: count, stageId: stageId, lane: lane, for: reader)
     }
 
     /// Fills the program lane levels of a bridge meter snapshot from the graph's METER_OUT stage.
     /// `n60_graph_read_meter` is control-thread-only, so every graph meter read goes through this
     /// host's lock (shared with `apply` and `release`); the audio callback never takes it.
-    func overlayProgramMeters(_ meter: inout N60LiveNChannelMeterSnapshot) {
+    func overlayProgramMeters(_ meter: inout N60LiveNChannelMeterSnapshot, for reader: DynamicsReadingShares.Reader = .meters) {
         guard meter.enabled else { return }
         lock.lock(); defer { lock.unlock() }
         guard let graph else { return }
         // One locked pass, so a publish cannot interleave between lanes.
         for channel in 0..<meter.programChannelCount {
-            var peak: Float = 0
-            var rms: Float = 0
-            if n60_graph_read_meter(graph, N60_LSTAGE_METER_OUT, channel, &peak, &rms) == N60_STATUS_OK {
-                N60LiveNChannelMeterSetProgramLevels(&meter, channel, peak, rms)
+            if let level = sharedMeter(graph, stageId: N60_LSTAGE_METER_OUT, lane: channel, for: reader) {
+                N60LiveNChannelMeterSetProgramLevels(&meter, channel, level.peak, level.rms)
             }
         }
     }
@@ -1218,7 +1312,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
     /// is false (the bridge's output VU already supplies it). S8c: also fills over-range counts,
     /// the compressor and limiter gain reduction, the limiter's input and output true peaks and the
     /// true-peak guard flag from the graph (ABI v8). Peaks, over-range counts and the max gain
-    /// reduction are read-and-reset in the core. One locked pass; control plane.
+    /// reduction are those since `reader` last asked. One locked pass; control plane.
     func overlayStereoReadbacks(
         _ diagnostics: inout N60StereoBridgeDiagnostics,
         latencyFrames: UInt32,
@@ -1228,17 +1322,10 @@ final class UnifiedGraphHost: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         guard let graph else { return }
         func reading(_ stage: UInt32) -> N60StereoMeterReading {
-            var over = [UInt64](repeating: 0, count: 2)
-            for lane in 0..<2 {
-                _ = n60_graph_read_over_range(graph, stage, UInt32(lane), &over[lane])
-            }
-            var peak = [Float](repeating: 0, count: 2)
-            var rms = [Float](repeating: 0, count: 2)
-            for lane in 0..<2 {
-                _ = n60_graph_read_meter(graph, stage, UInt32(lane), &peak[lane], &rms[lane])
-            }
+            let over = (UInt32(0)..<2).map { sharedOverRange(graph, stageId: stage, lane: $0, for: reader) }
+            let level = (UInt32(0)..<2).map { sharedMeter(graph, stageId: stage, lane: $0, for: reader) ?? (peak: 0, rms: 0) }
             return N60StereoMeterReading(
-                peakLeft: peak[0], peakRight: peak[1], rmsLeft: rms[0], rmsRight: rms[1], overRangeSamples: over[0] &+ over[1],
+                peakLeft: level[0].peak, peakRight: level[1].peak, rmsLeft: level[0].rms, rmsRight: level[1].rms, overRangeSamples: over[0] &+ over[1],
                 overRangeLeft: over[0], overRangeRight: over[1], overRangePaired: true
             )
         }
@@ -1279,6 +1366,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
                 diagnostics.mainsDetectionConfidence = mains.confidence
             }
         }
+        fillDenoiserAndGate(&diagnostics, graph)
         if let comp = groupReading(graph, stageId: UnifiedGraphConfiguration.compressorStageId, for: reader) {
             diagnostics.compressorGainReductionDB = comp.grMaxDb
         }
@@ -1308,6 +1396,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
         var band = n60_multiband_readback()
         band.structSize = UInt32(MemoryLayout<n60_multiband_readback>.size)
         if n60_graph_read_multiband(graph, UnifiedGraphConfiguration.multibandStageId, &band) == N60_STATUS_OK {
+            band = readingShares.take(band, stageId: UnifiedGraphConfiguration.multibandStageId, for: reader)
             diagnostics.multibandLowGainReductionDB = band.grMaxDb.0
             diagnostics.multibandMidGainReductionDB = band.grMaxDb.1
             diagnostics.multibandHighGainReductionDB = band.grMaxDb.2
@@ -1326,14 +1415,47 @@ final class UnifiedGraphHost: @unchecked Sendable {
         }
     }
 
+    /// E38 S48 (G185): the Spectral Denoiser and the Pause Gate as they run in the graph, in every kind of session. Of several (one
+    /// per speaker pair) the one that takes most counts. With neither in the graph: nothing reduced, the gate open. These are
+    /// present values, so no reader takes anything from another. Caller holds `lock`.
+    private func fillDenoiserAndGate(_ diagnostics: inout N60StereoBridgeDiagnostics, _ graph: OpaquePointer) {
+        var denoiser: n60_denoiser_readback?
+        var gate: n60_gate_readback?
+        for stage in spec.stages {
+            if stage.kind == N60_STAGE_DENOISER.rawValue {
+                var out = n60_denoiser_readback()
+                out.structSize = UInt32(MemoryLayout<n60_denoiser_readback>.size)
+                guard n60_graph_read_denoiser(graph, stage.stageId, &out) == N60_STATUS_OK else { continue }
+                if denoiser.map({ out.meanSuppressionDb > $0.meanSuppressionDb }) ?? true { denoiser = out }
+            } else if stage.kind == N60_STAGE_PAUSE_GATE.rawValue {
+                var out = n60_gate_readback()
+                out.structSize = UInt32(MemoryLayout<n60_gate_readback>.size)
+                guard n60_graph_read_gate(graph, stage.stageId, &out) == N60_STATUS_OK else { continue }
+                if gate.map({ out.gain < $0.gain }) ?? true { gate = out }
+            }
+        }
+        diagnostics.denoiserFFTSize = denoiser?.fftSize ?? 0
+        diagnostics.denoiserHopSize = denoiser?.hopSize ?? 0
+        diagnostics.denoiserLatencyFrames = denoiser?.latencyFrames ?? 0
+        diagnostics.denoiserProfileReady = denoiser.map { $0.profileReady != 0 } ?? false
+        diagnostics.denoiserCapturedProfile = denoiser.map { $0.capturedProfile != 0 } ?? false
+        diagnostics.denoiserCaptureActive = denoiser.map { $0.captureActive != 0 } ?? false
+        diagnostics.denoiserCaptureProgress = denoiser?.captureProgress ?? 0
+        diagnostics.denoiserEstimatedNoiseDBFS = denoiser?.estimatedNoiseDbfs ?? -120
+        diagnostics.denoiserMeanSuppressionDB = denoiser?.meanSuppressionDb ?? 0
+        diagnostics.denoiserMaxSuppressionDB = denoiser?.maxSuppressionDb ?? 0
+        diagnostics.denoiserSpectralFramesProcessed = UInt64(denoiser?.framesProcessed ?? 0)
+        diagnostics.pauseGateGain = gate?.gain ?? 1
+        diagnostics.pauseGateOpen = gate.map { $0.open != 0 } ?? true
+    }
+
     /// A linked stage's reading, taken from its first lane (they all publish the same value), shared between the readers.
     /// nil when the live graph has no such stage. Caller holds `lock`.
     private func groupReading(
         _ graph: OpaquePointer, stageId: UInt32, for reader: DynamicsReadingShares.Reader?
     ) -> n60_dynamics_readback? {
         guard let stage = spec.stages.first(where: { $0.stageId == stageId }) else { return nil }
-        let lane = stage.laneMask != 0 ? UInt32(stage.laneMask.trailingZeroBitCount) : stage.laneA
-        return sharedReading(graph, stageId: stageId, lane: lane, for: reader)
+        return sharedReading(graph, stageId: stageId, lane: Self.firstLane(stage), for: reader)
     }
 
     /// One lane's reading, straight from the core; nil when the stage is not in the live graph. Caller holds `lock`.

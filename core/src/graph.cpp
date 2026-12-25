@@ -1022,6 +1022,20 @@ n60_status n60_graph_read_mains(n60_graph *g, uint32_t stageId, n60_mains_readba
     return n60::readMains(g->latest, stageId, out) ? N60_STATUS_OK : N60_STATUS_BAD_ARGUMENT;
 }
 
+n60_status n60_graph_read_denoiser(n60_graph *g, uint32_t stageId, n60_denoiser_readback *out) {
+    if (g == nullptr || out == nullptr) return N60_STATUS_BAD_ARGUMENT;
+    if (out->structSize != sizeof(n60_denoiser_readback)) return N60_STATUS_ABI_MISMATCH;
+    syncLatest(g);
+    return n60::readDenoiser(g->latest, stageId, out) ? N60_STATUS_OK : N60_STATUS_BAD_ARGUMENT;
+}
+
+n60_status n60_graph_read_gate(n60_graph *g, uint32_t stageId, n60_gate_readback *out) {
+    if (g == nullptr || out == nullptr) return N60_STATUS_BAD_ARGUMENT;
+    if (out->structSize != sizeof(n60_gate_readback)) return N60_STATUS_ABI_MISMATCH;
+    syncLatest(g);
+    return n60::readGate(g->latest, stageId, out) ? N60_STATUS_OK : N60_STATUS_BAD_ARGUMENT;
+}
+
 n60_status n60_graph_read_mimo(n60_graph *g, uint32_t stageId, n60_mimo_readback *out) {
     if (g == nullptr || out == nullptr) return N60_STATUS_BAD_ARGUMENT;
     if (out->structSize != sizeof(n60_mimo_readback)) return N60_STATUS_ABI_MISMATCH;

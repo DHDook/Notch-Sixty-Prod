@@ -21,8 +21,9 @@ extension AudioIOEngine {
         transportSession?.routeMeters() ?? []
     }
 
-    func productionTransportMeterSnapshot() -> ProductionTransportMeterSnapshot? {
-        if let session = nChannelTransportSession, let raw = session.bridgeSnapshot() {
+    /// The programme peaks since `reader` last asked: the meter hub passes `.meters`, everything else shares `.snapshots`.
+    func productionTransportMeterSnapshot(for reader: DynamicsReadingShares.Reader = .snapshots) -> ProductionTransportMeterSnapshot? {
+        if let session = nChannelTransportSession, let raw = session.bridgeSnapshot(for: reader) {
             var meter = raw.meter
             let roles = session.routePlan.programLayout.roles
             let programChannels: [ProductionTransportChannelMeter] = roles.enumerated().map { index, role in
@@ -59,7 +60,6 @@ extension AudioIOEngine {
                     overRangeSamples: N60LiveNChannelMeterPhysicalOverRangeSamples(&meter, physical)
                 )
             }
-            if raw.meter.enabled { noteSignalPathPeaksTaken([(N60_STAGE_METER_OUT, programChannels.map(\.peakLinear))]) }
             return ProductionTransportMeterSnapshot(
                 kind: .semanticSpeakers,
                 displayName: outputDeviceProfileConfiguration?.systemDisplayName
@@ -111,7 +111,7 @@ extension AudioIOEngine {
         return nil
     }
 
-    /// The dynamics maxima since `reader` last asked: the meter hub passes `.meters`, everything else shares `.snapshots`.
+    /// The dynamics maxima, meter peaks and over-range counts since `reader` last asked: the meter hub passes `.meters`, everything else shares `.snapshots`.
     func diagnosticsSnapshot(for reader: DynamicsReadingShares.Reader = .snapshots) -> AudioDiagnosticsSnapshot {
         let selectedDevice = selectedOutputDevice
         let currentCounters = transportSession?.counters()
@@ -149,7 +149,7 @@ extension AudioIOEngine {
                 outputTruePeakLinear: diagnostics.outputTruePeakLinear,
                 truePeakGuardActive: diagnostics.truePeakGuardActive)
         }
-        let snapshot = AudioDiagnosticsSnapshot(
+        return AudioDiagnosticsSnapshot(
             lifecycleState: lifecycle.state,
             selectedOutputUID: routeConfiguration.selectedOutputUID,
             selectedOutputName: selectedDevice?.name,
@@ -182,6 +182,7 @@ extension AudioIOEngine {
                 stereoFinalReading: stereoFinalReading,
                 stereoDynamicsReading: stereoDynamicsReading,
                 reader: reader.graphRecord,
+                meterReader: reader,
                 lastRefusal: transportSession?.lastGraphRefusal,
                 hostDeadline: transportSession?.hostDeadlineReading()
                     ?? nChannelTransportSession?.hostDeadlineReading()
@@ -189,7 +190,5 @@ extension AudioIOEngine {
             graphDynamics: transportSession != nil ? nil
                 : dynamicsListenHost?.sessionDynamicsReadbacks(for: reader).map(RenderKernelDiagnostics.init)
         )
-        noteSignalPathPeaksTaken(Self.signalPathPeaks(in: snapshot))
-        return snapshot
     }
 }

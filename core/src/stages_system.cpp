@@ -396,7 +396,9 @@ struct HpShared {
 };
 struct GateShared {
     double env, gain;
-    uint32_t open, below, holdFrames, pad;
+    uint32_t open, below, holdFrames;
+    // ABI v70 readback: the gain at the end of the last block (linear, float bits) and whether the gate was open then.
+    std::atomic<uint32_t> gainBits, openNow;
     double thr, hystLin, atk, rel, cOut, cIn;
 };
 constexpr uint32_t kBassSplitSec = N60_XOVER_MAX_SECTIONS;
@@ -1123,6 +1125,8 @@ void systemInit(SnapHeader *h, const StageRec &r) {
             s->gain = 1.0;
             s->open = 1;
             s->below = 0;
+            s->gainBits.store(floatToBits(1.0f), std::memory_order_relaxed);
+            s->openNow.store(1u, std::memory_order_relaxed);
             s->thr = db2lin(p[0]);
             s->hystLin = db2lin(p[1]);
             s->holdFrames = static_cast<uint32_t>(std::lround(static_cast<double>(p[2]) * 0.001 * rate));
@@ -1686,6 +1690,8 @@ void runGate(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) {
     }
     s.env = std::isfinite(env) ? env : 0.0;
     s.gain = std::isfinite(gain) ? gain : 1.0;
+    s.gainBits.store(floatToBits(static_cast<float>(s.gain)), std::memory_order_relaxed);
+    s.openNow.store(s.open, std::memory_order_relaxed);
 }
 
 // ABI v61 (E38 S8): x := ring delayed by len frames, in place (a copy, no arithmetic). Frames whose ring slot has not been
@@ -2484,8 +2490,13 @@ inline double protGainToDb(double gain) {
 // is the one the same programme gives with the rider off. `peak` is the largest limiter window peak of the frame with the
 // rider's attenuation taken out. The attack is instant, so the followed gain is never above the real limiter's; the release is
 // the limiter's own, one factor of oversampling at a time.
-inline void protFollowPreRider(ProtShared &sh, const ProtCfg &c, float peak) {
-    const double inst = protGainToDb(sh.preGain);  // the gain as the previous frame left it, like the rider's own follower
+// `lastGain` and `lastInst` are the caller's: the log is redone only when the followed gain moved (G190).
+inline void protFollowPreRider(ProtShared &sh, const ProtCfg &c, float peak, double &lastGain, double &lastInst) {
+    if (sh.preGain != lastGain) {
+        lastGain = sh.preGain;
+        lastInst = protGainToDb(sh.preGain);
+    }
+    const double inst = lastInst;  // of the gain as the previous frame left it, like the rider's own follower
     sh.preSustained = inst + c.riderMeasCoef * (sh.preSustained - inst);
     const float window = std::fmax(peak, sh.preWindow);
     sh.preWindow = peak;
@@ -2542,10 +2553,11 @@ void runProtection(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fra
         sh.cfgValid = 1;
     }
     const ProtCfg c = sh.cfg;
-    if (c.factor == 1 && !c.limiter && !c.clipper) {
+    if (c.factor == 1 && !c.limiter && !c.clipper && !(c.riderCfg && sh.riderAtten != 0.0)) {
         // Bypass: no processing, no latency. Clear the "now" readbacks so a switched-off limiter
-        // never reads as active; the peaks and max reduction stay as the reader left them. The rider resets,
-        // as the kernel's bypass does.
+        // never reads as active; the peaks and max reduction stay as the reader left them. What the rider holds when the
+        // limiter is switched off it lets go over its own speed first (G189): until then the loop below runs with nothing in it
+        // but the rider's gain, still without latency.
         sh.riderSustained = 0.0;
         sh.riderAtten = 0.0;
         sh.sustainedRead = 0.0;
@@ -2619,9 +2631,10 @@ void runProtection(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fra
     // The limiter's window holds samples the rider took more from while it lets go: at most this much more (its own exponential).
     const double undoReach = c.riderCfg ? std::exp((static_cast<double>(c.latency) + 2.0) * (1.0 - c.riderRespCoef)) : 1.0;
     double lastGain = -1.0, lastInst = 0.0;
+    double preLastGain = -1.0, preLastInst = 0.0;  // the same for protFollowPreRider
     auto followPre = [&] {  // readback only
         if (sh.preOn == 0) return;
-        protFollowPreRider(sh, c, c.clipper ? protPreClippedWindow(sh, c, framePeak * riderUndo) : frameWindow * riderUndo);
+        protFollowPreRider(sh, c, c.clipper ? protPreClippedWindow(sh, c, framePeak * riderUndo) : frameWindow * riderUndo, preLastGain, preLastInst);
     };
     for (uint32_t i = 0; i < frames; ++i) {
         framePeak = frameWindow = 0.0f;
@@ -3215,6 +3228,19 @@ bool protectionIdleBlocked(const SnapHeader *h, const StageRec &r) N60_RT_NONBLO
 }
 
 // ---- control-thread reads ---------------------------------------------------------------------
+
+bool readGate(SnapHeader *h, uint32_t stageId, n60_gate_readback *out) {
+    for (uint32_t i = 0; i < h->stageCount; ++i) {
+        const StageRec &r = stages(h)[i];
+        if (r.id != stageId || r.kind != N60_STAGE_PAUSE_GATE) continue;
+        const GateShared &s = *reinterpret_cast<const GateShared *>(sharedState(h, r));
+        out->gain = bitsToFloat(s.gainBits.load(std::memory_order_relaxed));
+        out->open = s.openNow.load(std::memory_order_relaxed);
+        out->reserved = 0;
+        return true;
+    }
+    return false;
+}
 
 bool readProtectionDynamics(SnapHeader *h, const StageRec &r, uint32_t lane, n60_dynamics_readback *out) {
     if (r.kind != N60_STAGE_PROTECTION) return false;

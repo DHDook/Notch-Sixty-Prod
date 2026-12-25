@@ -285,7 +285,7 @@ struct AudioDiagnosticsSnapshot: Equatable, Sendable {
     var graphDynamics: RenderKernelDiagnostics? = nil
 
     /// The live dynamics values of whichever session renders. Read nothing else from it: a multichannel or headphone session
-    /// has no level meters or latency in it, and no Denoiser or Pause Gate values.
+    /// has no level meters or latency in it.
     var dynamicsReadout: RenderKernelDiagnostics? { renderKernelDiagnostics ?? graphDynamics }
 }
 
@@ -370,6 +370,7 @@ struct UnifiedGraphDiagnostics: Equatable, Sendable {
         stereoFinalReading: StereoMeterReading? = nil,
         stereoDynamicsReading: UnifiedGraphDynamicsReading? = nil,
         reader: DynamicsReadingShares.Reader = .record,
+        meterReader: DynamicsReadingShares.Reader = .meters,
         lastRefusal: UnifiedGraphFallbackReason? = nil,
         hostDeadline: HostDeadlineReading? = nil
     ) {
@@ -400,9 +401,9 @@ struct UnifiedGraphDiagnostics: Equatable, Sendable {
         var overRange: UInt64 = 0
         if let stereoFinalReading {
             overRange = stereoFinalReading.overRangeSamples
-            for lane in 2..<max(2, count) { overRange &+= host.overRangeSamples(stageId: N60_LSTAGE_FINAL_METER, lane: UInt32(lane)) }
+            for lane in 2..<max(2, count) { overRange &+= host.overRangeSamples(stageId: N60_LSTAGE_FINAL_METER, lane: UInt32(lane), for: meterReader) }
         } else {
-            for lane in 0..<count { overRange &+= host.overRangeSamples(stageId: N60_LSTAGE_FINAL_METER, lane: UInt32(lane)) }
+            for lane in 0..<count { overRange &+= host.overRangeSamples(stageId: N60_LSTAGE_FINAL_METER, lane: UInt32(lane), for: meterReader) }
         }
         self.overRangeSamples = overRange
         self.renderLoad = host.renderLoad()
@@ -415,7 +416,7 @@ struct UnifiedGraphDiagnostics: Equatable, Sendable {
                     rmsLinear: lane == 0 ? stereo.rmsLeft : stereo.rmsRight
                 )
             }
-            let reading = host.meter(stageId: N60_LSTAGE_FINAL_METER, lane: UInt32(lane))
+            let reading = host.meter(stageId: N60_LSTAGE_FINAL_METER, lane: UInt32(lane), for: meterReader)
             return LaneMeter(peakLinear: reading?.peak ?? 0, rmsLinear: reading?.rms ?? 0)
         }
     }

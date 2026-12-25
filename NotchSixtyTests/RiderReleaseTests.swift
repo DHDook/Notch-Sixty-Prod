@@ -4,7 +4,9 @@ import XCTest
 
 /// E38 S47 through production wiring, on hardware-free sessions of the four kinds: stereo, multichannel, crossovers and Virtual
 /// Speakers. The Dynamics page's live values come from the graph that renders (G181), switching Dynamic Gain Rider off lets go
-/// at its own speed (G180), and every reader of the always-on hard limit sees each event (G182). Eight standard rates.
+/// at its own speed (G180), and every reader of the always-on hard limit sees each event (G182). E38 S48: the Denoiser and the Pause Gate too (G185),
+/// the level meters and the multiband per reader (G186), an event nobody read before a rebuild (G187), mains hum detection in every
+/// session (G188) and letting go with the Limiter off (G189). Eight standard rates.
 @MainActor
 final class RiderReleaseTests: XCTestCase {
     private static let rates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]
@@ -143,15 +145,15 @@ final class RiderReleaseTests: XCTestCase {
         XCTAssertTrue(rig.host.waitForDeferredBuilds())
     }
 
-    /// Plays a 997 Hz tone on the first two channels, going on from where the last one stopped. Returns the largest sample of any output.
+    /// Plays a tone (997 Hz) on the first two channels, going on from where the last one stopped. Returns the largest sample of any output.
     @discardableResult
-    private func play(_ host: UnifiedGraphHost, rate: Double, seconds: Double, amplitude: Double) throws -> Double {
+    private func play(_ host: UnifiedGraphHost, rate: Double, seconds: Double, amplitude: Double, tone hz: Double = 997) throws -> Double {
         var peak: Float = 0
         let id = ObjectIdentifier(host), start = framesPlayed[id] ?? 0
         let blocks = Int((rate * seconds / Double(block)).rounded(.up))
         framesPlayed[id] = start + blocks * block
         for index in 0..<blocks {
-            let tone = (0..<block).map { Float(amplitude * sin(2 * .pi * 997 * Double(start + index * block + $0) / rate)) }
+            let tone = (0..<block).map { Float(amplitude * sin(2 * .pi * hz * Double(start + index * block + $0) / rate)) }
             let silence = [Float](repeating: 0, count: block)
             let output = try host.processOffline(
                 input: (0..<Int(host.inputChannels)).map { $0 < 2 ? tone : silence }, frames: block)
@@ -280,6 +282,251 @@ final class RiderReleaseTests: XCTestCase {
         }
     }
 
+    /// E38 S48 (G189): the Limiter switched off with nothing else on, alone or together with the rider, lets go at the rider's own
+    /// speed too, and nothing gets louder in a step. With both off the stage stays only until it is done, then the next rebuild drops it.
+    func testSwitchingTheLimiterOffLetsTheRiderGoAtItsOwnSpeedInEverySession() throws {
+        for kind in Kind.allCases {
+            for rate in kind == .stereo ? Self.rates : [48_000, 352_800] {
+                // The Limiter alone, with the rider, and with True Peak Guard as well, which leaves nothing on.
+                for off in 1...3 {
+                    let rig = try rig(kind, rate: rate), what = "\(kind.rawValue) at \(rate), \(off) switched off"
+                    try edit(rig) {
+                        $0.limiter.enabled = true
+                        $0.limiter.ceilingDB = -12
+                        $0.gainRider = GainRiderConfiguration(enabled: true, targetGainReductionDB: 0.5, maxReductionDB: 6, speed: .fast)
+                    }
+                    try play(rig.host, rate: rate, seconds: 1.5, amplitude: 0.9)
+                    _ = try readout(rig)
+                    try play(rig.host, rate: rate, seconds: 0.05, amplitude: 0.05)
+                    let held = Double(try readout(rig).gainRiderAttenuationDB)
+                    XCTAssertGreaterThan(held, 1, what)
+                    try edit(rig) {
+                        $0.limiter.enabled = false
+                        if off > 1 { $0.gainRider.enabled = false }
+                        if off > 2 { $0.limiter.truePeakGuardEnabled = false }
+                    }
+                    XCTAssertEqual(try limiterStage(rig)?[0], 0, "the limiter is off, \(what)")
+                    // Straight after the crossfade, and a second later.
+                    try play(rig.host, rate: rate, seconds: 0.25, amplitude: 0.05)
+                    let early = try play(rig.host, rate: rate, seconds: 0.05, amplitude: 0.05)
+                    try play(rig.host, rate: rate, seconds: 0.65, amplitude: 0.05)
+                    _ = try readout(rig)
+                    let late = try play(rig.host, rate: rate, seconds: 0.05, amplitude: 0.05)
+                    let now = Double(try readout(rig).gainRiderAttenuationDB)
+                    XCTAssertEqual(now, held * exp(-1.0 / 3.0), accuracy: 0.06, what)
+                    if kind != .crossovers {
+                        XCTAssertEqual(20 * log10(early / 0.05), -held * exp(-0.3 / 3.0), accuracy: 0.2, "no jump in level, \(what)")
+                        XCTAssertEqual(20 * log10(late / 0.05), -now, accuracy: 0.15, what)
+                    }
+                    // Another rebuild while it lets go does not cut it short.
+                    if off > 1, kind == .stereo {
+                        try edit(rig) { $0.compressor.enabled = true; $0.compressor.thresholdDB = 0 }
+                        try play(rig.host, rate: rate, seconds: 0.2, amplitude: 0.05)
+                        XCTAssertGreaterThan(try readout(rig).gainRiderAttenuationDB, 0.5, "a rebuild meanwhile keeps it, \(what)")
+                    }
+                }
+            }
+        }
+    }
+
+    /// The limiter keeps its ceiling whenever it is on, however quickly it and the rider are switched over loud music.
+    func testTheCeilingHoldsThroughQuickLimiterSwitchingAtEveryRate() throws {
+        for rate in Self.rates {
+            let rig = try rig(.stereo, rate: rate)
+            for step in 0..<4 {
+                try edit(rig) {
+                    $0.limiter.enabled = true
+                    $0.limiter.ceilingDB = -12
+                    $0.gainRider = GainRiderConfiguration(enabled: true, targetGainReductionDB: 0.5, maxReductionDB: 6, speed: .fast)
+                }
+                try play(rig.host, rate: rate, seconds: 0.3, amplitude: 0.9)
+                let peak = try play(rig.host, rate: rate, seconds: 0.2, amplitude: 0.9)
+                XCTAssertLessThanOrEqual(20 * log10(peak), -12 + 0.1, "step \(step) at \(rate)")
+                try edit(rig) {
+                    $0.limiter.enabled = false
+                    $0.limiter.truePeakGuardEnabled = false
+                    $0.gainRider.enabled = step % 2 == 0
+                }
+                let off = try play(rig.host, rate: rate, seconds: 0.05, amplitude: 0.9)
+                XCTAssertLessThanOrEqual(off, 1, "step \(step) at \(rate)")
+            }
+            // No change may be refused for time: that would leave the limiter off. The load reads 0 only without a CPU budget.
+            var status = n60_rebuild_status()
+            status.structSize = UInt32(MemoryLayout<n60_rebuild_status>.size)
+            XCTAssertEqual(n60_graph_get_rebuild_status(OpaquePointer(try XCTUnwrap(rig.host.rawGraph)), &status), N60_STATUS_OK)
+            XCTAssertGreaterThanOrEqual(status.completed, 7, "at \(rate)")
+            XCTAssertEqual(status.refused + status.cancelled, 0, "at \(rate)")
+            XCTAssertEqual(status.lastWarmupCpuPercent, 0, "at \(rate)")
+        }
+    }
+
+    /// With nothing held the stage goes at once, as it always did, and the delay is that of a graph without it.
+    func testNoLimiterStageStaysWithoutAHeldGain() throws {
+        for rate in Self.rates {
+            let rig = try rig(.stereo, rate: rate)
+            func allOff() throws {
+                try edit(rig) {
+                    $0.limiter.enabled = false
+                    $0.limiter.truePeakGuardEnabled = false
+                    $0.gainRider.enabled = false
+                }
+            }
+            try allOff()
+            XCTAssertNil(try limiterStage(rig), "\(rate)")
+            let before = try UnifiedGraphLatency.describe(rig.host.currentSpec).maxFrames
+            try edit(rig) {
+                $0.limiter.enabled = true
+                $0.gainRider = GainRiderConfiguration(enabled: true, targetGainReductionDB: 0.5, maxReductionDB: 6, speed: .fast)
+            }
+            try play(rig.host, rate: rate, seconds: 0.2, amplitude: 0.05)
+            try allOff()
+            XCTAssertNil(try limiterStage(rig), "\(rate)")
+            try edit(rig) {
+                $0.limiter.enabled = true
+                $0.limiter.ceilingDB = -12
+                $0.gainRider.enabled = true
+            }
+            try play(rig.host, rate: rate, seconds: 1, amplitude: 0.9)
+            try allOff()
+            XCTAssertNotNil(try limiterStage(rig), "still letting go at \(rate)")
+            XCTAssertEqual(try UnifiedGraphLatency.describe(rig.host.currentSpec).maxFrames, before, "it adds no delay at \(rate)")
+        }
+    }
+
+    private func limiterStage(_ rig: Rig) throws -> [Float]? {
+        rig.host.spec.stages.first { $0.kind == N60_STAGE_PROTECTION.rawValue && $0.params.count >= 18 }?.params
+    }
+
+    // MARK: Denoiser and Pause Gate (E38 S48, G185)
+
+    func testDenoiserAndPauseGateReportWhatPlaysInEverySessionAtEveryRate() throws {
+        for kind in Kind.allCases {
+            for rate in kind == .stereo ? Self.rates : [44_100, 96_000, 384_000] {
+                let rig = try rig(kind, rate: rate), what = "\(kind.rawValue) at \(rate)"
+                let idle = try readout(rig)
+                XCTAssertEqual(idle.pauseGateGain, 1, "no gate, nothing held back, \(what)")
+                XCTAssertEqual(idle.denoiserMeanSuppressionDB, 0, what)
+                try edit(rig) {
+                    $0.pauseGate.enabled = true
+                    $0.pauseGate.thresholdDBFS = -40
+                    $0.pauseGate.holdMs = 100
+                    $0.pauseGate.releaseMs = 50
+                    $0.spectralDenoiser.enabled = true
+                    $0.spectralDenoiser.thresholdDBFS = -30
+                    $0.spectralDenoiser.reductionAmount = 1
+                }
+                try play(rig.host, rate: rate, seconds: 0.5, amplitude: 0.5)
+                let open = try readout(rig)
+                XCTAssertTrue(open.pauseGateOpen, what)
+                XCTAssertEqual(open.pauseGateGain, 1, accuracy: 0.01, what)
+                XCTAssertGreaterThan(open.denoiserFFTSize, 0, what)
+                XCTAssertGreaterThan(open.denoiserLatencyFrames, 0, what)
+                XCTAssertGreaterThan(open.denoiserSpectralFramesProcessed, 0, what)
+                // "Capture Noise Profile" from the page, on a quiet tone that then counts as the noise.
+                try rig.engine.captureSpectralNoiseProfile()
+                XCTAssertTrue(rig.host.waitForDeferredBuilds())
+                try play(rig.host, rate: rate, seconds: 0.4, amplitude: 0.005)
+                XCTAssertTrue(try readout(rig).denoiserCaptureActive, what)
+                try play(rig.host, rate: rate, seconds: 2.6, amplitude: 0.005)
+                let shut = try readout(rig)
+                XCTAssertFalse(shut.pauseGateOpen, what)
+                XCTAssertLessThan(shut.pauseGateGain, 0.1, what)
+                XCTAssertTrue(shut.denoiserCapturedProfile, what)
+                XCTAssertGreaterThan(shut.denoiserMaxSuppressionDB, 1, what)
+                XCTAssertGreaterThan(shut.denoiserSpectralFramesProcessed, open.denoiserSpectralFramesProcessed, what)
+                XCTAssertEqual(try readout(rig, for: .snapshots).pauseGateGain, shut.pauseGateGain, "every reader, \(what)")
+            }
+        }
+    }
+
+    // MARK: Mains hum (E38 S48, G188)
+
+    /// "Detect" and continuous tracking find a hum of 60.75 Hz and retune the notch, in every kind of session: the hum drops.
+    func testMainsHumIsDetectedAndTrackedInEverySession() throws {
+        for kind in Kind.allCases {
+            let rig = try rig(kind, rate: 48_000), what = kind.rawValue
+            try edit(rig) {
+                $0.mainsNotch.enabled = true
+                $0.mainsNotch.region = .hz60
+                $0.mainsNotch.continuousTracking = true
+            }
+            XCTAssertFalse(try rig.engine.applyDetectedMainsHum(), "nothing played, \(what)")
+            try play(rig.host, rate: 48_000, seconds: 2.2, amplitude: 0.08, tone: 60.75)
+            let before = try play(rig.host, rate: 48_000, seconds: 0.2, amplitude: 0.08, tone: 60.75)
+            XCTAssertTrue(try rig.engine.applyDetectedMainsHum(), what)
+            XCTAssertTrue(rig.host.waitForDeferredBuilds())
+            XCTAssertEqual(rig.engine.dynamicsConfiguration.mainsNotch.fundamentalHz, 60.75, accuracy: 0.35, what)
+            try play(rig.host, rate: 48_000, seconds: 1.5, amplitude: 0.08, tone: 60.75)
+            let after = try play(rig.host, rate: 48_000, seconds: 0.2, amplitude: 0.08, tone: 60.75)
+            XCTAssertLessThan(after, before * 0.5, "the retuned notch takes the hum out, \(what)")
+            // The mains drifts: tracking follows.
+            try play(rig.host, rate: 48_000, seconds: 2.5, amplitude: 0.08, tone: 59.5)
+            rig.engine.pollMainsHumTracking()
+            XCTAssertTrue(rig.host.waitForDeferredBuilds())
+            XCTAssertEqual(rig.engine.dynamicsConfiguration.mainsNotch.fundamentalHz, 59.5, accuracy: 0.35, "tracked, \(what)")
+        }
+    }
+
+    // MARK: Level meters and multiband per reader (E38 S48, G186)
+
+    /// A burst over full scale: whoever asks first takes neither its peak nor its over-range count from the others, a rebuild does
+    /// not lose either, and each reader gets them once.
+    func testEveryReaderOfTheMetersSeesAPeakAndItsOversOnceAtEveryRate() throws {
+        for rate in Self.rates {
+            var configuration = UnifiedGraphConfiguration(sampleRate: rate, lanes: [UnifiedGraphLane(), UnifiedGraphLane()])
+            configuration.outputProtection = UnifiedGraphOutputProtection()
+            let spec = try configuration.makeSpec()
+            let host = try UnifiedGraphHost(spec: spec)
+            defer { host.release() }
+            let stage = N60_LSTAGE_METER_OUT
+            try play(host, rate: rate, seconds: 0.1, amplitude: 1.5)
+            let first = try XCTUnwrap(host.meter(stageId: stage, lane: 0, for: .meters)).peak
+            let overs = host.overRangeSamples(stageId: stage, lane: 0, for: .meters)
+            XCTAssertEqual(Double(first), 1.5, accuracy: 0.01, "\(rate)")
+            XCTAssertGreaterThan(overs, 0, "\(rate)")
+            try play(host, rate: rate, seconds: 0.1, amplitude: 0.05)
+            // Not read by anyone after this: only the publish can still get at it.
+            try play(host, rate: rate, seconds: 0.05, amplitude: 1.2)
+            XCTAssertEqual(try host.apply(spec.insertingExternalRackStage(latencyFrames: 0)), .published)
+            XCTAssertEqual(Double(try XCTUnwrap(host.meter(stageId: stage, lane: 0, for: .meters)).peak), 1.2, accuracy: 0.02, "\(rate)")
+            let later = host.overRangeSamples(stageId: stage, lane: 0, for: .meters)
+            XCTAssertGreaterThan(later, 0, "\(rate)")
+            XCTAssertEqual(try XCTUnwrap(host.meter(stageId: stage, lane: 0, for: .snapshots)).peak, first, "\(rate)")
+            XCTAssertEqual(host.overRangeSamples(stageId: stage, lane: 0, for: .snapshots), overs + later, "\(rate)")
+            for reader in [DynamicsReadingShares.Reader.meters, .snapshots] {
+                XCTAssertEqual(host.meter(stageId: stage, lane: 0, for: reader)?.peak, 0, "once at \(rate)")
+                XCTAssertEqual(host.overRangeSamples(stageId: stage, lane: 0, for: reader), 0, "once at \(rate)")
+            }
+        }
+    }
+
+    /// The same through the engine's snapshots, and for the multiband's bands.
+    func testBothSnapshotReadersSeePeaksAndMultibandInEverySession() throws {
+        for kind in Kind.allCases {
+            let rig = try rig(kind, rate: 48_000), what = kind.rawValue
+            try edit(rig) {
+                $0.multibandCompressor.enabled = true
+                $0.multibandCompressor.lowThresholdDB = -50
+                $0.multibandCompressor.midThresholdDB = -50
+                $0.multibandCompressor.highThresholdDB = -50
+            }
+            try play(rig.host, rate: 48_000, seconds: 0.5, amplitude: 0.5)
+            let first = rig.engine.diagnosticsSnapshot(for: .meters), second = rig.engine.diagnosticsSnapshot(for: .snapshots)
+            func bands(_ snapshot: AudioDiagnosticsSnapshot) throws -> [Float] {
+                let read = try XCTUnwrap(snapshot.dynamicsReadout)
+                return [read.multibandLowGainReductionDB, read.multibandMidGainReductionDB, read.multibandHighGainReductionDB]
+            }
+            XCTAssertGreaterThan(try XCTUnwrap(bands(first).max()), 1, what)
+            XCTAssertEqual(try bands(first), try bands(second), what)
+            XCTAssertEqual(try bands(rig.engine.diagnosticsSnapshot(for: .snapshots)), [0, 0, 0], "once, \(what)")
+            if kind == .stereo {
+                let peaks = [first, second].map { $0.renderKernelDiagnostics?.inputMeter.peakLeft ?? 0 }
+                XCTAssertEqual(peaks[0], 0.5, accuracy: 0.01)
+                XCTAssertEqual(peaks[1], peaks[0])
+            }
+        }
+    }
+
     /// The rider's parameters in the published graph: on, target, maximum, speed.
     private func rider(_ rig: Rig) throws -> [Float] {
         let stage = try XCTUnwrap(rig.host.spec.stages.first {
@@ -322,6 +569,24 @@ final class RiderReleaseTests: XCTestCase {
         }
     }
 
+    /// E38 S48 (G187): an event nobody read before the graph is rebuilt still reaches every reader, once.
+    func testAHardLimitEventNobodyReadBeforeARebuildReachesEveryReaderAtEveryRate() throws {
+        for rate in Self.rates {
+            var configuration = UnifiedGraphConfiguration(sampleRate: rate, lanes: [UnifiedGraphLane(), UnifiedGraphLane()])
+            configuration.outputProtection = UnifiedGraphOutputProtection()
+            let spec = try configuration.makeSpec()
+            let host = try UnifiedGraphHost(spec: spec)
+            defer { host.release() }
+            try play(host, rate: rate, seconds: 0.1, amplitude: 2)
+            XCTAssertEqual(try host.apply(spec.insertingExternalRackStage(latencyFrames: 0)), .published)
+            try play(host, rate: rate, seconds: 0.5, amplitude: 0.05)
+            for reader in DynamicsReadingShares.Reader.allCases {
+                XCTAssertGreaterThan(try XCTUnwrap(host.outputProtectionReadings(lanes: 2, for: reader).first).hardLimitGainReductionDB, 5, "\(reader) at \(rate)")
+                XCTAssertLessThan(try XCTUnwrap(host.outputProtectionReadings(lanes: 2, for: reader).first).hardLimitGainReductionDB, 0.1, "\(reader) sees it once at \(rate)")
+            }
+        }
+    }
+
     func testSharesKeepMaximaPerReaderAndOnlyHardLimitsAcrossAPublish() {
         let hard = UnifiedGraphOutputProtection.hardLimitStageBase, other = UnifiedGraphConfiguration.compressorStageId
         func reading(_ reduction: Float, now: Float = 0, clamps: UInt32 = 0) -> n60_dynamics_readback {
@@ -344,5 +609,25 @@ final class RiderReleaseTests: XCTestCase {
         XCTAssertEqual(shares.take(reading(0), stageId: hard, lane: 0, for: .record).grMaxDb, 6)
         XCTAssertEqual(shares.take(reading(0), stageId: other, lane: 0, for: .snapshots).grMaxDb, 0, "a new graph's compressor starts afresh")
         XCTAssertEqual(shares.take(reading(0), stageId: hard, lane: 0, for: .outputs).grMaxDb, 1, "only what came after its own look")
+
+        // E38 S48: collected at a publish for everyone; meter peaks are maxima, over-range counts add up, both outlive a publish.
+        _ = shares.take(reading(8), stageId: hard, lane: 2, for: nil)
+        XCTAssertEqual(DynamicsReadingShares.Reader.allCases.map { shares.take(reading(0), stageId: hard, lane: 2, for: $0).grMaxDb },
+                       DynamicsReadingShares.Reader.allCases.map { _ in 8 })
+        _ = shares.take(peak: 0.9, stageId: 1, lane: 0, for: .meters)
+        _ = shares.take(peak: 0.4, stageId: 1, lane: 0, for: nil)
+        _ = shares.take(overRange: 3, stageId: 1, lane: 0, for: .meters)
+        _ = shares.take(overRange: 4, stageId: 1, lane: 0, for: nil)
+        var bands = n60_multiband_readback()
+        bands.grMaxDb.1 = 5
+        _ = shares.take(bands, stageId: other, for: .meters)
+        bands.grMaxDb.1 = 2
+        XCTAssertEqual(shares.take(bands, stageId: other, for: .record).grMaxDb.1, 5)
+        shares.graphPublished()
+        XCTAssertEqual(shares.take(peak: 0.1, stageId: 1, lane: 0, for: .snapshots), 0.9)
+        XCTAssertEqual(shares.take(peak: 0.1, stageId: 1, lane: 0, for: .meters), 0.4)
+        XCTAssertEqual(shares.take(overRange: 1, stageId: 1, lane: 0, for: .snapshots), 8)
+        XCTAssertEqual(shares.take(overRange: 0, stageId: 1, lane: 0, for: .meters), 5)
+        XCTAssertEqual(shares.take(n60_multiband_readback(), stageId: other, for: .snapshots).grMaxDb.1, 0, "a new graph's bands start afresh")
     }
 }

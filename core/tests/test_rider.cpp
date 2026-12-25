@@ -6,6 +6,8 @@
 //      with auto release, true-peak guard and soft clipper, across rebuilds, and with samples near the largest float.
 //   4. While it lets go the graph does not idle (G180), and it idles once nothing is held.
 //   5. A block without its values drops what it held for good.
+//   6. The limiter switched off (E38 S48, G189): the same release over the rider's own time, then an exact bypass that idles;
+//      switched on and off quickly, the limiter holds its ceiling whenever it is in, and nothing gets louder than the input.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -78,12 +80,13 @@ struct Rig {
         d.stageCount = 1;
         return &d;
     }
-    // The app's rebuild for such a change: the linear fade where the delays match (UnifiedGraphFadeLaw.linearAtEqualDelay).
+    // The app's rebuild for such a change: the linear fade where the delays match (UnifiedGraphFadeLaw.linearAtEqualDelay)
+    // and no CPU budget, which would let a busy machine refuse the change by the clock (UnifiedGraphHost.setFadeLaw).
     void publish(const Setup &s) {
         n60_rebuild_options o{};
         o.structSize = sizeof o;
         o.fadeMs = 20;
-        o.cpuBudgetPercent = 25;
+        o.cpuBudgetPercent = 0;
         o.reserved = 2;
         CHECK(n60_graph_set_rebuild_options(g, &o) == N60_STATUS_OK, "options at %.0f", rate);
         CHECK(n60_graph_publish(g, describe(s)) == N60_STATUS_OK, "publish at %.0f", rate);
@@ -309,6 +312,80 @@ void doesNotIdleWhileLettingGo() {
         CHECK(r.read().riderNowDb == 0.0f, "%.0f Hz still holds", rate);
     }
 }
+
+// 6. The rider's own switch stays on, as in the app.
+void limiterOffLetsGoOverItsOwnTime() {
+    for (double rate : kRates) {
+        for (int speed = 0; speed < 3; ++speed) for (bool guard : {false, true}) for (bool riderToo : {false, true}) {
+            Setup s;
+            s.speed = speed;
+            s.target = 0.5f;
+            s.guard = guard;
+            Rig r(rate, s);
+            const double quiet = 0.02;
+            r.until(4, [&](double) { return lin(-1); });
+            const double held = r.read().riderNowDb;
+            CHECK(held > 0.6, "%.0f Hz speed %d holds %.3f", rate, speed, held);
+            s.limiter = false;
+            s.rider = !riderToo;
+            r.publish(s);
+            double worst = 0, last = -1000, step = 0;
+            r.until(7, [&](double) { return quiet; }, [&](double t, float y) {
+                if (t < 4.05) return;  // the crossfade, over the change of delay
+                const double gain = 20 * std::log10(std::fabs(y) / quiet);
+                worst = std::fmax(worst, std::fabs(gain + held * std::exp(-(t - 4) / kSeconds[speed])));
+                if (last > -1000) step = std::fmax(step, std::fabs(gain - last));
+                last = gain;
+            });
+            const auto rb = r.read();
+            CHECK(worst < 0.05, "%.0f Hz speed %d guard %d: %.4f dB away from letting go after the limiter", rate, speed, guard, worst);
+            CHECK(step < 0.002, "%.0f Hz speed %d guard %d: a step of %.4f dB", rate, speed, guard, step);
+            CHECK(std::fabs(rb.riderNowDb - held * std::exp(-3 / kSeconds[speed])) < 0.05 && rb.grNowDb == 0.0f && rb.guardActive == 0,
+                  "%.0f Hz speed %d reads rider %.4f, limiter %.4f, guard %u", rate, speed, rb.riderNowDb, rb.grNowDb, rb.guardActive);
+        }
+        // On and off every 90 ms.
+        Setup s;
+        s.target = 0.5f;
+        Rig r(rate, s);
+        const Signal loud = [&](double t) { return 0.9 * std::sin(2 * kPi * 997 * t); };
+        r.until(3, loud);
+        const double before = r.read().riderNowDb;
+        float on = 0, off = 0;
+        for (int k = 1; k <= 20; ++k) {
+            s.limiter = k % 2 == 0;
+            r.publish(s);
+            const double from = 3 + 0.09 * (k - 1);
+            float &peak = s.limiter ? on : off;
+            r.until(from + 0.09, loud, [&](double t, float y) { if (t > from + 0.045) peak = std::fmax(peak, std::fabs(y)); });
+        }
+        n60_rebuild_status st{};
+        st.structSize = sizeof st;
+        CHECK(n60_graph_get_rebuild_status(r.g, &st) == N60_STATUS_OK && st.completed == 20 && st.refused == 0 && st.cancelled == 0 && st.state == 0,
+              "%.0f Hz: %llu of 20 changes made, %llu refused", rate, static_cast<unsigned long long>(st.completed), static_cast<unsigned long long>(st.refused));
+        CHECK(on > 0 && on <= float(lin(-10)) * 1.00001f, "%.0f Hz: %.5f over %.5f with the limiter back in", rate, on, lin(-10));
+        CHECK(off <= 0.9 * lin(-0.3 * before), "%.0f Hz: %.5f with the limiter out, the rider held %.3f dB", rate, off, before);
+        CHECK(r.read().riderNowDb > 0.3 * before, "%.0f Hz switching dropped the rider to %.3f from %.3f", rate, r.read().riderNowDb, before);
+    }
+    // Once let go: the input again, bit for bit, and idle.
+    for (double rate : {44100.0, 48000.0}) {
+        Setup s;
+        s.target = 0.5f;
+        Rig r(rate, s);
+        n60_graph_set_idle_policy(r.g, 1);
+        r.until(3, [&](double) { return lin(-1); });
+        s.limiter = false;
+        r.publish(s);
+        const Signal tone = [](double t) { return 0.3 * std::sin(2 * kPi * 440 * t); };
+        r.until(60, tone);
+        bool exact = true;
+        r.until(61, tone, [&](double t, float y) { exact = exact && y == float(tone(t)); });
+        CHECK(exact && r.read().riderNowDb == 0.0f, "%.0f Hz is not a bypass once the rider let go", rate);
+        r.until(240, [](double) { return 0.0; });  // with the rider's switch on, the tail covers a full hold
+        n60_idle_status st{};
+        st.structSize = sizeof st;
+        CHECK(n60_graph_get_idle_status(r.g, &st) == N60_STATUS_OK && st.idle == 1, "%.0f Hz does not idle: blockers %u, silent %u of %u", rate, st.blockers, st.silentFrames, st.holdFrames);
+    }
+}
 }  // namespace
 
 int main() {
@@ -317,6 +394,7 @@ int main() {
     readsAsWithoutTheRider();
     droppedWithItsParameters();
     doesNotIdleWhileLettingGo();
+    limiterOffLetsGoOverItsOwnTime();
     if (failures == 0) std::puts("n60core rider: ok");
     return failures == 0 ? 0 : 1;
 }

@@ -66,7 +66,6 @@ final class EngineSignalPathSource: SignalPathSource {
         if let subscription {
             ProductionMeterHub.shared(for: engine).unsubscribe(subscription)
             ProductionMeterHub.signalPathReaders -= 1
-            if ProductionMeterHub.signalPathReaders == 0 { engine.keepSignalPathPeaks(false) }
             taps.end()
         }
         if let demand { ProductionMetersView.analysisDemandLedger(for: engine).release(demand) }

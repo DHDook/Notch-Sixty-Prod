@@ -457,9 +457,8 @@ enum ProductionMeterHub {
     }
 
     private static func frame(from engine: AudioIOEngine) -> MeterFrame<ProductionMeterContext> {
-        engine.keepSignalPathPeaks(signalPathReaders > 0)
         let diagnostics = engine.diagnosticsSnapshot(for: .meters)
-        let transport = engine.productionTransportMeterSnapshot()
+        let transport = engine.productionTransportMeterSnapshot(for: .meters)
         var channels: [String: MeterChannelReading] = [:]
         if let transport {
             for channel in transport.programChannels + transport.physicalOutputs {
