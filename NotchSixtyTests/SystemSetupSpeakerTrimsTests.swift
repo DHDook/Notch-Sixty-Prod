@@ -290,6 +290,26 @@ final class SystemSetupSpeakerTrimsTests: XCTestCase {
         }
     }
 
+    /// First run: the earlier system is a two-channel one, so nothing in it knows the trims.
+    func testApplyingSpeakersAgainWhilePlayingNeverPutsATrimBackToZeroInBetween() throws {
+        let rig = try OfflineSetupRig(rate: 48_000, seats: 1, outputChannels: 6)
+        defer { rig.engine.removeTestingNChannelSession(); rig.tearDown() }
+        let model = rig.model
+        XCTAssertNil(rig.engine.outputDeviceProfileConfiguration)
+        atLevels(rig)
+        let session = try startPlaying(rig)
+        model.nudgeSpeakerTrim(.frontLeft, byDB: -8)
+        // The trims are already in the profile that is written, so no publish may ask for others on the way.
+        session.testingRepublishFailureCount = 100
+        session.testingRepublishFailure = .configurationChangeRequiresRestart
+        defer { session.testingRepublishFailure = nil }
+        model.back()
+        model.next()
+        XCTAssertEqual(model.step, .levels, model.message ?? "")
+        XCTAssertEqual(session.routePlan.speakerCalibrations[.frontLeft]?.trimDB, -8)
+        XCTAssertEqual(trim(rig, .frontLeft), -8)
+    }
+
     func testATrimIsKeptWhenTheAppEndsWithoutClosing() throws {
         let rig = try OfflineSetupRig(rate: 48_000, seats: 1, outputChannels: 6)
         defer { rig.tearDown() }

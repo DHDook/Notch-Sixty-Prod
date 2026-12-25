@@ -656,16 +656,18 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     func applyArrangement() throws {
         try requireOwnSystem()
         guard let arrangement = flow.choices.arrangement, var base = flow.snapshot else { return }
-        // E38 S51: compiled with the by-ear trims, so they do not go off and on again while the layout plays.
-        if let trimmed = base.outputDeviceProfile.flatMap(puttingBackByEarTrims) { base.outputDeviceProfile = trimmed }
+        // E38 S51: compiled with the by-ear trims already on the new layout's speakers (the compiler keeps a speaker's
+        // calibration), so one write sets them and nothing plays louder in between.
+        if flow.choices.byEarTrims != nil {
+            let layout = try SystemArrangementApplier.target(
+                for: arrangement, base: base, topologyPreset: topologyPreset, allowsOutputGroups: outputGroupsEnabled)
+            if let trimmed = layout.state.outputDeviceProfile.flatMap(puttingBackByEarTrims) { base.outputDeviceProfile = trimmed }
+        }
         let before = trialDevices ?? groupDeviceUIDs
         trialDevices = before
         try SystemArrangementApplier.apply(
             arrangement, base: base, topologyPreset: topologyPreset, profiles: profiles, engine: engine,
             allowsOutputGroups: outputGroupsEnabled)
-        if let profile = engine.outputDeviceProfileConfiguration, let trimmed = puttingBackByEarTrims(profile) {
-            try profiles.replaceSelectedSystemOutputDeviceProfile(trimmed)
-        }
         if !before.isEmpty || !groupDeviceUIDs.isEmpty {
             try endGroupTrial(sameDevices: outputGroupIsMulti && before == groupDeviceUIDs)
         }
