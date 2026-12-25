@@ -7,12 +7,15 @@ import Synchronization
 /// diagnostic only, shown beside the engine's late-block count: the notice cannot say whether our processing caused the
 /// miss and cannot be produced in a test, so it never triggers the step-down. The E22 bench compares the two counts.
 ///
-/// Notices are counted on the listener's own serial queue (E40 S4, G7), so a main thread that is busy, or blocked for a whole
-/// measurement take, delays none of them. The block touches only the `Tally` of its own registration, never this object, so
-/// it needs no actor, no lock and no lifetime check. Everything else here is main thread only: `attach`, `stop` and `count`
-/// are used from the main actor, and whoever shows a notice (the overload step-down's poll, the dropout watcher at the end
-/// of a take) reads `count` there. No realtime involvement: Core Audio calls the block on the queue it is given, never on
-/// the IO thread. `attach` moves the listener to another device (or none); `stop` removes it.
+/// Realtime: Core Audio dispatches the block synchronously from the IO context (`AudioHardware.h`), so it may run on the IO
+/// thread, and the IO thread waits for it. It must stay one relaxed atomic add: no lock, allocation, log or hop. It runs on
+/// the listener's own serial queue, which nothing else may use (E40 S4, G7: on the main queue, a busy main thread could hold up
+/// audio during an overload). It touches only the `Tally` of its own registration, never this object, so it needs no
+/// lifetime check either.
+///
+/// Everything else here is main thread only: `attach`, `stop` and `count` are used from the main actor, and whoever shows a
+/// notice (the overload step-down's poll, the dropout watcher at the end of a take) reads `count` there. `attach` moves the
+/// listener to another device (or none); `stop` removes it.
 final class ProcessorOverloadListener {
     private(set) var deviceID: AudioObjectID?
     /// Identity of the transport session the listener belongs to (its graph host's never-reused ID, G82). A restarted
