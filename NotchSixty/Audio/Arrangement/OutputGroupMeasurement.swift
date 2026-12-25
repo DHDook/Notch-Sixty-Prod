@@ -28,7 +28,7 @@ enum OutputGroupMeasurementIssue: Error, Equatable, LocalizedError {
         case .activeSpeaker(let name):
             return "\(name) has separate driver outputs. A full-range sweep could damage a tweeter, so measure its drivers in the Speaker Lab."
         case .unconfirmedDriver(let name):
-            return "\(name) has a high-pass or an imported filter, or its driver type is not confirmed. A full-range sweep could damage a tweeter, so confirm its driver type and remove that filter before measuring."
+            return "\(name) has a high-pass or an imported filter, or its driver type is not confirmed. A full-range sweep could damage a tweeter. Choose its driver type under Driver types beside the measurement or on the Output Routing page; if it has a high-pass, measure it in the Speaker Lab instead."
         case .unsupportedSpeaker(let name):
             return "\(name) does not play one of the measured channels, so this output group cannot be measured here."
         case .customMatrix:
