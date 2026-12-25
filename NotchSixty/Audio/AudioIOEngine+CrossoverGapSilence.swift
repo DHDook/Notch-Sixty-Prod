@@ -50,14 +50,15 @@ extension AudioIOEngine {
     /// For `tearDownTransport`: what a session runs after its fade and before its IO stops. Nil when this teardown is not
     /// the start of a gap; it then ends one that no change owns (a Stop, a loss of the output or a failure during a rebuild).
     func crossoverGapMute(cause: TransportTeardownCause) -> (() -> Void)? {
-        guard recovery.crossoverGap.owned || cause == .reconfiguration || cause == .plannedProfileChange else { return nil }
+        guard recovery.crossoverGap.owned || cause == .reconfiguration || cause == .plannedProfileChange
+            || (cause == .outputLost && recovery.groupWait != nil) else { return nil }
         let uids = crossoverFedDeviceUIDs
         guard !uids.isEmpty else { return nil }
         return { [weak self] in self?.beginCrossoverGap(uids) }
     }
 
     func endCrossoverGapIfAbandoned(by cause: TransportTeardownCause) {
-        guard recovery.crossoverGap.active, !recovery.crossoverGap.owned,
+        guard recovery.crossoverGap.active, !recovery.crossoverGap.owned, recovery.groupWait == nil,
               cause != .reconfiguration, cause != .plannedProfileChange, cause != .quit else { return }
         endCrossoverGap()
     }
@@ -99,6 +100,7 @@ extension AudioIOEngine {
     func endCrossoverGap() -> Bool {
         guard !recovery.mutesWaitForSafeLaunch else { return false }
         recovery.crossoverGap.owned = false
+        recovery.groupWait = nil
         guard recovery.crossoverGap.active else { return true }
         recovery.crossoverGap.active = false
         let restored = restoreExclusiveHoldProtection()
@@ -143,7 +145,8 @@ extension AudioIOEngine {
     func crossoverGapLimitReached(_ generation: UInt64) {
         guard recovery.crossoverGap.active, generation == recovery.crossoverGap.generation else { return }
         // A change that owns its gap always ends it itself, however long its plug-ins take to load.
-        if recovery.crossoverGap.owned || transport.setupChangeRunning { return scheduleCrossoverGapLimit(generation) }
+        // So does the wait for a lost group member (G112), which can last for hours.
+        if recovery.crossoverGap.owned || transport.setupChangeRunning || recovery.groupWait != nil { return scheduleCrossoverGapLimit(generation) }
         endCrossoverGap()
     }
 }

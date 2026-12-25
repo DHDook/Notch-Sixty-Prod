@@ -89,6 +89,10 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     /// E39 S6g (`+SetupChange`): the speaker setup from before the run, and whether it is what plays now. Saved with the
     /// session before the run's first write; nil with `e39.multi-dac` off and in sessions saved before S6g.
     var earlierSetup: SystemSetupEarlierSetup?
+    /// E39 S6i (G108): see `SystemSetupSession.parked`.
+    var parkedRun: SystemSetupFlow?
+    /// E39 S6i (G107): puts the earlier settings back once more, offered in the alert that says it did not work.
+    var restoreRetry: (() -> Void)?
     /// Why everything waits while playback starts again with a changed setup; nil otherwise.
     @Published var setupChangeText: String?
     var setupChangeTask: Task<Void, Never>?
@@ -288,7 +292,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
 
     func saveSession() throws {
         guard flow.phase == .running else { return }
-        try sessions.save(SystemSetupSession(playbackSystemKey: sessionKey, updatedAt: Date(), flow: flow, before: earlierSetup))
+        try sessions.save(SystemSetupSession(playbackSystemKey: sessionKey, updatedAt: Date(), flow: flow, before: earlierSetup, parked: parkedRun))
     }
 
     /// Resumes the saved session for this playback system at its last completed step. A different output
@@ -471,8 +475,10 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         summary = nil
         comparingBefore = false
         restoreFailure = nil
+        restoreRetry = nil
         earlierSettingsAreBack = false
         earlierSetup = nil
+        parkedRun = nil
         pendingLowering = nil
         askedLowering = nil
         speakersPending = false
@@ -2213,7 +2219,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     }
 
     /// True once anything has been measured: Cancel then asks first, because it discards the measurements.
-    var cancelNeedsConfirmation: Bool { !flow.choices.measurementIDs.isEmpty }
+    var cancelNeedsConfirmation: Bool { !flow.choices.measurementIDs.isEmpty || parkedRun != nil }
 
     private func stopEverythingRunning() {
         closeABX()
@@ -2255,6 +2261,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             try engine.applyStereoAlignment(snapshot.systemArrangement.flatMap { try? SystemArrangementCompiler.compile($0, preserving: snapshot.outputDeviceProfile, allowsOutputGroups: outputGroupsEnabled).get().stereoAlignment })
             try profiles.replaceSelectedSystemRoomCorrection(
                 snapshot.roomCorrection, calibrationSummary: snapshot.roomCorrectionCalibration)
+            try profiles.putBackSetupRecords(from: snapshot)
             return nil
         } catch {
             return "Restoring the previous settings failed: \(error.localizedDescription)"
@@ -2269,7 +2276,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         discardKeptMeasurements()
         endComparison()
         guard let snapshot = try? flow.cancel() else { return }
-        restoreFailure = restore(snapshot)
+        restoreOrOfferRetry(snapshot)
     }
 
     /// E12 S29, "Close and continue later" (decision 32): restores the settings from before the flow and keeps the
@@ -2282,7 +2289,12 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         endComparison()
         keepForResume()
         persistSession()
+        restoreOrOfferRetry(snapshot)
+    }
+
+    private func restoreOrOfferRetry(_ snapshot: PlaybackSystemState) {
         restoreFailure = restore(snapshot)
+        restoreRetry = restoreFailure == nil ? nil : { [weak self] in self?.restoreOrOfferRetry(snapshot) }
     }
 
     /// What a resumed run needs beside its choices: the trial, the sound and the measurements.
@@ -2292,6 +2304,12 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         flow.choices.correctionTargetID = correctionTarget.id
         noteCrossoverChoices()
         // Measurements kept earlier and not taken up again are still the run's own; what the system holds now is not.
+        if parkedRun != nil {  // G108: they belong to the waiting run, which is past Speakers; this one has none yet
+            guard parkedRun?.choices.keptMeasurements != true,
+                  let archive = calibration.campaignArchiveForKeeping(of: ownSystemID) else { return }
+            if (try? keptCampaigns.save(archive)) != nil { parkedRun?.choices.keptMeasurements = true }
+            return
+        }
         if flow.choices.keptMeasurements != true, let archive = calibration.campaignArchiveForKeeping(of: ownSystemID) {
             do { try keptCampaigns.save(archive); flow.choices.keptMeasurements = true } catch {
                 flow.choices.keptMeasurements = nil

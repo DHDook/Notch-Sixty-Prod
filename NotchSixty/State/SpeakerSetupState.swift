@@ -99,6 +99,16 @@ struct SpeakerSetupState: Codable, Equatable, Sendable {
         return (selectedOutputUID.value ?? nil).map { [$0] } ?? []
     }
 
+    /// The devices something plays on: the outputs of the routing, or else the selected one. An arrangement can name another
+    /// device than the one selected since, and a group can have a device without a speaker.
+    var playedDeviceUIDs: Set<String> {
+        if let routing = routing.value ?? nil, routing.enabled {
+            return Set((routing.speakers.flatMap { $0.ways.map(\.endpoint) } + routing.matrix.map(\.output)).map(\.deviceUID))
+        }
+        if let selected = selectedOutputUID.value ?? nil { return [selected] }
+        return Set(deviceUIDs)
+    }
+
     /// The part values of `base` with every part this value captured written over them. A part this value did not
     /// capture keeps `base`'s. Used by the planner so the target is always complete.
     func overlaid(on base: SpeakerSetupState) -> SpeakerSetupState {
@@ -170,6 +180,18 @@ extension SpeakerSetupState {
 }
 
 extension PlaybackSystemState {
+    /// E39 S6i (G109): what a setup run stores beside the speakers: the correction strength, and the feeds and verification
+    /// it recorded. "I moved something" pressed since then stays.
+    mutating func takeSetupRecords(from earlier: PlaybackSystemState) {
+        correctionStrength = earlier.correctionStrength
+        let moved = calibrationRecord?.movedDate
+        calibrationRecord = earlier.calibrationRecord
+        guard let moved, earlier.calibrationRecord?.movedDate == nil else { return }
+        var record = calibrationRecord ?? SystemCalibrationRecord()
+        record.movedDate = moved
+        calibrationRecord = record
+    }
+
     /// Every part a system stores that `setup` captured.
     mutating func takeSetup(from setup: SpeakerSetupState) {
         if case .captured(let value) = setup.associatedOutputUID { associatedOutputUID = value }

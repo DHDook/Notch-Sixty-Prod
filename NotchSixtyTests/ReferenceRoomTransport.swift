@@ -266,8 +266,12 @@ final class ReferenceRoomTransportFactory {
 // MARK: - Offline device boundary
 
 struct OfflineOutputCatalog: OutputDeviceCataloging {
+    /// Which of the devices are unplugged now.
+    final class Unplugged { var uids: Set<String> = [] }
+
     let devices: [AudioOutputDevice]
-    func outputDevices() throws -> [AudioOutputDevice] { devices }
+    var unplugged = Unplugged()
+    func outputDevices() throws -> [AudioOutputDevice] { devices.filter { !unplugged.uids.contains($0.uid) } }
 }
 
 struct OfflineInputCatalog: InputDeviceCataloging {
@@ -296,6 +300,7 @@ struct OfflineSetupRig {
     let root: URL
     /// The ABX playback boundary (E24 S9): a recording fake, because no Core Audio session runs offline.
     let abxPlayer = FakeABXPlayer()
+    let unplugged = OfflineOutputCatalog.Unplugged()
 
     static let outputUID = "e24-reference-output"
     static let inputUID = "e24-reference-mic"
@@ -326,7 +331,7 @@ struct OfflineSetupRig {
                 availableSampleRateRanges: extra.rates.map { $0.map { AudioSampleRateRange(minimum: $0, maximum: $0) } } ?? ranges,
                 outputChannelCount: UInt32(extra.channels))
         }
-        engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: [output] + extras), eventMonitor: eventMonitor)
+        engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: [output] + extras, unplugged: unplugged), eventMonitor: eventMonitor)
         _ = try engine.refreshOutputDevices()
         try engine.selectOutput(uid: Self.outputUID)
         profiles = ProductProfileController(engine: engine, storageURL: root.appendingPathComponent("profiles.json"))
