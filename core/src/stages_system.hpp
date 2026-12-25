@@ -68,6 +68,11 @@ uint32_t systemRebuildMute(SnapHeader *h, bool silentNow) N60_RT_NONBLOCKING;
 // Returns the bytes copied, for the caller to charge to the callback budget (G38).
 uint64_t systemRiderCarry(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING;
 
+// Realtime thread. The protection part of `markReadings` and `foldReadings` (snapshot.hpp): hard-limit events, true peaks and
+// the deepest limiter and rider reduction. Bounded (lanes squared, at most the graph's channels), no allocation, no lock.
+void markProtectionReadings(SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING;
+uint64_t foldProtectionReadings(SnapHeader *from, const StageRec &src, SnapHeader *to, const StageRec &dst) N60_RT_NONBLOCKING;
+
 // Control thread. ABI v70: the gain and state of a PAUSE_GATE stage; false for an id that is not one.
 bool readGate(SnapHeader *h, uint32_t stageId, n60_gate_readback *out);
 

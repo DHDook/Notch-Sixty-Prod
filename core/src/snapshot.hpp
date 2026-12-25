@@ -196,6 +196,22 @@ bool readInputOvers(SnapHeader *snap, uint32_t stageId, uint32_t lane, uint64_t 
 // Realtime thread, at adopt: the totals continue across a rebuild. Returns the bytes copied.
 uint64_t carryInputOvers(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING;
 
+// Realtime thread (E38 S49, G192): what an outgoing snapshot gathered between the publish that replaced it and the end of its
+// fade is handed to the snapshot that takes over, where the next read finds it: the peaks of the level meters and the maxima of
+// the protection stages as a maximum, over-range samples and hard-limit events as a count. `markReadings` runs when a rebuild
+// starts, `foldReadings` just before the outgoing snapshot retires (a refused or cancelled rebuild hands nothing on: the live
+// one goes on being read). Same stage id, kind and lane only. Bounded, no allocation, no lock, sound untouched, any rate; the
+// control thread may read `to` meanwhile. Returns the bytes moved.
+void markReadings(SnapHeader *live) N60_RT_NONBLOCKING;
+uint64_t foldReadings(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING;
+// The count to hand on. While a rebuild runs both snapshots count the same programme, so of what the outgoing one counted then
+// (`since`) only what the incoming one (`counted`) did not is added; what it counted before that, only it can know.
+// `unread` is all it still holds.
+inline uint64_t countToHandOn(uint64_t unread, uint64_t since, uint64_t counted) {
+    const uint64_t shared = std::min(unread, since);
+    return (unread - shared) + (shared > counted ? shared - counted : 0);
+}
+
 // Non-negative floats order like their bit patterns, so a peak-hold is an atomic max on the bits. The realtime
 // thread raises it; the control thread resets it with exchange(0). Wait-free on the realtime side apart from
 // the (bounded, lock-free) compare-exchange retry against the one reader.

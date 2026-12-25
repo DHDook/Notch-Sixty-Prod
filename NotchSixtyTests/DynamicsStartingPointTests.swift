@@ -128,6 +128,23 @@ final class DynamicsStartingPointTests: XCTestCase {
         ProductProfileController(engine: AudioIOEngine(), storageURL: archiveURL)
     }
 
+    /// E38 S49 (G191): Continuous Tracking moving the notch is not an edit of the preset; a "Detect" without it is.
+    func testFollowingTheHumDoesNotMarkThePresetAsChanged() async throws {
+        let profiles = makeController(), engine = profiles.engine
+        await profiles.selectContentPreset(try XCTUnwrap(profiles.contentPresets.first { $0.name == "Reference" }?.id))
+        for tracking in [true, false] {
+            var dynamics = engine.dynamicsConfiguration
+            dynamics.mainsNotch.enabled = true
+            dynamics.mainsNotch.continuousTracking = tracking
+            try engine.replaceDynamicsConfiguration(dynamics)
+            profiles.overwriteSelectedContentPreset()
+            XCTAssertFalse(profiles.selectedContentPresetIsDirty)
+            dynamics.mainsNotch.detectedFundamentalHz = tracking ? 60.2 : 60.3
+            try engine.replaceDynamicsConfiguration(dynamics)
+            XCTAssertEqual(profiles.selectedContentPresetIsDirty, !tracking)
+        }
+    }
+
     func testApplyingAStartingPointLeavesThePresetDirtyAndSaveWritesIt() async throws {
         let profiles = makeController()
         let id = try XCTUnwrap(profiles.contentPresets.first { $0.name == "Reference" }?.id)

@@ -17,6 +17,7 @@ extension AudioIOEngine {
             guard let session = self?.nChannelTransportSession else { throw MIMOGraphTreatment.ArmRefusal.stageNotAttached }
             try session.applyMIMOStage(stage)
         }
+        treatment.checkNow = { [weak self] in self?.pollMIMOTreatment() }  // E38 S49 (G193)
         _ = addTransportTeardownObserver { [weak treatment, weak self] cause in
             treatment?.arm.transportTornDown(cause)
             // A planned stop is not a disarm cause of the switch, but the lease ends with the poll: the switch goes off too.

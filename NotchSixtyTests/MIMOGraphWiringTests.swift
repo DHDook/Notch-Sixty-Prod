@@ -355,4 +355,138 @@ final class MIMOGraphWiringTests: XCTestCase {
         rig.treatment.observe(context: context(), readback: nil)
         XCTAssertEqual(landed, 0, "the old stage is not re-posted over a restaged design")
     }
+
+    // MARK: A rebuild no route in the app announced (E38 S49, G193)
+
+    private final class PlayedGraph {
+        let host: UnifiedGraphHost
+        var config: UnifiedGraphConfiguration
+        var results: [UnifiedGraphApplyResult] = []
+        var beats: [UInt32] = []
+        init(_ config: UnifiedGraphConfiguration) throws {
+            self.config = config
+            host = try UnifiedGraphHost(spec: config.makeSpec())
+        }
+        func post(_ stage: UnifiedGraphMIMOStage) throws {
+            config.mimo = stage
+            results.append(try host.apply(config.makeSpec()))
+            beats.append(stage.heartbeat)
+        }
+        func play(seconds: Double = 0.1) throws {
+            let block = [Float](repeating: 0.01, count: 512)
+            for _ in 0..<Int((config.sampleRate * seconds / 512).rounded(.up)) {
+                _ = try host.processOffline(input: [block, block], frames: 512)
+            }
+        }
+        var reading: n60_mimo_readback? { host.mimoReadback(stageId: UnifiedGraphMIMOStage.stageId) }
+    }
+
+    /// A permitted treatment on a real graph, armed as the user does it and seen on by one poll.
+    private func treating(rate: Double) async throws -> (MIMOGraphTreatment, PlayedGraph, MIMOGraphTreatment.Context) {
+        let stage = try UnifiedGraphMIMOStage(filters: filters(rate: rate), sourceLanes: [0, 1])
+        var config = configuration(rate: rate)
+        config.mimo = stage
+        let graph = try PlayedGraph(config)
+        try graph.play()
+        let treatment = MIMOGraphTreatment(flags: flags(on: true)), context = context(rate: rate)
+        treatment.publish = { try graph.post($0) }
+        treatment.settle = { try graph.play() }
+        treatment.stage(stage)
+        treatment.setPermit(.init(fingerprint: MIMOGraphTreatment.fingerprint(
+            stage: stage, outputUID: "OUT-1", trimsDB: [0, 0], laneCount: 2)))
+        try await treatment.requestArm(context: context)
+        XCTAssertTrue(treatment.isArmed)
+        return (treatment, graph, context)
+    }
+
+    /// Off, for the rebuild, and off it stays until the user arms again, which then works.
+    private func assertHeldOffUntilArmedAgain(
+        _ treatment: MIMOGraphTreatment, _ graph: PlayedGraph, _ context: MIMOGraphTreatment.Context, _ what: String
+    ) async throws {
+        XCTAssertFalse(treatment.isArmed, what)
+        XCTAssertEqual(treatment.arm.lastDisarmReason, .transportReconfigured, what)
+        XCTAssertEqual(treatment.stage?.armed, false, what)
+        XCTAssertTrue(treatment.latchMayBeHeld, what)
+        let beats = graph.beats.count
+        for _ in 0..<8 {
+            try graph.play()
+            treatment.observe(context: context, readback: graph.reading)
+            XCTAssertFalse(treatment.isArmed, "nothing arms again by itself, \(what)")
+        }
+        XCTAssertEqual(graph.beats.count, beats, "no heartbeat and no arm word after it, \(what)")
+        XCTAssertEqual(graph.reading?.state, 0, what)
+        try await treatment.requestArm(context: context)
+        try graph.play()
+        treatment.observe(context: context, readback: graph.reading)
+        XCTAssertTrue(treatment.isArmed, what)
+        XCTAssertEqual(graph.reading?.held, 0, what)
+        XCTAssertNotEqual(graph.reading?.state, 0, what)
+        treatment.userDisarm()
+    }
+
+    /// The time before the first armed block does not cancel a normal arm, however many polls fall into it within a second.
+    func testANormalArmIsNotCancelledBeforeItsFirstBlock() async throws {
+        for rate in rates {
+            let (treatment, graph, context) = try await treating(rate: rate)
+            // As if a rebuild had just been cleared: the core still reports the latch at the end of the first block.
+            var held = n60_mimo_readback()
+            held.structSize = UInt32(MemoryLayout<n60_mimo_readback>.size)
+            held.held = 1
+            for _ in 1..<MIMOGraphTreatment.heldReadingsAllowedAfterArming {
+                treatment.observe(context: context, readback: held)
+                XCTAssertTrue(treatment.isArmed, "\(rate)")
+            }
+            for _ in 0..<12 {
+                try graph.play()
+                treatment.observe(context: context, readback: graph.reading)
+                XCTAssertTrue(treatment.isArmed, "\(rate)")
+            }
+            XCTAssertNotEqual(graph.reading?.state, 0, "\(rate)")
+            XCTAssertFalse(graph.results.contains(.published), "arming and its heartbeats rebuild nothing at \(rate)")
+            treatment.userDisarm()
+            // An arm the core never lets on goes off by itself.
+            try await treatment.requestArm(context: context)
+            for _ in 0..<MIMOGraphTreatment.heldReadingsAllowedAfterArming { treatment.observe(context: context, readback: held) }
+            XCTAssertFalse(treatment.isArmed, "held for a second at \(rate)")
+            XCTAssertEqual(treatment.arm.lastDisarmReason, .transportReconfigured)
+        }
+    }
+
+    /// Another app changes the bit depth of the output: the dither moves, the graph is rebuilt and the core holds the treatment off.
+    func testABitDepthChangeFromOutsideEndsTheTreatmentAtEveryRate() async throws {
+        for rate in rates {
+            let (treatment, graph, context) = try await treating(rate: rate)
+            try graph.play()
+            treatment.observe(context: context, readback: graph.reading)
+            XCTAssertTrue(treatment.isArmed, "\(rate)")
+            let graphs = graph.host.graphChangeCount
+            try graph.host.setDither([OutputDitherGroup(bits: 16, laneMask: 3)])
+            XCTAssertGreaterThan(graph.host.graphChangeCount, graphs, "a rebuild at \(rate)")
+            try graph.play()
+            treatment.observe(context: context, readback: graph.reading)
+            try await assertHeldOffUntilArmedAgain(treatment, graph, context, "bit depth at \(rate)")
+        }
+    }
+
+    /// Posts pile up while no block runs: the one that no longer fits is published as a new graph instead.
+    func testAFullParameterQueueEndsTheTreatmentAtEveryRate() async throws {
+        for rate in rates {
+            let (treatment, graph, context) = try await treating(rate: rate)
+            try graph.play()
+            treatment.observe(context: context, readback: graph.reading)
+            XCTAssertTrue(treatment.isArmed, "\(rate)")
+            graph.results.removeAll()
+            let on = graph.reading
+            var polls = 0
+            while graph.results.last != .published, polls < 10_000 {
+                treatment.observe(context: context, readback: on)
+                polls += 1
+            }
+            XCTAssertEqual(graph.results.last, .published, "\(rate)")
+            XCTAssertTrue(treatment.isArmed, "no route in the app has said so yet at \(rate)")
+            try graph.play()
+            treatment.observe(context: context, readback: graph.reading)
+            try await assertHeldOffUntilArmedAgain(treatment, graph, context, "full queue at \(rate)")
+        }
+    }
 }

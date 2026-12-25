@@ -134,6 +134,8 @@ extension AudioIOEngine {
 
     func detectMainsHumOnce(minimumConfidence: Float = 0.55) async throws -> Bool {
         guard lifecycle.state == .running else { return false }
+        mainsHumTracker.hold(true, engine: self)  // E38 S49 (G191)
+        defer { mainsHumTracker.hold(false, engine: self) }
         let trackingWasEnabled = dynamicsConfiguration.mainsNotch.continuousTracking
         if !trackingWasEnabled {
             var detecting = dynamicsConfiguration
@@ -149,19 +151,6 @@ extension AudioIOEngine {
         }
         try await Task.sleep(nanoseconds: 1_150_000_000)
         return try applyDetectedMainsHum(minimumConfidence: minimumConfidence)
-    }
-
-    func pollMainsHumTracking(minimumConfidence: Float = 0.70) {
-        guard dynamicsConfiguration.mainsNotch.continuousTracking,
-              let diagnostics = diagnosticsSnapshot().dynamicsReadout,
-              diagnostics.mainsDetectionConfidence >= minimumConfidence else { return }
-        let detected = Double(diagnostics.mainsDetectedFrequencyHz)
-        guard detected.isFinite,
-              MainsNotchConfiguration.detectedFrequencyRange.contains(detected),
-              abs(detected - dynamicsConfiguration.mainsNotch.fundamentalHz) >= 0.03 else { return }
-        var updated = dynamicsConfiguration
-        updated.mainsNotch.detectedFundamentalHz = detected
-        try? replaceDynamicsConfiguration(updated)
     }
 
     func applySpectralDenoiserPreset(_ preset: SpectralDenoiserPreset) throws {

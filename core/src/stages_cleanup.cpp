@@ -130,6 +130,7 @@ struct CleanShared {
     // telemetry (control thread reads)
     std::atomic<uint32_t> detFreqBits;
     std::atomic<uint32_t> detConfBits;
+    std::atomic<uint32_t> detWindows;  // ABI v71: finished windows since the detector was switched on
 };
 
 float smoothToward(float current, float target, float coef) { return target + coef * (current - target); }
@@ -296,6 +297,7 @@ void detectorFrame(CleanShared &S, bool enabled, float left, float right) {
             resetDetectorWindow(S);
             S.detFreqBits.store(0, std::memory_order_relaxed);
             S.detConfBits.store(0, std::memory_order_relaxed);
+            S.detWindows.store(0, std::memory_order_relaxed);
             S.detCounter = 0;
             S.detParked = 1;
         }
@@ -369,6 +371,8 @@ void detectorFrame(CleanShared &S, bool enabled, float left, float right) {
     const float freq = static_cast<float>(S.searchStart + (double(best) + fractional) * kDetBinSpacingHz);
     S.detFreqBits.store(floatToBits(freq), std::memory_order_relaxed);
     S.detConfBits.store(floatToBits(static_cast<float>(confidence)), std::memory_order_relaxed);
+    // Last, and read first: a new count never comes with the old result (a result one window newer than its count is harmless).
+    S.detWindows.store(S.detWindows.load(std::memory_order_relaxed) + 1u, std::memory_order_release);
     resetDetectorWindow(S);
 }
 
@@ -576,6 +580,7 @@ uint64_t cleanupCarry(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING {
                 b.detParked = a.detParked;
                 b.detFreqBits.store(a.detFreqBits.load(std::memory_order_relaxed), std::memory_order_relaxed);
                 b.detConfBits.store(a.detConfBits.load(std::memory_order_relaxed), std::memory_order_relaxed);
+                b.detWindows.store(a.detWindows.load(std::memory_order_relaxed), std::memory_order_relaxed);
             }
             break;
         }
@@ -746,10 +751,57 @@ bool readMains(const SnapHeader *h, uint32_t stageId, n60_mains_readback *out) {
     const StageRec *r = findStage(h, stageId);
     if (r == nullptr || r->kind != N60_STAGE_CLEANUP) return false;
     const CleanShared &S = *reinterpret_cast<const CleanShared *>(bytes(h) + r->sharedOff);
+    out->windows = S.detWindows.load(std::memory_order_acquire);
     out->frequencyHz = bitsToFloat(S.detFreqBits.load(std::memory_order_relaxed));
     out->confidence = bitsToFloat(S.detConfBits.load(std::memory_order_relaxed));
-    out->reserved = 0;
     return true;
 }
 
 }  // namespace n60
+
+// ABI v71 (E38 S49, G191), control thread. The rule is in n60/graph.h.
+n60_status n60_mains_tracker_update(n60_mains_tracker *t, const n60_mains_readback *reading, double notchHz, double *retuneHz) {
+    constexpr double kReachHz = 0.55, kAgreeHz = 0.1, kMinimumHz = 0.03, kSmallStepHz = 0.25;
+    constexpr uint32_t kSmallRun = 3, kLongRun = 6;
+    static_assert(sizeof(t->readings) / sizeof(t->readings[0]) == kLongRun);
+    if (t == nullptr || reading == nullptr || retuneHz == nullptr) return N60_STATUS_BAD_ARGUMENT;
+    *retuneHz = 0.0;
+    if (t->structSize != sizeof(n60_mains_tracker) || reading->structSize != sizeof(n60_mains_readback)) return N60_STATUS_ABI_MISMATCH;
+    if (!(notchHz >= 40.0 && notchHz <= 70.0)) return N60_STATUS_BAD_ARGUMENT;
+    if (t->started == 0 || notchHz != t->notchHz) {
+        // The start, or the notch was moved by someone else: what the detector says now is from before that.
+        t->started = 1;
+        t->notchHz = t->anchorHz = notchHz;
+        t->run = 0;
+        t->lastWindow = reading->windows;
+        return N60_STATUS_OK;
+    }
+    if (reading->windows == t->lastWindow) return N60_STATUS_OK;
+    t->lastWindow = reading->windows;
+    const double hz = static_cast<double>(reading->frequencyHz);
+    if (!(reading->confidence >= 0.70f) || !(std::fabs(hz - t->anchorHz) <= kReachHz)) {  // false for NaN
+        t->run = 0;
+        return N60_STATUS_OK;
+    }
+    for (uint32_t i = 1; i < kLongRun; ++i) t->readings[i - 1] = t->readings[i];
+    t->readings[kLongRun - 1] = hz;
+    t->run = std::min(t->run + 1u, kLongRun);
+    for (const uint32_t need : {kSmallRun, kLongRun}) {
+        if (t->run < need) break;
+        double low = hz, high = hz, sum = 0.0;
+        for (uint32_t i = kLongRun - need; i < kLongRun; ++i) {
+            low = std::min(low, t->readings[i]);
+            high = std::max(high, t->readings[i]);
+            sum += t->readings[i];
+        }
+        if (high - low > kAgreeHz) break;
+        const double mean = sum / double(need), step = std::fabs(mean - t->notchHz);
+        if (step < kMinimumHz) break;
+        if (need == kSmallRun && step > kSmallStepHz) continue;
+        t->notchHz = mean;
+        t->run = 0;
+        *retuneHz = mean;
+        break;
+    }
+    return N60_STATUS_OK;
+}

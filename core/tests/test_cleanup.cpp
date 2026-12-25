@@ -69,11 +69,149 @@ std::vector<float> sine(double rate, double hz, double amp, double dc, size_t n)
     for (size_t i = 0; i < n; ++i) v[i] = (float)(dc + amp * std::sin(2.0 * M_PI * hz * (double)i / rate));
     return v;
 }
+// ---- E38 S49 (G191): the tracker, alone and behind the detector.
+
+n60_mains_tracker freshTracker() {
+    n60_mains_tracker t;
+    std::memset(&t, 0, sizeof t);
+    t.structSize = sizeof t;
+    return t;
+}
+
+// Feeds readings, one new window each, moving the notch as told. Returns how often it moved.
+int feed(n60_mains_tracker &t, uint32_t &window, double &notch, std::vector<double> hz, float confidence = 0.9f) {
+    int moved = 0;
+    for (const double f : hz) {
+        n60_mains_readback m{};
+        m.structSize = sizeof m;
+        m.frequencyHz = (float)f;
+        m.confidence = confidence;
+        m.windows = ++window;
+        double to = -1;
+        check(n60_mains_tracker_update(&t, &m, notch, &to) == N60_STATUS_OK, "tracker status", f);
+        if (to > 0) { notch = to; ++moved; }
+    }
+    return moved;
+}
+
+void trackerRule() {
+    uint32_t w = 0;
+    double notch = 60;
+    n60_mains_tracker t = freshTracker();
+    check(feed(t, w, notch, {60.2, 60.2, 60.2}) == 0, "the first reading only starts it", notch);
+    check(feed(t, w, notch, {60.2}) == 1 && std::fabs(notch - 60.2) < 1e-4, "three that agree move it", notch);
+    check(feed(t, w, notch, {60.21, 60.22, 60.2, 60.21, 60.2}) == 0, "not for less than 0.03 Hz", notch);
+    check(feed(t, w, notch, {60.4, 60.3, 60.5, 60.3, 60.45, 60.3, 60.42}) == 0, "not while they disagree", notch);
+    check(feed(t, w, notch, std::vector<double>(12, 60.4), 0.69f) == 0, "not below the confidence", notch);
+    check(feed(t, w, notch, std::vector<double>(12, 60.6)) == 0, "not outside its reach", notch);
+    check(feed(t, w, notch, std::vector<double>(12, NAN)) == 0, "not for a NaN", notch);
+    check(feed(t, w, notch, {59.7, 59.7, 59.7, 59.7, 59.7}) == 0, "a larger step needs six", notch);
+    check(feed(t, w, notch, {59.7}) == 1 && std::fabs(notch - 59.7) < 1e-4, "and moves then", notch);
+    // The reach is counted from where it began (60), not from where the notch is now.
+    check(feed(t, w, notch, std::vector<double>(12, 59.4)) == 0, "never walks away in steps", notch);
+    // The same window again is no second reading.
+    n60_mains_readback m{};
+    m.structSize = sizeof m; m.frequencyHz = 59.9f; m.confidence = 1; m.windows = ++w;
+    double to = -1;
+    for (int k = 0; k < 10; ++k) check(n60_mains_tracker_update(&t, &m, notch, &to) == N60_STATUS_OK && to == 0, "one window counts once", k);
+    // Detect moved the notch: it starts over around the new frequency.
+    notch = 61.5;
+    check(feed(t, w, notch, {61.7, 61.7, 61.7}) == 0 && feed(t, w, notch, {61.7}) == 1, "follows from a notch moved by hand", notch);
+    // Notes near mains frequency, held long and clean (A = 440 and 432 Hz, G1 to B1).
+    for (const double base : {50.0, 60.0}) {
+        for (const double a4 : {432.0, 440.0}) {
+            for (int note = 31; note <= 35; ++note) {
+                n60_mains_tracker b = freshTracker();
+                double at = base;
+                const double hz = a4 * std::pow(2.0, (note - 69) / 12.0);
+                check(feed(b, w, at, std::vector<double>(30, hz)) == 0, "a bass note does not move it", hz);
+            }
+        }
+    }
+    double out = 0;
+    check(n60_mains_tracker_update(nullptr, &m, 50, &out) == N60_STATUS_BAD_ARGUMENT, "null tracker", 0);
+    check(n60_mains_tracker_update(&t, nullptr, 50, &out) == N60_STATUS_BAD_ARGUMENT, "null reading", 0);
+    check(n60_mains_tracker_update(&t, &m, 50, nullptr) == N60_STATUS_BAD_ARGUMENT, "null result", 0);
+    check(n60_mains_tracker_update(&t, &m, NAN, &out) == N60_STATUS_BAD_ARGUMENT, "NaN notch", 0);
+    check(n60_mains_tracker_update(&t, &m, 39, &out) == N60_STATUS_BAD_ARGUMENT, "notch out of range", 0);
+    t.structSize = 8;
+    check(n60_mains_tracker_update(&t, &m, 50, &out) == N60_STATUS_ABI_MISMATCH, "struct size", 0);
+}
+
+// The detector and the tracker together, as the app runs them: a reading every second, a retune posted as one live parameter.
+void trackThroughTheGraph(double rate) {
+    Params pp; pp.p[4] = 1; pp.p[5] = 50; pp.p[8] = 1; pp.p[9] = 50;
+    n60_graph *g = build(rate, pp);
+    n60_mains_tracker t = freshTracker();
+    double notch = 50, phaseHum = 0, phaseBass = 0;
+    int moves = 0;
+    n60_mains_readback m{};
+    m.structSize = sizeof m;
+    const size_t n = (size_t)rate;
+    std::vector<float> l(n), r(n);
+    // `hum` and `bass` in Hz (0 = none); returns the output RMS of the last tenth.
+    auto second = [&](double hum, double bass) {
+        for (size_t i = 0; i < n; ++i) {
+            phaseHum += 2 * M_PI * hum / rate;
+            phaseBass += 2 * M_PI * bass / rate;
+            l[i] = r[i] = (float)((hum > 0 ? 0.05 * std::sin(phaseHum) : 0) + (bass > 0 ? 0.4 * std::sin(phaseBass) : 0));
+        }
+        run(g, l, r);
+        check(n60_graph_read_mains(g, 7, &m) == N60_STATUS_OK, "read mains", rate);
+        double to = 0;
+        check(n60_mains_tracker_update(&t, &m, notch, &to) == N60_STATUS_OK, "track", rate);
+        if (to > 0) {
+            ++moves;
+            notch = to;
+            n60_param_record rec = {7, 5, (float)to, 0};
+            check(n60_graph_post_params(g, &rec, 1) == N60_STATUS_OK, "post the retune", rate);
+        }
+        return rmsTail(l, n * 9 / 10);
+    };
+    // The hum drifts from 50 to 50.3 Hz in 0.02 Hz steps a second, then stays.
+    for (int k = 0; k <= 15; ++k) second(50 + 0.02 * k, 0);
+    double left = 0;
+    for (int k = 0; k < 6; ++k) left = second(50.3, 0);
+    check(std::fabs(notch - 50.3) < 0.06 && moves >= 2, "follows a drift", rate);
+    check(left < 0.05 * 0.7071 * 0.2, "and keeps the hum out", rate);
+    const uint32_t windows = m.windows;
+    check(windows >= 20 && windows <= 23, "one window a second", rate);
+    // A bass line around it, each note held for four seconds, then one note for ten.
+    const double before = notch;
+    for (const double bass : {48.9994, 51.9131, 46.2493, 55.0}) for (int k = 0; k < 4; ++k) second(0, bass);
+    for (int k = 0; k < 10; ++k) second(0, 48.9994);
+    check(notch == before, "a bass line does not drag it", rate);
+    // The count goes on across a rebuild, and starts over when the detector is switched off and on.
+    const uint32_t counted = m.windows;
+    pp.p[10] = -20;
+    n60_stage_desc s{};
+    s.structSize = sizeof s; s.kind = N60_STAGE_CLEANUP; s.stageId = 7; s.laneB = 1; s.params = pp.p; s.paramCount = 26;
+    n60_graph_desc d{};
+    d.structSize = sizeof d; d.abiVersion = N60_GRAPH_ABI_VERSION; d.sampleRate = rate; d.maxBlockFrames = 512;
+    d.inputChannels = d.outputChannels = 2; d.stages = &s; d.stageCount = 1;
+    check(n60_graph_publish(g, &d) == N60_STATUS_OK, "publish", rate);
+    second(50, 0);
+    second(50, 0);
+    check(m.windows > counted, "the count continues over a rebuild", rate);
+    n60_param_record off = {7, 8, 0.0f, 0}, on = {7, 8, 1.0f, 0};
+    check(n60_graph_post_params(g, &off, 1) == N60_STATUS_OK, "detector off", rate);
+    second(50, 0);
+    const uint32_t stopped = m.windows;
+    second(50, 0);
+    check(m.windows == stopped, "no windows while it is off", rate);
+    check(n60_graph_post_params(g, &on, 1) == N60_STATUS_OK, "detector on", rate);
+    second(50, 0);
+    second(50, 0);
+    check(m.windows >= 1 && m.windows <= 2, "counts from the start again", rate);
+    n60_graph_retire(g);
+}
 }  // namespace
 
 int main() {
+    trackerRule();
     const double rates[] = {44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000};
     for (double rate : rates) {
+        trackThroughTheGraph(rate);
         const size_t n = (size_t)(rate * 1.5);
         // DC removal.
         {
