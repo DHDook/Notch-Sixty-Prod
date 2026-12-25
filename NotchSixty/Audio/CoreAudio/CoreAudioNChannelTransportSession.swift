@@ -308,7 +308,9 @@ final class CoreAudioNChannelTransportSession {
     static let graphMaxBlockFrames: UInt32 = RateCapacity.largestDeviceBufferFrames
 
     let selectedOutput: AudioOutputDevice
-    let routePlan: LiveNChannelOutputRoutePlan
+    /// Main actor only once the session runs; the render path reads the graph and output map built from it, never this value.
+    /// E38 S51: a live trim edit replaces it, so every later graph build starts from the trims that play.
+    private(set) var routePlan: LiveNChannelOutputRoutePlan
     private(set) var tapFormat = AudioStreamFormatDescription(AudioStreamBasicDescription())
     private(set) var outputFormat = AudioStreamFormatDescription(AudioStreamBasicDescription())
     private(set) var startupGateTargetFrames: UInt32 = 0
@@ -1006,6 +1008,12 @@ final class CoreAudioNChannelTransportSession {
         // taps and echo drive scale the programme by the same volume (block-constant; the graph ramps it).
         if let feed = ancFeed { N60AncLaneFeedSetProgrammeScale(feed.pointer, max(0, gain)) }
         _ = try? updateHostedAnc { $0.userOutputGain = max(0, gain) }
+    }
+
+    /// E38 S51: the speaker trims the next graph build uses. The caller republishes the graph, and puts the earlier
+    /// ones back when that is refused.
+    func setSpeakerCalibrations(_ calibrations: [OutputProgramRole: SemanticSpeakerCalibration]) {
+        routePlan = routePlan.replacingSpeakerCalibrations(calibrations)
     }
 
     func setDetailedMeteringDemand(_ enabled: Bool) {

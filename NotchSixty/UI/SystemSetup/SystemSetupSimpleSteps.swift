@@ -40,35 +40,79 @@ struct SystemSetupLevelsByEarStep: View {
     @ObservedObject var model: SystemSetupFlowModel
 
     var body: some View {
+        let trims = model.speakersToTrim
         VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
             Text("Levels by ear (optional)").font(DesignType.sectionTitle.font)
             Text("Play a quiet tone on each speaker and nudge a speaker's trim until they sound equally loud from your seat. The tone stays between \(Int(SystemSetupLevelPlan.byEarFloorDB)) and \(Int(SystemSetupLevelPlan.ceilingDB)) \(SystemSetupTerm.dBFS.technicalName). Skip this if you would rather not.")
                 .font(DesignType.label.font).foregroundStyle(.secondary)
-            ForEach(model.noiseChannels, id: \.index) { channel in
-                HStack(spacing: DesignSpacing.s.pt) {
-                    Button(model.noiseIsPlaying && model.level.target == .lane(channel.index) ? "Stop" : "Play") {
-                        model.playByEarTone(lane: channel.index)
-                    }
-                    Text(channel.name).font(DesignType.label.font)
-                    if let side = trimSide(for: channel.name), model.simpleCanTrim {
-                        Spacer(minLength: DesignSpacing.m.pt)
-                        Button("Trim -1 dB") { model.nudgeSimpleTrim(side, byDB: -1) }
-                        Text("\(model.simpleTrimDB(side), specifier: "%+.1f") dB").monospacedDigit()
-                        Button("Trim +1 dB") { model.nudgeSimpleTrim(side, byDB: 1) }
+            if let reference = trims.first {
+                Text("Compare each speaker with \(reference.role.displayName). Trims only turn a speaker down: when one sounds quieter, lower the louder ones to match it.")
+                    .font(DesignType.label.font).foregroundStyle(.secondary)
+                Grid(alignment: .leading, horizontalSpacing: DesignSpacing.m.pt, verticalSpacing: DesignSpacing.s.pt) {
+                    ForEach(model.noiseChannels, id: \.index) { channel in
+                        speakerRow(channel, trim: trims.first { $0.lane == channel.index })
                     }
                 }
+            } else {
+                pairRows
             }
             HStack {
                 Button("Quieter") { model.lowerByEarTone() }
                 Text("\(Int(model.level.levelDB)) dBFS").monospacedDigit()
                 Button("Louder") { model.raiseLevel() }.disabled(model.level.atCeiling)
             }
-            if !model.simpleCanTrim {
+            if !trims.isEmpty, model.simpleHasSub || model.noiseChannels.contains(where: \.isLFE) {
+                Text("The subwoofer's level is set under Calibrate > Alignment.")
+                    .font(DesignType.caption.font).foregroundStyle(.secondary)
+            } else if trims.isEmpty, !model.simpleCanTrim {
                 Text("Per-speaker trims for this layout are set under Calibrate > Alignment.")
                     .font(DesignType.caption.font).foregroundStyle(.secondary)
             }
         }
         .onDisappear { model.stopNoise() }
+    }
+
+    private var pairRows: some View {
+        ForEach(model.noiseChannels, id: \.index) { channel in
+            HStack(spacing: DesignSpacing.s.pt) {
+                playButton(channel.index)
+                Text(channel.name).font(DesignType.label.font)
+                if let side = trimSide(for: channel.name), model.simpleCanTrim {
+                    Spacer(minLength: DesignSpacing.m.pt)
+                    Button("Trim -1 dB") { model.nudgeSimpleTrim(side, byDB: -1) }
+                    Text("\(model.simpleTrimDB(side), specifier: "%+.1f") dB").monospacedDigit()
+                    Button("Trim +1 dB") { model.nudgeSimpleTrim(side, byDB: 1) }
+                }
+            }
+        }
+    }
+
+    /// One speaker of a wide layout: a grid row, so 15 speakers line up and stay narrow.
+    @ViewBuilder
+    private func speakerRow(
+        _ channel: (index: Int, name: String, isLFE: Bool), trim: SystemSetupSpeakerTrim?
+    ) -> some View {
+        GridRow {
+            playButton(channel.index)
+                .accessibilityLabel("\(isPlaying(channel.index) ? "Stop" : "Play") the tone on \(channel.name)")
+            Text(channel.name).font(DesignType.label.font)
+            if let trim {
+                Button("Trim -1 dB") { model.nudgeSpeakerTrim(trim.role, byDB: -1) }
+                    .disabled(!trim.canLower)
+                    .accessibilityLabel("Turn \(channel.name) down 1 dB")
+                Text("\(trim.trimDB, specifier: "%+.1f") dB").monospacedDigit()
+                    .accessibilityLabel("\(channel.name) trim \(String(format: "%+.1f", trim.trimDB)) dB")
+                Button("Trim +1 dB") { model.nudgeSpeakerTrim(trim.role, byDB: 1) }
+                    .disabled(!trim.canRaise)
+                    .accessibilityLabel("Turn \(channel.name) up 1 dB")
+            }
+        }
+    }
+
+    private func isPlaying(_ lane: Int) -> Bool { model.noiseIsPlaying && model.level.target == .lane(lane) }
+
+    private func playButton(_ lane: Int) -> some View {
+        Button(isPlaying(lane) ? "Stop" : "Play") { model.playByEarTone(lane: lane) }
     }
 
     private func trimSide(for name: String) -> SpeakerFeedRow.Side? {

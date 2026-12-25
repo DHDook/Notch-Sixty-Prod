@@ -481,6 +481,7 @@ extension AudioIOEngine {
         if processingOffHoldBuilt, configuration != outputDeviceProfileConfiguration {  // E38 I6 fix
             return try rebuildingProcessingOffHold { try replaceOutputDeviceProfileConfiguration(configuration) }
         }
+        if let configuration, try applyLiveSpeakerTrims(configuration) { return }  // E38 S51
         guard lifecycle.state == .idle || configuration == outputDeviceProfileConfiguration else {
             throw LiveNChannelTransportError.configurationChangeRequiresRestart
         }

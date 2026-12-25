@@ -307,7 +307,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         saved.outputConfigurationChanged(outputUID: device?.uid, sampleRate: device?.nominalSampleRate)
         resumeSpeakerChoices(&saved, device: device)
         flow = saved
-        restoreKeptMeasurements()
+        if flow.choices.keptMeasurements == true { restoreKeptMeasurements() } else { putBackSimpleSpeakers() }
         finishResume()
         return true
     }
@@ -325,7 +325,9 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     /// The rest of a resume, once the speakers of the run are in use again.
     func finishResume() {
         calibration.prepareForUse()
-        flow.resumed(measurementsAvailable: !calibration.measurements.isEmpty)
+        // E38 S51: a simple run of a wide layout has no Measure step to go back to.
+        let measuresNothing = preset == .simple && !simpleCanTrim
+        flow.resumed(measurementsAvailable: !calibration.measurements.isEmpty || measuresNothing)
         if flow.choices.measurementIDs.isEmpty { flow.choices.trialToReapply = nil }
         if flow.choices.trialToReapply != nil {
             // The app ended halfway through putting a trial back, without Close: the stages that were back are due again too.
@@ -651,7 +653,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
 
     /// Compiles the arrangement and writes it: the profile, bass management, the stored arrangement and the stereo
     /// session's mono-bass and feed calibration. Throws a user-readable reason when the arrangement cannot be used.
-    private func applyArrangement() throws {
+    func applyArrangement() throws {
         try requireOwnSystem()
         guard let arrangement = flow.choices.arrangement, let base = flow.snapshot else { return }
         let before = trialDevices ?? groupDeviceUIDs
@@ -659,6 +661,9 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         try SystemArrangementApplier.apply(
             arrangement, base: base, topologyPreset: topologyPreset, profiles: profiles, engine: engine,
             allowsOutputGroups: outputGroupsEnabled)
+        if let profile = engine.outputDeviceProfileConfiguration, let trimmed = puttingBackByEarTrims(profile) {
+            try profiles.replaceSelectedSystemOutputDeviceProfile(trimmed)
+        }
         if !before.isEmpty || !groupDeviceUIDs.isEmpty {
             try endGroupTrial(sameDevices: outputGroupIsMulti && before == groupDeviceUIDs)
         }
@@ -786,6 +791,13 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         if wasPlaying, !noiseIsPlaying { toggleNoise() }
     }
 
+    /// E38 S51: the by-ear tone on another speaker of a wide layout, at the level it already has, so the speakers can be
+    /// compared. The LFE keeps a level of its own.
+    func selectByEarTarget(lane: Int) {
+        guard let channel = noiseChannels.first(where: { $0.index == lane }) else { return }
+        level.selectByEarTarget(lane: lane, isLFE: channel.isLFE)
+    }
+
     /// "All channels" has two modes: without the LFE (default) and with it (full-band noise reaches the sub).
     func selectCombinedMode(includeLFE: Bool) {
         selectNoiseTarget(lane: nil, includeLFE: includeLFE)
@@ -879,7 +891,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         if noiseIsPlaying { stopNoise(); return }
         do {
             try requireOwnSystem()
-            try noise.start(level.validatedGeneratorSettings(sampleRate: engine.selectedOutputDevice?.nominalSampleRate ?? 48_000), selection: level.target)
+            try noise.start(noiseSettings(), selection: level.target)
             noiseIsPlaying = noise.isPlaying
             message = nil
             if noiseIsPlaying { startLevelMeter() }
@@ -907,10 +919,18 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         if noiseIsPlaying { message = "The noise could not be stopped. Stop playback from the main window." }
     }
 
-    private func republishNoise() {
+    /// The level step's settings. By ear on a wide layout the tone also carries the speaker's trim (E38 S51).
+    private func noiseSettings() throws -> SignalGeneratorSettings {
+        var settings = try level.validatedGeneratorSettings(
+            sampleRate: engine.selectedOutputDevice?.nominalSampleRate ?? 48_000)
+        settings.levelDB += byEarToneTrimDB
+        return settings
+    }
+
+    func republishNoise() {
         guard noiseIsPlaying else { return }
         if refusedForAnotherSystem() { return stopNoise() }
-        do { try noise.start(level.validatedGeneratorSettings(sampleRate: engine.selectedOutputDevice?.nominalSampleRate ?? 48_000), selection: level.target) } catch { stopNoise(); message = error.localizedDescription }
+        do { try noise.start(noiseSettings(), selection: level.target) } catch { stopNoise(); message = error.localizedDescription }
     }
 
     // MARK: Measure (design note 3)

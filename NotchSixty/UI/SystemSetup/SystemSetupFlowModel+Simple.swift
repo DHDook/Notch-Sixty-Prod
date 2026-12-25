@@ -41,6 +41,9 @@ extension SystemSetupFlowModel {
         for side in [SpeakerFeedRow.Side.left, .right] where simpleCanTrim && simpleTrimDB(side) != 0 {
             lines.append("\(side == .left ? "Left" : "Right") speaker trim: \(String(format: "%+.1f", simpleTrimDB(side))) dB")
         }
+        for speaker in speakersToTrim where speaker.trimDB != 0 {
+            lines.append("\(speaker.role.displayName) speaker trim: \(String(format: "%+.1f", speaker.trimDB)) dB")
+        }
         lines.append("Nothing was measured. Measure my room for better sound adds room correction and aligned bass.")
         return lines
     }
@@ -50,8 +53,14 @@ extension SystemSetupFlowModel {
     /// Plays the test tone on one speaker (or the sub) inside the safe range, or stops it when it is already playing there.
     func playByEarTone(lane: Int) {
         if noiseIsPlaying, level.target == .lane(lane) { stopNoise(); return }
-        selectNoiseTarget(lane: lane)
-        levelEnterByEarRange()
+        if speakersToTrim.isEmpty {
+            selectNoiseTarget(lane: lane)
+            levelEnterByEarRange()
+        } else {
+            stopNoise()
+            if noiseIsPlaying { return }
+            selectByEarTarget(lane: lane)
+        }
         toggleNoiseIfStopped()
     }
 
