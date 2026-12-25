@@ -100,7 +100,7 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
                     }
                     environmentCard
                     ProductionMeasurementDriverTypeCard(
-                        profiles: profiles, measuring: lab.state == .measuring || lab.state == .analyzing)
+                        profiles: profiles, measuring: lab.state == .measuring || lab.state == .analyzing, forLab: true)
                     if tab == .measure {
                         levelAndNoiseSection
                     }
@@ -1125,6 +1125,10 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
         }
     }
 
+    static let groupDraftNotice =
+        "These speakers play through several output devices, and a crossover draft cannot be prepared or verified for them yet. "
+        + "You can still measure each driver here; set the crossover in the routing editor on the Speakers page."
+
     private var protectedDriverCommissioningCard: some View {
         GroupBox(FeatureFlags().isEnabled(.systemPages) ? "Per-driver set-up preview" : "Per-Driver Commissioning Preview") {
             VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
@@ -1148,6 +1152,12 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
                     .padding(.horizontal, DesignSpacing.s.pt)
                     .padding(.vertical, DesignSpacing.xs.pt)
                     .background(.quaternary, in: Capsule())
+                }
+
+                if engine.activeOutputGroup != nil {
+                    Label(Self.groupDraftNotice, systemImage: "info.circle.fill")
+                        .font(DesignType.label.font)
+                        .selectableText(Self.groupDraftNotice)
                 }
 
                 HStack(spacing: DesignSpacing.m.pt) {
@@ -1179,7 +1189,8 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
                     }
                     .buttonStyle(.glassProminent)
                     .disabled(
-                        lab.progress?.complete != true
+                        engine.activeOutputGroup != nil
+                            || lab.progress?.complete != true
                             || profiles.selectedSystemProfile == nil
                             || engine.lifecycleState != .idle
                     )
@@ -1359,6 +1370,10 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
         }
     }
 
+    static let groupAlignmentNotice =
+        "These speakers play through several output devices, and this card cannot apply an alignment to them. "
+        + "Align them in Full setup, or with Measured alignment in the routing editor on the Speakers page."
+
     private var coherentAlignmentCard: some View {
         GroupBox("Coherent Sub Alignment") {
             VStack(alignment: .leading, spacing: DesignSpacing.l.pt) {
@@ -1387,6 +1402,12 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
                     .padding(.horizontal, DesignSpacing.s.pt)
                     .padding(.vertical, DesignSpacing.xs.pt)
                     .background(.quaternary, in: Capsule())
+                }
+
+                if engine.activeOutputGroup != nil {
+                    Label(Self.groupAlignmentNotice, systemImage: "info.circle.fill")
+                        .font(DesignType.label.font)
+                        .selectableText(Self.groupAlignmentNotice)
                 }
 
                 HStack(spacing: DesignSpacing.m.pt) {
@@ -1702,7 +1723,8 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
     }
 
     private var canGenerateAlignmentProposal: Bool {
-        guard lab.progress?.complete == true,
+        guard engine.activeOutputGroup == nil,
+              lab.progress?.complete == true,
               currentSessionHasCoherentPairs,
               engine.lifecycleState == .idle,
               persistedAlignmentStatus == nil else {

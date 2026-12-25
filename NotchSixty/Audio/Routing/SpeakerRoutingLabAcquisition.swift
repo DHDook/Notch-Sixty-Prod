@@ -60,6 +60,10 @@ struct SpeakerMeasurementLabRoutedWayEnvironment: Equatable, Sendable {
     var selectedOutputUID: String
     /// E39 S6c: the routing plays an output group, whose clock leader is `selectedOutputUID`.
     var isOutputGroup = false
+    /// E39 S6c (G125, owner 25 Dec 2026): refuse a driver nobody named, and a midrange with no high-pass at or above its
+    /// lowest safe frequency. Always on a group; the Speaker Lab asks for it on one device too.
+    var requiresNamedDrivers = false
+    var checksDriverTypes: Bool { isOutputGroup || requiresNamedDrivers }
 }
 
 /// A way bound to its physical channel, and the exact state it was bound against.
@@ -97,15 +101,15 @@ struct SpeakerMeasurementLabRoutedWayRoutePlanner: Sendable {
             throw SpeakerMeasurementLabRoutedWayError.wayNotFound
         }
         guard way.isProtectedMeasurementCandidate else {
-            throw environment.isOutputGroup
+            throw environment.checksDriverTypes
                 ? SpeakerMeasurementLabRoutedWayError.driverUnprotected(SpeakerSetupPlanner.driverName(owner, way))
                 : .wayNotProtected
         }
-        // On a group a filter alone says nothing about a driver nobody named: a 20 Hz high-pass does not protect a tweeter.
-        guard !environment.isOutputGroup || way.isDriverTypeKnown else {
+        // A filter alone says nothing about a driver nobody named: a 20 Hz high-pass does not protect a tweeter.
+        guard !environment.checksDriverTypes || way.isDriverTypeKnown else {
             throw SpeakerMeasurementLabRoutedWayError.driverTypeUnknown(SpeakerSetupPlanner.driverName(owner, way))
         }
-        guard !way.sweepNeedsHighPass(onOutputGroup: environment.isOutputGroup) else {
+        guard !way.sweepNeedsHighPass(checkingDriverType: environment.checksDriverTypes) else {
             throw SpeakerMeasurementLabRoutedWayError.driverNeedsHighPass(SpeakerSetupPlanner.driverName(owner, way))
         }
         guard let passband = way.protectedPassband(sampleRate: environment.sampleRate) else {

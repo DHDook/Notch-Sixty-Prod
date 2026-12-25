@@ -111,15 +111,16 @@ struct SpeakersPageEditState: Equatable, Sendable {
         if let failure = result.failure { throw SetupChangeFailedError(reason: failure) }
     }
 
+    private static func group(_ state: SpeakersPageEditState) -> OutputGroup? {
+        let group = state.arrangement?.outputs.group ?? state.routing?.outputGroup
+        return group?.isSingleDevice == false ? group : nil
+    }
+
     /// The parts of the setup that differ. An arrangement or a group brings the output it plays through.
     @MainActor
     private static func setup(
         _ target: SpeakersPageEditState, over live: SpeakersPageEditState, engine: AudioIOEngine
     ) throws -> SpeakerSetupState {
-        func group(_ state: SpeakersPageEditState) -> OutputGroup? {
-            let group = state.arrangement?.outputs.group ?? state.routing?.outputGroup
-            return group?.isSingleDevice == false ? group : nil
-        }
         var setup = SpeakerSetupState()
         if target.bass != live.bass { setup.bass = .captured(target.bass) }
         if target.routing != live.routing { setup.routing = .captured(target.routing) }
@@ -184,6 +185,9 @@ struct SpeakersPageEditState: Equatable, Sendable {
         if profileChanges, live.outputDeviceProfile != nil {
             try profiles.replaceSelectedSystemOutputDeviceProfile(nil)
         }
+        // E39 S6c (G52): the group the transport plays goes back with its routing, and before it, so a running session
+        // rebuilds once. Unchanged, this does nothing.
+        if FeatureFlags().isEnabled(.multiDAC) { engine.setOutputGroup(group(target)) }
         if target.bass != live.bass { try profiles.replaceSelectedSystemBassManagement(target.bass) }
         if target.outputRouting != live.outputRouting {
             try profiles.replaceSelectedSystemOutputRouting(target.outputRouting)

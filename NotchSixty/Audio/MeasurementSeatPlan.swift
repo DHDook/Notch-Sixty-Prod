@@ -135,11 +135,12 @@ enum MultiMicMeasurementRunner {
         timeoutSeconds: Double,
         pollSeconds: Double = 0.02,
         dropouts: MeasurementDropoutWatcher,
+        sweepWatch: MeasurementSweepWatch? = nil,
         makeTransport: MultiMicTransportFactory
     ) async throws -> MultiMicTake {
         let watched = try await captureWatched(
             plan: plan, timeoutSeconds: timeoutSeconds, pollSeconds: pollSeconds, dropouts: dropouts,
-            makeTransport: makeTransport)
+            sweepWatch: sweepWatch, makeTransport: makeTransport)
         // E39 S6b: a source on another device of the group carries that device's offset.
         let capture = try watched.capture.offsetCorrected()
         var captures: [[Float]?] = [capture.samples] + capture.seatSamples.map { Optional($0) }
@@ -162,6 +163,7 @@ enum MultiMicMeasurementRunner {
         timeoutSeconds: Double,
         pollSeconds: Double,
         dropouts: MeasurementDropoutWatcher,
+        sweepWatch: MeasurementSweepWatch? = nil,
         makeTransport: MultiMicTransportFactory
     ) async throws -> (capture: MultichannelCalibrationCapture, keptDropouts: UInt64) {
         await dropouts.clearNotice()
@@ -169,7 +171,7 @@ enum MultiMicMeasurementRunner {
         while true {
             if let kept = try await captureOnce(
                 plan: plan, attempt: attempt, timeoutSeconds: timeoutSeconds, pollSeconds: pollSeconds, dropouts: dropouts,
-                makeTransport: makeTransport) {
+                sweepWatch: sweepWatch, makeTransport: makeTransport) {
                 return kept
             }
             attempt += 1
@@ -185,6 +187,7 @@ enum MultiMicMeasurementRunner {
         timeoutSeconds: Double,
         pollSeconds: Double,
         dropouts: MeasurementDropoutWatcher,
+        sweepWatch: MeasurementSweepWatch?,
         makeTransport: MultiMicTransportFactory
     ) async throws -> (capture: MultichannelCalibrationCapture, keptDropouts: UInt64)? {
         guard let primary = plan.primary else { throw MultiMicRunError.emptyPlan }
@@ -193,11 +196,14 @@ enum MultiMicMeasurementRunner {
         let watch = await dropouts.begin(ioDevice: ioDevice)
         do {
             try transport.start()
+            await sweepWatch?.restart()
             let deadline = Date().addingTimeInterval(timeoutSeconds)
             while true {
                 try Task.checkCancellation()
                 guard let snapshot = transport.snapshot() else { throw MultiMicRunError.transportUnavailable }
                 if snapshot.complete { break }
+                // E39 S6c (G122): a device that went away ends the pass with a reason, before its time limit.
+                if let reason = await sweepWatch?.interruption(cursor: UInt64(snapshot.frameCursor)) { throw reason }
                 if Date() > deadline { throw MultiMicRunError.timedOut }
                 try await Task.sleep(nanoseconds: UInt64(pollSeconds * 1e9))
             }

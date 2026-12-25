@@ -896,6 +896,7 @@ final class SpeakerOptimizerVerificationController: ObservableObject {
     private var baseline: SpeakerOptimizerMeasurementSet?
     private var plan: SpeakerOptimizerClassificationAwarePEQPlan?
     private var receipt: SpeakerOptimizerPEQApplyReceipt?
+    private var sweepWatch: MeasurementSweepWatch?
     private var activeTransport:
         (any MultichannelCalibrationTransporting)?
     private var activeProgram: RoomCorrectionSweepProgram?
@@ -1153,6 +1154,7 @@ final class SpeakerOptimizerVerificationController: ObservableObject {
         activeStep = step
         do {
             try transport.start()
+            sweepWatch = microphone.watchSweep(route: routePlan, output: output, inputs: [input])
             state = .measuring
             lastErrorDescription = nil
         } catch {
@@ -1169,7 +1171,12 @@ final class SpeakerOptimizerVerificationController: ObservableObject {
               let transport = activeTransport else {
             return false
         }
-        guard transport.snapshot()?.complete == true else {
+        guard let snapshot = transport.snapshot(), snapshot.complete else {
+            // E39 S6c (G122): a device that went away ends the sweep with a reason.
+            if let reason = sweepWatch?.interruption(cursor: UInt64(transport.snapshot()?.frameCursor ?? 0)) {
+                recordFailure(reason)
+                throw reason
+            }
             return false
         }
         let capture: MultichannelCalibrationCapture

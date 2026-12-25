@@ -801,6 +801,8 @@ struct ProductProfileBackupSnapshot: Codable, Equatable, Sendable {
     var outputBindings: OutputProfileBindings?
     /// E39 S6d: as in the profile archive; nil in older backups.
     var storesCrossovers: Bool?
+    /// E39 S6c (G123): the measured offsets between output devices; nil in older backups.
+    var deviceOffsets: DeviceOffsetTable?
 
     func validate() throws {
         guard schemaVersion == Self.currentSchemaVersion else {
@@ -2096,11 +2098,13 @@ final class ProductProfileController: ObservableObject {
     /// E39 S6b: an output group's calibration and its room lanes in one store write; both are put back when anything refuses.
     /// The caller has checked that the stored crossover is loaded.
     func replaceSelectedSystemGroupCalibration(
-        routing: SpeakerRoutingConfiguration, roomCorrection: RoomCorrectionConfiguration
+        routing: SpeakerRoutingConfiguration, roomCorrection: RoomCorrectionConfiguration,
+        summary: RoomCorrectionCalibrationSummary? = nil
     ) throws {
         guard let index = systemProfiles.firstIndex(where: { $0.id == selectedSystemProfileID }) else {
             throw ProductProfileError.selectedSystemProfileRequired
         }
+        if !roomCorrection.enabled { roomCorrectionOffCount += 1 }  // as in `replaceSelectedSystemRoomCorrection`
         try engine.requireNoSetupChange()  // E39 S6f: a rollback would drop this edit
         try requireCrossoverKept(by: routing)
         let previousRouting = engine.speakerRoutingConfiguration
@@ -2112,7 +2116,8 @@ final class ProductProfileController: ObservableObject {
             // As in `replaceSelectedSystemSpeakerRouting`: an enabled legacy routing owns the outputs.
             if engine.multiOutputRoutingConfiguration?.enabled != true { systemProfiles[index].state.speakerRouting = routing }
             systemProfiles[index].state.roomCorrection = roomCorrection
-            systemProfiles[index].state.roomCorrectionCalibration = nil
+            systemProfiles[index].state.roomCorrectionCalibration = summary
+            if previousState.roomCorrectionCalibration != summary { restampCalibration(at: index, summary: summary) }
             try persistThrowing()
             lastErrorDescription = nil
         } catch {
@@ -2971,7 +2976,8 @@ final class ProductProfileController: ObservableObject {
             selectedSystemProfileID: selectedSystemProfileID,
             hardwareMappingRequirements: hardwareMappingRequirements,
             outputBindings: outputBindings.isEmpty && !outputBindings.seeded ? nil : outputBindings,
-            storesCrossovers: true
+            storesCrossovers: true,
+            deviceOffsets: engine.deviceOffsetsForBackup
         )
     }
 
@@ -3007,7 +3013,7 @@ final class ProductProfileController: ObservableObject {
             outputBindings = (snapshot.outputBindings ?? OutputProfileBindings())
                 .pruned(validProfileIDs: Set(snapshot.systemProfiles.map(\.id)))
             userContentPresets = snapshot.contentPresets
-            systemProfiles = snapshot.systemProfiles
+            systemProfiles = snapshot.systemProfiles.map(\.numberingLanesWithLFE)
             let notSaved = snapshot.storesCrossovers == true ? [] : dropLeftoverSpeakerRouting()
             // Told either way: the speakers may still be wired for a crossover nothing here applies (E39 S6f, G78).
             let hadCrossover = previousSystems.filter { !$0.state.crossoverDeviceUIDs.isEmpty }.map(\.name)
@@ -3064,6 +3070,8 @@ final class ProductProfileController: ObservableObject {
             // after its Needs Mapping gate has cleared.
             didRestoreSelection = true
             try persistThrowing()
+            // Last, because it cannot fail. The rollback (no recompute) never got here, so it has nothing to put back.
+            if recomputeHardwareRequirements { engine.restoreDeviceOffsets(fromBackup: snapshot.deviceOffsets) }
             lastErrorDescription = nil
             storageNotice = crossoverNotice ?? loadNotice
             return ProductProfileRestoreReport(
@@ -3252,7 +3260,7 @@ final class ProductProfileController: ObservableObject {
                         || $0.state.roomCorrectionCalibration?.schemaVersion
                             == RoomCorrectionCalibrationSummary.currentSchemaVersion)
                     && Self.storedSystemTopologyIsValid($0.state)
-            }
+            }.map(\.numberingLanesWithLFE)
             // E39 S6f (G76): what is left out is gone from the next save, so the file is copied first and the user told.
             let used = Set(systemProfiles.map(\.id))
             let leftOut = archive.systemProfiles.filter { !used.contains($0.id) }.map(\.name)

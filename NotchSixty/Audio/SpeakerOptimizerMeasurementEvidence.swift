@@ -1218,6 +1218,7 @@ final class SpeakerOptimizerMeasurementController: ObservableObject {
     private let orchestrator: SpeakerOptimizerMeasurementSessionOrchestrator
 
     private var activeTransport: (any MultichannelCalibrationTransporting)?
+    private var sweepWatch: MeasurementSweepWatch?
     private var activeProgram: RoomCorrectionSweepProgram?
     private var activeStep: SpeakerOptimizerMeasurementSessionStep?
     private var analysisGeneration: UInt64 = 0
@@ -1498,7 +1499,7 @@ final class SpeakerOptimizerMeasurementController: ObservableObject {
             ),
             correction: engine.measurementOffset(
                 ofPhysicalChannel: physicalOutput, routePlan: routePlan, sampleRate: program.sampleRate,
-                latencySeconds: groupLatencySeconds),
+                latencySeconds: groupLatencySeconds, forDesign: true),
             sampleRate: program.sampleRate)
 
         analysisGeneration &+= 1
@@ -1507,6 +1508,7 @@ final class SpeakerOptimizerMeasurementController: ObservableObject {
         activeStep = step
         do {
             try transport.start()
+            sweepWatch = microphone.watchSweep(route: routePlan, output: output, inputs: [input])
             state = .measuring
             lastErrorDescription = nil
         } catch {
@@ -1525,7 +1527,12 @@ final class SpeakerOptimizerMeasurementController: ObservableObject {
               let transport = activeTransport else {
             return false
         }
-        guard transport.snapshot()?.complete == true else {
+        guard let snapshot = transport.snapshot(), snapshot.complete else {
+            // E39 S6c (G122): a device that went away ends the sweep with a reason.
+            if let reason = sweepWatch?.interruption(cursor: UInt64(transport.snapshot()?.frameCursor ?? 0)) {
+                recordFailure(reason)
+                throw reason
+            }
             return false
         }
 

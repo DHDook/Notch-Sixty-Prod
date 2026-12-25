@@ -168,7 +168,7 @@ extension SystemSetupFlowModel {
             switch result.outcome {
             case .committed:
                 if change.endsTrial { clearGroupTrial(keepsCorrection: change.keepsCorrection) }
-                trialDevices = nil
+                settingsBeforeAlignment = nil  // of the speakers before these
                 speakersPending = false
             case .refused(let why), .rolledBack(let why), .stopped(let why):
                 reason = why
@@ -228,7 +228,7 @@ extension SystemSetupFlowModel {
         }
         let routing = target.routing.value ?? nil
 
-        let before = trialDevices ?? Set(liveGroup?.deviceUIDs ?? [])
+        let before = Set(liveGroup?.deviceUIDs ?? [])
         let after = Set(group?.deviceUIDs ?? [])
         guard !before.isEmpty || !after.isEmpty else {
             return SpeakersChange(
@@ -238,8 +238,9 @@ extension SystemSetupFlowModel {
         // E39 S6b: a correction stays when it was made for the same devices and lanes, without the bass step's grids.
         let fits = roomOnlyInstall.map { room in
             guard let routing else { return false }
-            let mains = Set(routing.speakers.filter { $0.source.kind == .program }.map(\.source.index)).count
-            return mains == room.programLaneCount && SpeakerSetupState.subLaneCount(routing) == room.subwooferCount
+            // The correction counts the layout's lanes, the LFE included (S6c, G23).
+            let lanes = routing.playedLayout(profile: target.outputDeviceProfile.value ?? nil).roles.count
+            return lanes == room.programLaneCount && SpeakerSetupState.subLaneCount(routing) == room.subwooferCount
         } ?? true
         let keeps = flow.choices.correctionApplied && before == after && fits
         if keeps, bassLanePlan != nil, let room = roomOnlyInstall {
@@ -282,8 +283,7 @@ extension SystemSetupFlowModel {
     ) {
         if let restoreOverride { return done(restoreOverride(snapshot).map(PutBack.failed) ?? .done(nil)) }
         if before?.inEffect == true { return done(.done(nil)) }
-        settingsBeforeAlignment = nil
-        trialDevices = nil
+        forgetTrialValues(keepsCorrection: false)
         if let startingSystem, profiles.selectedSystemProfileID != startingSystem.id {
             return done(storeEarlierSettings(snapshot, for: startingSystem, before: before).map(PutBack.failed) ?? .done(nil))
         }

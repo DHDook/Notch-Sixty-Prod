@@ -167,7 +167,8 @@ extension AudioIOEngine {
         if let configuration, active, let current = speakerRoutingConfiguration, wasActive,
            let session = nChannelTransportSession, session.routePlan.isRouted, liveGraphEditsAvailable,
            current.outputEndpoints == configuration.outputEndpoints,
-           current.subwooferSourceCount == configuration.subwooferSourceCount {
+           current.subwooferSourceCount == configuration.subwooferSourceCount,
+           current.programLayout == configuration.programLayout {
             try republishLiveGraph(currentLiveGraphInputs, routing: configuration)
             transport.setSpeakerRoutingConfiguration(configuration)
             clearLastErrorUnlessHeld()
@@ -183,15 +184,16 @@ extension AudioIOEngine {
         prepareCommissioningForStart(routing: routing, deviceUID: output.uid)
         try validateLiveNChannelActivation()
         try requireNoCrossoverAudition(bassManagementConfiguration)
-        // The program layout comes from an enabled Output Device Profile (5.1 and so on), else stereo. The routing
-        // owns every physical output, so the profile's speaker and subwoofer assignments are not used.
+        // The program layout is the routing's own (5.1 and so on), an enabled Output Device Profile's, else stereo. The
+        // routing owns every physical output, so the profile's speaker and subwoofer assignments are not used.
         let layout = routedProgramLayout
         let routePlan = try routing.makeLivePlan(
             programLayout: layout,
             availableDevices: outputDevices,
             sampleRate: output.nominalSampleRate,
             selectedOutputUID: output.uid,
-            bassManagementEnabled: routing.subwooferSourceCount > 0
+            bassManagementEnabled: routing.subwooferSourceCount > 0,
+            allowsSilentReference: activeOutputGroup != nil  // the leader may only give the clock (E39 S6c, G119)
         )
         let renderGraph = try LiveNChannelRenderGraphCompiler.makeGraphStorage(
             routePlan: routePlan,

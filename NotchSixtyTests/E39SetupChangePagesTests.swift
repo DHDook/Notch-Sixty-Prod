@@ -407,6 +407,54 @@ final class E39SetupChangePagesTests: XCTestCase {
         }
     }
 
+    /// The step written without a setup change (G52): the group goes and comes with its routing, the playing session is built
+    /// once for it, and writing the same setup again, as a snapshot restore does, starts nothing.
+    func testAnEditStateWrittenAtOnceBringsItsGroup() async throws {
+        let app = try await app(.activeGroup, playing: false)
+        let grouped = SpeakersPageEditState.current(engine: app.engine, profiles: app.profiles)
+        var alone = grouped
+        alone.arrangement = nil
+        alone.routing = Self.twoWay()
+        try SpeakersPageEditState.apply(alone, engine: app.engine, profiles: app.profiles)
+        XCTAssertNil(app.engine.activeOutputGroup, "no group is left without its routing")
+        try SpeakersPageEditState.apply(grouped, engine: app.engine, profiles: app.profiles)
+        XCTAssertEqual(app.engine.activeOutputGroup?.deviceUIDs, ["dac", "other"])
+
+        try app.engine.start()
+        final class Count { var builds = 0 }
+        let count = Count()
+        let checks = app.engine.transport.buildTransportInterceptorForTesting
+        app.engine.transport.buildTransportInterceptorForTesting = { count.builds += 1; try checks?($0) }
+        try SpeakersPageEditState.apply(grouped, engine: app.engine, profiles: app.profiles)
+        let store = ConfigurationSnapshotStore(url: root.appendingPathComponent("\(UUID().uuidString).json"))
+        let snapshots = ConfigurationSnapshotService(engine: app.engine, profiles: app.profiles, store: store)
+        try snapshots.restore(snapshots.save(named: "Same").id)
+        try await Task.sleep(for: .milliseconds(400))
+        await finished(app)
+        XCTAssertEqual(count.builds, 0, "nothing changed, so playback goes on")
+        XCTAssertTrue(app.playing)
+    }
+
+    /// A leader that drives no speaker gives only the clock (G119): the group plays, one device is refused as before.
+    func testAGroupWhoseLeaderDrivesNoSpeakerPlays() async throws {
+        let app = try launch()
+        var pair = Self.pair()
+        pair.speakers[0].ways[0].endpoint = Self.ep("other", 1)
+        var state = SpeakerSetupState()
+        state.group = .captured(Self.group(["dac", "other"]))
+        state.routing = .captured(pair)
+        let made = await app.profiles.commit(state)
+        XCTAssertEqual(made.outcome, .committed)
+        try app.engine.start()
+        XCTAssertTrue(app.playing)
+        XCTAssertEqual(app.engine.routeConfiguration.selectedOutputUID, "dac")
+
+        let single = try launch()
+        try single.engine.replaceSpeakerRoutingConfiguration(pair)
+        XCTAssertThrowsError(try single.engine.start())
+        XCTAssertFalse(single.playing)
+    }
+
     func testAnUndoThatDoesNotStartAgainSaysWhy() async throws {
         let app = try await app(.activeGroup)
         installStart(app, failing: 9)

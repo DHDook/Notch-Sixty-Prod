@@ -194,7 +194,9 @@ enum SpeakerSetupTargets {
         var routing = live
         routing.speakers = live.speakers.filter { $0.ways.allSatisfy { $0.endpoint.deviceUID == uid } }
         let mains = Set(routing.speakers.filter { $0.source.kind == .program }.map(\.source.index)).count
-        if isProtected(routing.speakers), mains == arrangement.layout.roles.filter({ $0 != .lowFrequencyEffects }).count,
+        // The LFE has an output of its own only when no sub carries it (S6c, G23).
+        let lanes = arrangement.layout.roles.filter { $0 != .lowFrequencyEffects || arrangement.bass != .dspToSubOutputs }
+        if isProtected(routing.speakers), mains == lanes.count,
            SpeakerSetupState.subLaneCount(routing)
             == SystemSetupArrangementPlanner.choices(from: arrangement).subwooferCount { return routing }
         guard arrangement.layout == .stereo, arrangement.bass == .fullRange, arrangement.outputs.channelsInUse == 2,

@@ -333,7 +333,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
     }
 
     /// The Quiet Zone bass-path survey through a group: the pair on one device, the sub on the other.
-    private func survey(_ rig: OfflineSetupRig, log: PassLog, latency: Double?) throws -> (QuietZoneFeedForwardSurveyController, ActiveQuietZoneController) {
+    private func survey(_ rig: OfflineSetupRig, log: PassLog, latency: Double?, transport: StuckTransport? = nil) throws -> (QuietZoneFeedForwardSurveyController, ActiveQuietZoneController) {
         let rate = rig.rate
         let projects = RoomCorrectionProjectController(
             profiles: rig.profiles, store: RoomCorrectionProjectStore(rootDirectory: rig.root.appendingPathComponent(UUID().uuidString)))
@@ -356,7 +356,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
             defaults: try XCTUnwrap(UserDefaults(suiteName: "E39S6c-\(UUID().uuidString)")),
             multibusTransportFactory: { route, _, _, _, _, primary, samples, lanes in
                 log.add(.init(reference: route.referenceDeviceUID, primary: primary, peak: samples.map(abs).max() ?? 0, lanes: lanes))
-                return FinishedTransport()
+                return transport ?? FinishedTransport()
             },
             multibusAnalysisOperation: { _, _, _ in channel }, settlingSecondsOverride: 0)
         survey.groupLatencySeconds = { $0.uid == Self.second ? latency : 0 }
@@ -442,29 +442,167 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
         XCTAssertEqual(ThroughFeedSweepPlanner.keepingAgreedLevel(base, through: bass), base, "a quieter sub never raises the sweep")
     }
 
-    // MARK: G23 (part 2): a layout with an LFE
+    // MARK: G23: a layout with an LFE
 
-    /// The arrangement and the route number the lanes of such a layout differently until part 2, so no sweep may start: it
-    /// could reach another speaker than the one asked for.
-    func testAFiveOneGroupIsRefusedRatherThanSweptOnTheWrongSpeaker() throws {
+    /// 5.1 on two six-channel devices: the first four roles on the first device, the surrounds on the second. With `managed`
+    /// the LFE goes to a subwoofer on the second device's last channel; otherwise it has a speaker of its own.
+    private func fiveOne(managed: Bool) -> SystemArrangement {
         let layout = OutputProgramLayout.fiveOne
-        for subs in [[], [ep(Self.second, 5)]] {
-            let rig = try setupRig(rate: 48_000, channels: 6)
-            defer { rig.tearDown() }
-            let speakers = layout.roles.enumerated().filter { subs.isEmpty || $0.element != .lowFrequencyEffects }.map { index, role in
-                ArrangedSpeaker(role: role, feed: .direct(
-                    index < 4 ? ep(Self.first, UInt32(index)) : ep(Self.second, UInt32(index - 4))))
-            }
-            let arrangement = SystemArrangement(
-                outputs: SystemOutputs(group: group([Self.first, Self.second], leader: Self.first, channels: 6)), layout: layout,
-                bass: subs.isEmpty ? .fullRange : .dspToSubOutputs, subwooferCount: subs.count, subOutputs: subs, speakers: speakers)
-            let compiled = try SystemArrangementCompiler.compile(arrangement, allowsOutputGroups: true).get()
-            try enableBassManagement(compiled.bassManagementEnabled, in: rig.engine)
-            rig.engine.setOutputGroup(arrangement.outputs.group)
-            try rig.engine.replaceSpeakerRoutingConfiguration(try XCTUnwrap(compiled.speakerRouting))
-            XCTAssertThrowsError(try rig.engine.measurementRoutePlan())
-            XCTAssertThrowsError(try rig.engine.measurementLabRoutePlan(for: .speaker(.sideLeft)))
+        let subs = managed ? [ep(Self.second, 5)] : []
+        let speakers = layout.roles.enumerated().filter { !managed || $0.element != .lowFrequencyEffects }.map { index, role in
+            ArrangedSpeaker(role: role, feed: .direct(
+                index < 4 ? ep(Self.first, UInt32(index)) : ep(Self.second, UInt32(index - 4))))
         }
+        return SystemArrangement(
+            outputs: SystemOutputs(group: group([Self.first, Self.second], leader: Self.first, channels: 6)), layout: layout,
+            bass: managed ? .dspToSubOutputs : .fullRange, subwooferCount: subs.count, subOutputs: subs, speakers: speakers)
+    }
+
+    func testAFiveOneGroupIsSweptOnTheSpeakerAskedForAtEveryRate() throws {
+        for rate in Self.rates {
+            for managed in [true, false] {
+                let label = "\(rate) Hz, managed \(managed)"
+                let rig = try setupRig(rate: rate, channels: 6)
+                defer { rig.tearDown() }
+                let arrangement = fiveOne(managed: managed)
+                let compiled = try SystemArrangementCompiler.compile(arrangement, allowsOutputGroups: true).get()
+                let routing = try XCTUnwrap(compiled.speakerRouting)
+                XCTAssertEqual(routing.programLayout, .fiveOne, label)
+                XCTAssertEqual(routing.speakers.filter { $0.source.kind == .program }.map(\.source.index).sorted(),
+                               managed ? [0, 1, 2, 4, 5] : [0, 1, 2, 3, 4, 5], label)
+                try enableBassManagement(compiled.bassManagementEnabled, in: rig.engine)
+                rig.engine.setOutputGroup(arrangement.outputs.group)
+                try rig.engine.replaceSpeakerRoutingConfiguration(routing)
+                let plan = try XCTUnwrap(try rig.engine.measurementRoutePlan(), label)
+                XCTAssertEqual(plan.programLayout, .fiveOne, label)
+                for speaker in arrangement.speakers {
+                    guard case .direct(let endpoint) = speaker.feed,
+                          let lane = OutputProgramLayout.fiveOne.roles.firstIndex(of: speaker.role) else { return XCTFail(label) }
+                    let physical = endpoint.channelIndex + (endpoint.deviceUID == Self.second ? 6 : 0)
+                    XCTAssertEqual(plan.programPhysicalChannels[lane], physical, "\(label) \(speaker.role)")
+                    let lab = try rig.engine.measurementLabRoutePlan(for: .speaker(speaker.role))
+                    XCTAssertEqual(lab?.programPhysicalChannels[lane], physical, "\(label) \(speaker.role)")
+                }
+                if managed { XCTAssertEqual(plan.subwooferPhysicalChannels.first, 11, label) }
+
+                // A calibration goes back to the speaker it was measured on, and its summary counts the same speakers.
+                var profile = try XCTUnwrap(try rig.engine.measurementGroupProfile(), label)
+                let left = try XCTUnwrap(profile.speakerAssignments.firstIndex { $0.role == .sideLeft })
+                var calibration = profile.speakerAssignments[left].calibration ?? SemanticSpeakerCalibration()
+                calibration.trimDB = -4
+                profile.speakerAssignments[left].calibration = calibration
+                profile.calibrationSummary = summary(speakers: profile.speakerAssignments.count, subs: managed ? 1 : 0)
+                let written = try OutputGroupMeasurement.writing(profile, into: routing)
+                XCTAssertEqual(written.speakers.filter { $0.ways[0].trimDB == -4 }.map(\.ways[0].endpoint), [ep(Self.second, 0)], label)
+                try rig.engine.replaceSpeakerRoutingConfiguration(written)
+                XCTAssertNotNil(rig.engine.groupCalibrationSummary, label)
+            }
+        }
+    }
+
+    /// Setups stored before the numbering changed: a 5.1 routing counted its lanes without the LFE.
+    func testAStoredFiveOneRoutingIsReadInTodaysNumbersAndOthersAreUntouched() throws {
+        var old = SpeakerRoutingConfiguration(speakers: try [
+            (OutputSpeakerPosition.left, 0), (.right, 1), (.center, 2), (.left, 3), (.right, 4),
+        ].map { position, index in
+            var one = try speaker(.fullRange, position, [ep("A", UInt32(index))])
+            one.source = RoutingSource(kind: .program, index: index)
+            return one
+        })
+        let read = old.numberedWithLFE(in: .fiveOne, profile: nil)
+        XCTAssertEqual(read.speakers.map(\.source.index), [0, 1, 2, 4, 5])
+        XCTAssertEqual(read.programLayout, .fiveOne)
+        XCTAssertEqual(read.speakers.map(\.ways), old.speakers.map(\.ways))
+        XCTAssertEqual(read.numberedWithLFE(in: .fiveOne, profile: nil), read, "once only")
+        XCTAssertEqual(old.numberedWithLFE(in: .stereo, profile: nil), old)
+        XCTAssertEqual(old.numberedWithLFE(in: nil, profile: nil), old)
+        old.speakers.removeLast(3)
+        XCTAssertEqual(old.numberedWithLFE(in: .fiveOne, profile: nil), old, "not a routing the compiler wrote")
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(old), as: UTF8.self).contains("programLayout"), "stereo adds no key")
+    }
+
+    /// 7.1 on two eight-channel devices: every speaker's lane is its place in the layout, LFE included, and the older
+    /// numbers are read as today's, also in a saved setup run.
+    func testSevenOneLanesAreNumberedWithTheLFE() throws {
+        let layout = OutputProgramLayout.sevenOne, last = layout.roles.count - 1
+        let arrangement = SystemArrangement(
+            outputs: SystemOutputs(group: group([Self.first, Self.second], leader: Self.first, channels: 8)), layout: layout,
+            bass: .dspToSubOutputs, subwooferCount: 1, subOutputs: [ep(Self.second, 7)],
+            speakers: layout.roles.enumerated().filter { $0.element != .lowFrequencyEffects }.map { index, role in
+                ArrangedSpeaker(role: role, feed: .direct(ep(index < 4 ? Self.first : Self.second, UInt32(index % 4))))
+            })
+        let compiled = try SystemArrangementCompiler.compile(arrangement, allowsOutputGroups: true).get()
+        let routing = try XCTUnwrap(compiled.speakerRouting)
+        let lanes = layout.roles.indices.filter { layout.roles[$0] != .lowFrequencyEffects }
+        XCTAssertEqual(lanes, [0, 1, 2] + Array(4...last))
+        XCTAssertEqual(routing.speakers.filter { $0.source.kind == .program }.map(\.source.index).sorted(), lanes)
+        for speaker in routing.speakers where speaker.source.kind == .program {
+            XCTAssertEqual(speaker.ways[0].endpoint.channelIndex, UInt32(speaker.source.index % 4))
+        }
+
+        var old = routing
+        old.programLayout = nil
+        for index in old.speakers.indices where old.speakers[index].source.kind == .program {
+            old.speakers[index].source.index = try XCTUnwrap(lanes.firstIndex(of: old.speakers[index].source.index))
+        }
+        var stored = SpeakerSetupState()
+        stored.arrangement = .captured(arrangement)
+        stored.routing = .captured(old)
+        XCTAssertEqual(stored.numberingLanesWithLFE.routing.value ?? nil, routing)
+        let rig = try setupRig(rate: 48_000)
+        defer { rig.tearDown() }
+        var state = rig.profiles.captureSystemState()
+        state.systemArrangement = arrangement
+        state.outputDeviceProfile = nil
+        state.speakerRouting = old
+        let sessions = SystemSetupSessionStore(directory: rig.root.appendingPathComponent("old-sessions"))
+        var flow = SystemSetupFlow()
+        try flow.start(snapshot: state)
+        try sessions.save(SystemSetupSession(
+            playbackSystemKey: "old", updatedAt: Date(), flow: flow,
+            before: SystemSetupEarlierSetup(setup: stored, stored: stored, inEffect: false, played: [stored])))
+        let read = try XCTUnwrap(sessions.load(key: "old"))
+        XCTAssertEqual(read.flow.snapshot?.speakerRouting, routing)
+        for one in [read.before?.setup, read.before?.stored, read.before?.played?.first] {
+            XCTAssertEqual(one?.routing.value ?? nil, routing)
+        }
+    }
+
+    /// A configuration snapshot saved with the older numbers plays every speaker on its own output.
+    func testAnOlderSnapshotOfAWideGroupIsRestoredInTodaysNumbers() throws {
+        let arrangement = fiveOne(managed: true)
+        let compiled = try SystemArrangementCompiler.compile(arrangement, allowsOutputGroups: true).get()
+        let routing = try XCTUnwrap(compiled.speakerRouting)
+        var old = routing
+        old.programLayout = nil
+        for index in old.speakers.indices where old.speakers[index].source.kind == .program && old.speakers[index].source.index > 3 {
+            old.speakers[index].source.index -= 1
+        }
+        let rig = try setupRig(rate: 48_000, channels: 6)
+        defer { rig.tearDown() }
+        walkToMeasure(rig)
+        let store = ConfigurationSnapshotStore(url: rig.root.appendingPathComponent("wide-snapshots.json"))
+        let snapshots = ConfigurationSnapshotService(engine: rig.engine, profiles: rig.profiles, store: store)
+        var saved = snapshots.capture(name: "Old 5.1")
+        saved.system.systemArrangement = arrangement
+        saved.system.speakerRouting = old
+        saved.system.outputDeviceProfile = nil
+        saved.system.bassManagement.enabled = compiled.bassManagementEnabled
+        store.add(saved)
+        _ = try snapshots.restore(saved.id)
+        XCTAssertEqual(rig.engine.speakerRoutingConfiguration, routing)
+        XCTAssertEqual(rig.profiles.selectedSystemProfile?.state.speakerRouting, routing)
+    }
+
+    /// A file imported while a wide layout is edited keeps that layout; its lanes were read by it.
+    func testAnImportedRoutingKeepsTheLayoutItsLanesWereReadBy() throws {
+        let wide = try XCTUnwrap(SystemArrangementCompiler.compile(fiveOne(managed: true), allowsOutputGroups: true).get().speakerRouting)
+        let model = SpeakerRoutingEditorModel(
+            configuration: wide, context: SpeakerRoutingContext(programLanes: 6, subwoofers: 1, sampleRate: 48_000))
+        var imported = wide
+        imported.programLayout = nil
+        XCTAssertNil(model.applyImportedRouting(imported))
+        XCTAssertEqual(model.configuration.programLayout, .fiveOne)
     }
 
     // MARK: G24: the EQ a speaker keeps
@@ -513,6 +651,102 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
         flags.setEnabled(false, for: .multiDAC)
         XCTAssertEqual(rig.engine.measurementOffset(
             ofPhysicalChannel: 0, routePlan: plan, sampleRate: 48_000, latencySeconds: { _ in 0 }, forDesign: true), .none)
+    }
+
+    // MARK: G126: the crossover and driver filters a speaker keeps
+
+    private func flatFIR(rate: Double, delay: Int) -> RoutingImportedFIR {
+        var taps = [Float](repeating: 0, count: 65)
+        taps[delay] = 0.5
+        return RoutingImportedFIR(name: "Half", sampleRate: rate, taps: taps, gridDB: [])
+    }
+
+    /// The filters are in what the design sees, at the level playback gives them and at the time they have between speakers:
+    /// a filter's block latency is no delay, because playback holds every other output back by the same amount.
+    func testKeptCrossoverAndDriverFiltersAreInTheDesignInTheirPlaceAtEveryRate() throws {
+        let highPass = CrossoverCore.FilterSpec(family: .linkwitzRiley, order: 4, cornerHz: 200)
+        for rate in Self.rates {
+            let arrival = Int(rate * 0.02)
+            var pulse = [Float](repeating: 0, count: Int(rate * 0.5))
+            pulse[arrival] = 1
+            func filtered(_ sub: Bool, _ edit: (inout RoutedWay) -> Void) throws -> [Float] {
+                var one = try speaker(sub ? .subwoofer : .fullRange, sub ? .sub : .left, [ep(Self.first, 0)])
+                one.ways[0].highPass = nil
+                one.ways[0].linkwitz = nil
+                one.ways[0].lowPass = nil
+                one.ways[0].eq = []
+                edit(&one.ways[0])
+                let kept = try XCTUnwrap(OutputGroupMeasurement.keptEQ(of: one), "\(rate)")
+                return try kept.applying(to: pulse, sampleRate: rate)
+            }
+            func db(_ samples: [Float], _ hz: Double) -> Double { level(samples, hz: hz, rate: rate) }
+            func peak(_ samples: [Float]) -> Int { samples.indices.max { abs(samples[$0]) < abs(samples[$1]) } ?? -1 }
+
+            let crossed = try filtered(true) { $0.highPass = highPass }
+            XCTAssertEqual(db(crossed, 200), -6, accuracy: 0.2, "\(rate): LR4 is -6 dB at its corner")
+            XCTAssertLessThan(db(crossed, 50), -45, "\(rate)")
+            XCTAssertEqual(db(crossed, 3_000), 0, accuracy: 0.2, "\(rate)")
+            XCTAssertEqual(Double(peak(crossed)), Double(arrival), accuracy: 2, "\(rate)")
+
+            let imported = try filtered(true) { $0.importedFIR = flatFIR(rate: rate, delay: 40) }
+            XCTAssertEqual(peak(imported), arrival, "\(rate): without the filter's latency")
+            XCTAssertEqual(db(imported, 1_000), 20 * log10(0.5), accuracy: 0.1, "\(rate)")
+
+            let grid = (0...400).map { 20 * pow(1_000, Double($0) / 400) }
+            let line = CrossoverCore.ResponseCapture(
+                frequenciesHz: grid, levelsDB: grid.map { 6 * exp(-pow(log2($0 / 1_000) / 0.5, 2)) })
+            // A driver is linearised within its band, so it needs a crossover.
+            let edge = CrossoverCore.FilterSpec(family: .linkwitzRiley, order: 4, cornerHz: 8_000)
+            let corrected = try filtered(false) {
+                $0.lowPass = edge
+                $0.linearisation = RoutedWayLinearisation(nearField: line)
+            }
+            XCTAssertLessThan(db(corrected, 1_000), db(corrected, 200) - 2, "\(rate): the driver's peak is taken down")
+            XCTAssertEqual(Double(peak(corrected)), Double(arrival), accuracy: rate * 0.000_1, "\(rate)")
+
+            let limited = try filtered(false) { $0.lowPass = highPass }
+            XCTAssertEqual(db(limited, 200), -6, accuracy: 0.2, "\(rate)")
+            XCTAssertLessThan(db(limited, 3_000), -45, "\(rate)")
+        }
+        // A main with a protecting filter may be a bare tweeter: it is not swept whole, so there is nothing to design from.
+        for edit: (inout RoutedWay) -> Void in [
+            { $0.highPass = highPass }, { $0.importedFIR = self.flatFIR(rate: 48_000, delay: 40) },
+        ] {
+            var guarded = try speaker(.fullRange, .left, [ep(Self.first, 0)])
+            edit(&guarded.ways[0])
+            XCTAssertNil(OutputGroupMeasurement.keptEQ(of: guarded))
+        }
+    }
+
+    /// A phase-compensated high-pass plays with its delay constant over frequency; the design must see that, and must not
+    /// when playback leaves the compensation out (Video mode).
+    func testAPhaseCompensatedHighPassIsDesignedAsItPlaysAtEveryRate() throws {
+        for rate in Self.rates {
+            var one = try speaker(.subwoofer, .sub, [ep(Self.first, 0)])
+            one.ways[0].lowPass = nil
+            one.ways[0].eq = []
+            one.ways[0].highPass = CrossoverCore.FilterSpec(family: .linkwitzRiley, order: 4, cornerHz: 80)
+            one.ways[0].realisation = .phaseCompensated
+            let arrival = Int(rate * 0.1)
+            var pulse = [Float](repeating: 0, count: Int(rate * 0.5))
+            pulse[arrival] = 1
+            var kept = try XCTUnwrap(OutputGroupMeasurement.keptEQ(of: one))
+            func phase(_ samples: [Float], _ hz: Double) -> Double {
+                var re = 0.0, im = 0.0
+                for (i, x) in samples.enumerated() where x != 0 {
+                    let w = 2 * Double.pi * hz * Double(i - arrival) / rate
+                    re += Double(x) * cos(w)
+                    im -= Double(x) * sin(w)
+                }
+                return atan2(im, re) * 180 / .pi
+            }
+            let minimum = try kept.applying(to: pulse, sampleRate: rate)
+            kept.phase = KeptWayEQ.Phase(budget: .musicOnly, restoreFrames: 0)
+            let compensated = try kept.applying(to: pulse, sampleRate: rate)
+            XCTAssertEqual(level(minimum, hz: 80, rate: rate), level(compensated, hz: 80, rate: rate), accuracy: 0.5, "\(rate)")
+            XCTAssertGreaterThan(abs(phase(minimum, 120)), 60, "\(rate)")
+            XCTAssertLessThan(abs(phase(compensated, 120)), 15, "\(rate)")
+        }
     }
 
     // MARK: G25: the summary
@@ -580,7 +814,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
             let measured = try XCTUnwrap(try rig.engine.measurementRoutePlan())
             XCTAssertEqual(measured.referenceDeviceUID, Self.first, "\(rate)")
             XCTAssertEqual(Array(measured.programPhysicalChannels.prefix(2)), [2, 3], "\(rate)")
-            // Only a measurement asks for a silent leader; playback refuses it, whoever holds the group (G119).
+            // Without the group's permission a selected output that drives nothing is refused (one device, G119).
             for (silent, own) in [(true, outputs), (true, nil), (false, outputs), (false, nil)] as [(Bool, OutputGroup?)] {
                 routing.outputGroup = own
                 let plan = try? routing.makeLivePlan(
@@ -755,7 +989,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
     func testTheWatchNamesWhatStoppedAndNeverInterruptsARunningTake() {
         func fresh() -> MeasurementProgressWatch {
             .init(outputs: [.init(uid: "A", name: "Desk DAC"), .init(uid: "B", name: "Second DAC")],
-                  input: .init(uid: "mic", name: "UMIK"), now: 0)
+                  inputs: [.init(uid: "mic", name: "UMIK")], now: 0)
         }
         func check(
             _ watch: inout MeasurementProgressWatch, _ cursor: UInt64, _ time: Double, listed: Set<String> = ["A", "B"],
@@ -781,10 +1015,11 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
     }
 
     /// A take whose audio stops after `frames`.
-    private final class StuckTransport: MultichannelCalibrationTransporting {
+    private final class StuckTransport: MultichannelCalibrationTransporting, @unchecked Sendable {
         var cursor: UInt64 = 0
         private(set) var cancelled = false
-        func start() throws {}
+        var whenStarted: () -> Void = {}
+        func start() throws { whenStarted() }
         func snapshot() -> N60TargetedRoomMeasurementBridgeSnapshot? {
             var s = N60TargetedRoomMeasurementBridgeSnapshot()
             s.frameCursor = UInt32(cursor)
@@ -837,6 +1072,266 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
         }
     }
 
+    /// The same on every other page that sweeps (G122): two seconds without audio end the take, with the device's name.
+    private func assertNamesTheLostDevice(
+        _ rig: OfflineSetupRig, _ transport: StuckTransport, _ label: String, wanted: MeasurementInterruption = .outputGone("Second DAC"),
+        begin: () throws -> Void, finish: () async throws -> Bool
+    ) async throws {
+        var now = 100.0
+        rig.microphone.measurementClock = { now }
+        try begin()
+        transport.cursor = 48_000
+        now += 1
+        var finished = try await finish()
+        XCTAssertFalse(finished, label)
+        if case .outputGone = wanted { rig.unplugged.uids.insert(Self.second) }
+        now += 1.9
+        finished = try await finish()
+        XCTAssertFalse(finished, label)
+        now += 0.2
+        do {
+            _ = try await finish()
+            XCTFail("\(label): still waiting")
+        } catch { XCTAssertEqual(error as? MeasurementInterruption, wanted, label) }
+        XCTAssertTrue(transport.cancelled, label)
+    }
+
+    func testTheLabAndTheOptimizerEndATakeWithTheNameOfTheDeviceThatWentAway() async throws {
+        func stuckLab(_ rig: OfflineSetupRig, _ transport: StuckTransport) throws -> SpeakerMeasurementLabController {
+            let lab = SpeakerMeasurementLabController(
+                engine: rig.engine, profiles: rig.profiles, microphone: rig.microphone,
+                store: SpeakerMeasurementLabSessionStore(rootDirectory: rig.root.appendingPathComponent("lab")),
+                transportFactory: { _, _, _, _, _, _ in transport },
+                protectedTransportFactory: { _, _, _, _, _, _, _ in transport })
+            lab.groupLatencySeconds = { _ in nil }
+            try lab.startNewSession(protocols: [wholeProtocol(.frontLeft)])
+            return lab
+        }
+        do {
+            let rig = try setupRig(rate: 48_000)
+            defer { rig.tearDown() }
+            walkToMeasure(rig)
+            let transport = StuckTransport(), lab = try stuckLab(rig, transport)
+            try await assertNamesTheLostDevice(
+                rig, transport, "lab", begin: lab.beginNextMeasurement, finish: lab.finishMeasurementIfComplete)
+            XCTAssertEqual(lab.lastErrorDescription, MeasurementInterruption.outputGone("Second DAC").errorDescription)
+            XCTAssertNotEqual(lab.state, .measuring)
+        }
+        do {
+            let rig = try setupRig(rate: 48_000)
+            defer { rig.tearDown() }
+            walkToMeasure(rig)
+            let transport = StuckTransport()
+            let optimizer = SpeakerOptimizerMeasurementController(
+                engine: rig.engine, profiles: rig.profiles, microphone: rig.microphone,
+                store: SpeakerOptimizerMeasurementSetStore(rootDirectory: rig.root.appendingPathComponent("optimizer")),
+                transportFactory: { _, _, _, _, _, _ in transport })
+            optimizer.groupLatencySeconds = { _ in nil }
+            try optimizer.startOrResumeBaselineSession(positions: [MultichannelCalibrationSeat(name: "Seat")])
+            try await assertNamesTheLostDevice(
+                rig, transport, "optimizer", begin: optimizer.beginNextMeasurement, finish: optimizer.finishMeasurementIfComplete)
+            XCTAssertEqual(optimizer.lastErrorDescription, MeasurementInterruption.outputGone("Second DAC").errorDescription)
+        }
+        // One device, flag off: a sweep whose audio stopped ends too, instead of waiting for ever.
+        flags.setEnabled(false, for: .multiDAC)
+        let rig = try OfflineSetupRig(rate: 48_000, seats: 1)
+        defer { rig.tearDown() }
+        rig.model.outputGroupsEnabled = false
+        rig.chooseTwoPointOneThroughWizard()
+        let transport = StuckTransport(), lab = try stuckLab(rig, transport)
+        try await assertNamesTheLostDevice(
+            rig, transport, "one device", wanted: .stalled, begin: lab.beginNextMeasurement, finish: lab.finishMeasurementIfComplete)
+    }
+
+    /// Full setup's seats, moved or each with a microphone, the per-driver sweeps and the Quiet Zone survey.
+    func testTheSetupPassesAndTheQuietZoneSurveyNameTheDeviceThatWentAway() async throws {
+        try requireGraduated(.clockSync)
+        for perSeat in [false, true] {
+            let rig = try setupRig(rate: 48_000)
+            defer { rig.tearDown() }
+            walkToMeasure(rig)
+            let transport = StuckTransport()
+            transport.cursor = 48_000
+            var now = 0.0
+            rig.microphone.measurementClock = { now += 0.5; return now }
+            if perSeat {
+                try rig.calibration.setSeatMicrophoneMode(.perSeat)
+                try rig.calibration.setSeatMicrophone(
+                    rig.calibration.seats[0].id, .init(deviceUID: OfflineSetupRig.inputUID, channelIndex: 0))
+            }
+            let calibration = MultichannelCalibrationController(
+                engine: rig.engine, profiles: rig.profiles, microphone: rig.microphone,
+                store: MultichannelCalibrationCampaignStore(rootDirectory: rig.root.appendingPathComponent("stuck")),
+                transportFactory: { _, _, _, _, _, _ in transport })
+            calibration.groupLatencySeconds = { _ in nil }
+            calibration.prepareForUse()
+            let used = perSeat ? rig.calibration : calibration
+            let measurer = CalibrationSeatMeasurer(
+                calibration: used, pollSeconds: 0.005, transport: { _ in { _, _ in transport } })
+            transport.whenStarted = { rig.unplugged.uids.insert(Self.second) }
+            do {
+                _ = try await measurer.measureSeat(index: 0, sampleRate: 48_000)
+                XCTFail("still waiting")
+            } catch { XCTAssertEqual(error as? MeasurementInterruption, .outputGone("Second DAC"), "\(perSeat): \(error)") }
+            XCTAssertTrue(transport.cancelled)
+            XCTAssertEqual(used.lastErrorDescription, MeasurementInterruption.outputGone("Second DAC").errorDescription)
+        }
+        do {
+            let (rig, _) = try activeGroupRig(rate: 48_000)
+            defer { rig.tearDown() }
+            let transport = StuckTransport()
+            transport.cursor = 48_000
+            var now = 0.0
+            rig.microphone.measurementClock = { now += 0.5; return now }
+            let measurer = CalibrationSeatMeasurer(
+                calibration: rig.calibration, pollSeconds: 0.005, wayTransport: { _, _ in { _, _ in transport } })
+            transport.whenStarted = { rig.unplugged.uids.insert(Self.second) }
+            do {
+                _ = try await measurer.measureWays(seatIDs: [rig.calibration.seats[0].id])
+                XCTFail("still waiting")
+            } catch { XCTAssertEqual(error as? MeasurementInterruption, .outputGone("Second DAC"), "ways: \(error)") }
+            XCTAssertTrue(transport.cancelled)
+        }
+        let rig = try setupRig(rate: 48_000)
+        defer { rig.tearDown() }
+        walkToMeasure(rig)
+        let transport = StuckTransport()
+        transport.cursor = 48_000
+        var now = 0.0
+        rig.microphone.measurementClock = { now += 0.5; return now }
+        transport.whenStarted = { rig.unplugged.uids.insert(Self.second) }
+        let (survey, quietZone) = try survey(rig, log: PassLog(), latency: nil, transport: transport)
+        survey.measureSubPath()
+        for _ in 0..<400 where survey.activity != .idle { try await Task.sleep(nanoseconds: 50_000_000) }
+        XCTAssertEqual(survey.activity, .idle)
+        XCTAssertTrue(survey.message.contains("Second DAC"), survey.message)
+        XCTAssertTrue(transport.cancelled)
+        XCTAssertFalse(quietZone.arm.isArmed)
+    }
+
+    // MARK: G125: the Lab on one device
+
+    /// One device, a two-way Left with nobody's word for its tweeter: the Lab refuses it by name, whole or by itself, shows
+    /// the card and measures once it is named. The same with the flag off.
+    func testTheLabRefusesAnUnnamedDriverOnOneDeviceAndLetsItBeNamedOnTheSpot() async throws {
+        for flag in [true, false] {
+            flags.setEnabled(flag, for: .multiDAC)
+            let rig = try OfflineSetupRig(rate: 48_000, seats: 1)
+            defer { rig.tearDown() }
+            rig.model.outputGroupsEnabled = flag
+            rig.chooseTwoPointOneThroughWizard()
+            XCTAssertNil(rig.engine.activeOutputGroup)
+            var left = try speaker(.twoWay, .left, [ep(Self.first, 0), ep(Self.first, 3)])
+            left.ways[1].role = nil
+            left.ways[0].roleInferred = true
+            let right = try speaker(.fullRange, .right, [ep(Self.first, 1)])
+            try rig.profiles.replaceSelectedSystemSpeakerRouting(SpeakerRoutingConfiguration(speakers: [
+                left, right, speaker(.subwoofer, .sub, [ep(Self.first, 2)]),
+            ]))
+            let label = "flag \(flag)"
+            XCTAssertEqual(rig.profiles.labUnnamedDrivers.map(\.wayID), left.ways.map(\.id), label)
+            XCTAssertEqual(rig.profiles.unnamedGroupDrivers, [], label)
+            let log = PlayLog(), lab = lab(rig, log)
+            for wanted in [wayProtocol(left.ways[1].id), wayProtocol(left.ways[0].id), wholeProtocol(.frontLeft)] {
+                try lab.startNewSession(protocols: [wanted])
+                XCTAssertThrowsError(try lab.beginNextMeasurement(), label) {
+                    let reason = $0.localizedDescription
+                    XCTAssertTrue(reason.contains("The driver type of \(left.name)"), "\(label): \(reason)")
+                }
+                XCTAssertNotNil(lab.lastErrorDescription, label)
+            }
+            XCTAssertTrue(log.delegated.isEmpty && log.protected.isEmpty, "\(label): nothing was played")
+            // A speaker with a known driver is swept as before.
+            try lab.startNewSession(protocols: [wholeProtocol(.frontRight)])
+            try lab.beginNextMeasurement()
+            XCTAssertEqual(log.delegated, [1], label)
+            lab.cancelMeasurement()
+
+            for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {
+                let page = HostedPage(labPage(rig), size: size)
+                let before = page.drawnControls.count
+                assertFits(page, size, label)
+                XCTAssertGreaterThan(before, 3, label)
+            }
+            let drivers = rig.profiles.labUnnamedDrivers
+            try rig.profiles.nameDriver(drivers[0], as: .woofer)
+            try rig.profiles.nameDriver(drivers[1], as: .tweeter)
+            XCTAssertEqual(rig.profiles.labUnnamedDrivers, [], label)
+            try lab.startNewSession(protocols: [wayProtocol(left.ways[1].id)])
+            try lab.beginNextMeasurement()
+            XCTAssertEqual(log.protected.count, 1, "\(label): in its own band, through its protection")
+            lab.cancelMeasurement()
+            // The left output is a named woofer's now, so an ordinary sweep reaches it as before; never the tweeter's.
+            try lab.startNewSession(protocols: [wholeProtocol(.frontLeft)])
+            try lab.beginNextMeasurement()
+            XCTAssertEqual(log.delegated, [1, 0], label)
+            lab.cancelMeasurement()
+        }
+    }
+
+    private func labPage(_ rig: OfflineSetupRig) -> ProductionSpeakerMeasurementLabWorkspace {
+        ProductionSpeakerMeasurementLabWorkspace(engine: rig.engine, microphone: rig.microphone, profiles: rig.profiles)
+    }
+
+    private func assertFits(_ page: HostedPage, _ size: CGSize, _ label: String) {
+        for frame in page.drawnControls.map(page.frame) + page.controls.map({ page.frame($0.view) }) {
+            XCTAssertGreaterThanOrEqual(frame.minX, 0, "\(label) at \(size)")
+            XCTAssertLessThanOrEqual(frame.maxX, size.width, "\(label) at \(size)")
+        }
+    }
+
+    // MARK: G124: Full setup's Measure step
+
+    func testFullSetupShowsTheDriverTypesAndCanMeasureOnceTheyAreNamed() throws {
+        let rig = try setupRig(rate: 48_000)
+        defer { rig.tearDown() }
+        walkToMeasure(rig)
+        var routing = try XCTUnwrap(rig.engine.speakerRoutingConfiguration)
+        routing.speakers[0].ways[0].role = nil
+        try rig.profiles.replaceSelectedSystemSpeakerRouting(routing)
+        rig.model.prepareMeasure()
+        XCTAssertEqual(rig.profiles.unnamedGroupDrivers.count, 1)
+        XCTAssertTrue(rig.calibration.sources.isEmpty, "nothing can be measured yet")
+        for size in [CGSize(width: 760, height: 900), CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {
+            assertFits(HostedPage(ScrollView { SystemSetupMeasureStep(model: rig.model) }, size: size), size, "measure step")
+        }
+        let page = HostedPage(ScrollView { SystemSetupMeasureStep(model: rig.model) }, size: CGSize(width: 1_280, height: 1_600))
+        let withCard = page.drawnControls.count
+        try rig.profiles.nameDriver(try XCTUnwrap(rig.profiles.unnamedGroupDrivers.first), as: .fullRange)
+        rig.model.prepareMeasure()
+        page.settle()
+        XCTAssertLessThan(page.drawnControls.count, withCard, "the card is gone")
+        XCTAssertFalse(rig.calibration.sources.isEmpty, "the step can measure")
+    }
+
+    // MARK: G121: what cannot be tuned on a group is said before anything is measured
+
+    func testTheTuningPagesSayWhatAGroupCannotDoAndOneDeviceSeesNothingNew() throws {
+        for grouped in [true, false] {
+            let rig = grouped ? try setupRig(rate: 48_000) : try OfflineSetupRig(rate: 48_000, seats: 1)
+            defer { rig.tearDown() }
+            if grouped { walkToMeasure(rig) } else { rig.chooseTwoPointOneThroughWizard() }
+            for width in [1_280.0, 1_920] {
+                let size = CGSize(width: width, height: 7_000)
+                func texts(_ page: HostedPage) -> [String] {
+                    assertFits(page, size, "grouped \(grouped)")
+                    return page.selectableTexts.map(\.text)
+                }
+                for mode in [CalibrationWorkspaceMode.designOnly, .full] {
+                    let page = HostedPage(ProductionMultichannelCalibrationWorkspace(
+                        engine: rig.engine, calibration: rig.calibration, microphone: rig.microphone,
+                        profiles: rig.profiles, mode: mode), size: size)
+                    XCTAssertEqual(
+                        texts(page).contains(ProductionMultichannelCalibrationWorkspace.groupTuningNotice), grouped, "\(mode)")
+                }
+                let lab = HostedPage(labPage(rig), size: size)
+                XCTAssertEqual(texts(lab).contains(ProductionSpeakerMeasurementLabWorkspace.groupAlignmentNotice), grouped)
+                XCTAssertTrue(lab.selectSegment("Advanced"))
+                XCTAssertEqual(texts(lab).contains(ProductionSpeakerMeasurementLabWorkspace.groupDraftNotice), grouped)
+            }
+        }
+    }
+
     // MARK: G51: naming the driver beside the measurement
 
     func testNamingADriverBesideTheMeasurementLetsItBeMeasured() throws {
@@ -868,16 +1363,16 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
                 }
             }
         }
-        try rig.profiles.nameGroupDriver(unnamed[0], as: .fullRange)
+        try rig.profiles.nameDriver(unnamed[0], as: .fullRange)
         XCTAssertThrowsError(try rig.engine.measurementRoutePlan(), "one is still a guess")
-        try rig.profiles.nameGroupDriver(unnamed[1], as: try XCTUnwrap(unnamed[1].suggestion))
+        try rig.profiles.nameDriver(unnamed[1], as: try XCTUnwrap(unnamed[1].suggestion))
         XCTAssertNotNil(try rig.engine.measurementRoutePlan())
         XCTAssertEqual(rig.profiles.unnamedGroupDrivers, [])
         // A tweeter named here is refused for a full-range sweep, not measured.
         var tweeter = try XCTUnwrap(rig.engine.speakerRoutingConfiguration)
         tweeter.speakers[0].ways[0].role = nil
         try rig.profiles.replaceSelectedSystemSpeakerRouting(tweeter)
-        try? rig.profiles.nameGroupDriver(try XCTUnwrap(rig.profiles.unnamedGroupDrivers.first), as: .tweeter)
+        try? rig.profiles.nameDriver(try XCTUnwrap(rig.profiles.unnamedGroupDrivers.first), as: .tweeter)
         XCTAssertThrowsError(try rig.engine.measurementRoutePlan())
 
         flags.setEnabled(false, for: .multiDAC)

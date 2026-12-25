@@ -76,6 +76,32 @@ extension AudioIOEngine {
         return own.map(kept.merged) ?? kept
     }
 
+    /// What a backup carries (E39 S6c, G123): the measured offsets kept for this Mac. The last group starts stay behind:
+    /// they describe this Mac's own starts. nil with nothing measured. The flag does not matter here or in the restore:
+    /// Erase removes the stored offsets either way, so its backup has to hold them.
+    var deviceOffsetsForBackup: DeviceOffsetTable? {
+        guard var table = (masterVolumeStore as? DeviceOffsetPersisting)?.deviceOffsetTable() else { return nil }
+        table.startBaselines = nil
+        return table == DeviceOffsetTable() ? nil : table
+    }
+
+    /// Adds a restored backup's offsets to the ones kept for this Mac; the newer measurement of a pair wins. The next start
+    /// uses them. Values no measurement can give are left out.
+    func restoreDeviceOffsets(fromBackup backup: DeviceOffsetTable?) {
+        guard var table = backup, let store = masterVolumeStore as? DeviceOffsetPersisting else { return }
+        table.startBaselines = nil
+        table.records.removeAll {
+            !$0.residualSeconds.isFinite || abs($0.residualSeconds) > Self.largestRestoredOffsetSeconds
+        }
+        table.aggregateRecords?.removeAll {
+            !$0.offsetSeconds.isFinite || abs($0.offsetSeconds) > Self.largestRestoredOffsetSeconds
+        }
+        store.storeDeviceOffsetTable(store.deviceOffsetTable().map { $0.merged(with: table) } ?? table)
+    }
+
+    /// Far beyond what two output devices can differ by; a file with more was not written by a measurement.
+    private static let largestRestoredOffsetSeconds = 1.0
+
     /// Stores `table` after a measurement or a start check. A group without a profile gets none made for it.
     func commitDeviceOffsets(_ table: DeviceOffsetTable, because reason: StaticString) {
         if let store = deviceOffsetStore {
