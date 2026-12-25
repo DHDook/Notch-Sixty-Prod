@@ -1051,7 +1051,7 @@ final class SetupChangeGapTests: XCTestCase {
             try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(1_500), lowerHighPass: .confirmed)
             XCTAssertEqual(app.engine.speakerRoutingConfiguration, Self.corners(1_500))
             try set(Self.corners(800))  // from the corner the user confirmed
-            try set(Self.corners(6_000))  // up is never asked
+            XCTAssertThrowsError(try set(Self.corners(6_000))) { assertRaise($0, "800 Hz", "6000 Hz") }  // the woofer's side (G116)
         }
     }
 
@@ -1067,7 +1067,7 @@ final class SetupChangeGapTests: XCTestCase {
         try set(Self.corners(1_100), .goingBack)
         XCTAssertThrowsError(try set(Self.corners(600))) { assertAsks($0, "2000 Hz", "600 Hz") }
         // An undone raise is not held against the user.
-        try set(Self.corners(5_000))
+        try set(Self.corners(5_000), .confirmed)
         try set(Self.corners(1_100), .goingBack)
         try set(Self.corners(1_050))
 
@@ -1144,7 +1144,7 @@ final class SetupChangeGapTests: XCTestCase {
             store: ConfigurationSnapshotStore(url: root.appendingPathComponent("snapshots.json")))
         let saved = snapshots.save(named: "Low"), backup = app.profiles.makeBackupSnapshot()
         let before = SpeakersPageEditState.current(engine: app.engine, profiles: app.profiles)
-        func raise() throws { try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(4_000)) }
+        func raise() throws { try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(4_000), lowerHighPass: .confirmed) }
         func isLow(_ what: String) { XCTAssertEqual(app.engine.speakerRoutingConfiguration, Self.corners(1_000), what) }
 
         try raise()
@@ -2253,7 +2253,7 @@ final class SetupChangeGapTests: XCTestCase {
         for failing in ["the start", "the file"] {
             let app = try playingActive(Self.corners(4_000))
             let before = try XCTUnwrap(app.profiles.selectedSystemProfile?.highPassReferences)
-            XCTAssertEqual(Set(before.map(\.peakHz)), [4_000])
+            XCTAssertEqual(Set(before.flatMap { [$0.peakHz, $0.lowPassHz].compactMap { $0 } }), [4_000])
             installStart(app, failing: failing == "the start" ? 1 : 0)
             if failing == "the file" {
                 app.engine.transport.setupWriteObserverForTesting = { if $0 == "profile file" { throw Injected() } }
@@ -2284,7 +2284,7 @@ final class SetupChangeGapTests: XCTestCase {
                 for i in systems.indices where systems[i]["highPassReferences"] != nil {
                     if damaged {
                         var stored = systems[i]["highPassReferences"] as! [[String: Any]]
-                        for j in stored.indices { stored[j]["peakHz"] = -5 }
+                        for j in stored.indices { for key in ["peakHz", "lowPassHz"] where stored[j][key] != nil { stored[j][key] = -5 } }
                         systems[i]["highPassReferences"] = stored
                     } else {
                         systems[i]["highPassReferences"] = nil
@@ -2296,6 +2296,9 @@ final class SetupChangeGapTests: XCTestCase {
             XCTAssertEqual(app.engine.speakerRoutingConfiguration, Self.corners(4_000))
             XCTAssertThrowsError(try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(1_900))) {
                 assertAsks($0, "4000 Hz", "1900 Hz")
+            }
+            XCTAssertThrowsError(try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(8_001))) {
+                assertRaise($0, "4000 Hz", "8001 Hz")
             }
         }
     }
@@ -2328,9 +2331,9 @@ final class SetupChangeGapTests: XCTestCase {
                 XCTAssertEqual(asked.others.filter { $0.kind == .lowPass }.map(\.driver), ["Left Low", "Right Low"])
                 XCTAssertTrue(asked.message.contains("Also without a low-pass: Left Low"), asked.message)
             }
-            // Another corner for a low-pass is no question.
+            // A corner within an octave is no question.
             var moved = Self.active
-            for w in moved.speakers[0].ways.indices { moved.speakers[0].ways[w].lowPass?.cornerHz = 5_000 }
+            for w in moved.speakers[0].ways.indices { moved.speakers[0].ways[w].lowPass?.cornerHz = 4_000 }
             try app.profiles.replaceSelectedSystemSpeakerRouting(moved)
             try app.profiles.replaceSelectedSystemSpeakerRouting(open, lowerHighPass: .confirmed)
             XCTAssertEqual(app.engine.speakerRoutingConfiguration, open)
@@ -2378,5 +2381,204 @@ final class SetupChangeGapTests: XCTestCase {
         var open = sub
         open.speakers[0].ways[0].lowPass = nil
         XCTAssertNil(HighPassLoweringCheck.lowered(from: sub, to: open, references: [:]))
+    }
+
+    // MARK: S6i, G116: a low-pass that goes up by more than an octave
+
+    private func assertRaise(
+        _ error: Error, _ from: String, _ to: String, _ driver: String = "Left Low", file: StaticString = #filePath, line: UInt = #line
+    ) {
+        guard case SpeakerSetupRefusal.highPassLowered(let asked) = error else { return XCTFail("\(error)", file: file, line: line) }
+        XCTAssertEqual(asked.kind, .lowPass, file: file, line: line)
+        XCTAssertFalse(asked.removesFilter, file: file, line: line)
+        XCTAssertEqual(asked.title, "Raise the low-pass?", file: file, line: line)
+        XCTAssertEqual(asked.confirmTitle, "Raise it", file: file, line: line)
+        XCTAssertTrue(asked.message.contains("The low-pass of \(driver) would go from \(from) to \(to)"), asked.message, file: file, line: line)
+    }
+
+    /// `active` with only the low-passes moved.
+    private static func lowPasses(_ hz: Double) -> SpeakerRoutingConfiguration {
+        var routing = active
+        for s in routing.speakers.indices {
+            for w in routing.speakers[s].ways.indices { routing.speakers[s].ways[w].lowPass?.cornerHz = hz }
+        }
+        return routing
+    }
+
+    func testRaisingALowPassByMoreThanAnOctaveIsRefusedUntilConfirmed() throws {
+        for multiDAC in [false, true] {
+            flags.setEnabled(multiDAC, for: .multiDAC)
+            try? FileManager.default.removeItem(at: store)
+            var app = try launch()
+            try app.profiles.replaceSelectedSystemSpeakerRouting(Self.active)
+            let stored = app.profiles.selectedSystemProfile?.state
+            XCTAssertThrowsError(try app.profiles.replaceSelectedSystemSpeakerRouting(Self.lowPasses(4_001))) {
+                assertRaise($0, "2000 Hz", "4001 Hz")
+                XCTAssertTrue($0.localizedDescription.contains("Also with a higher low-pass: Right Low, from 2000 Hz to 4001 Hz"),
+                              $0.localizedDescription)
+            }
+            XCTAssertEqual(app.engine.speakerRoutingConfiguration, Self.active)
+            XCTAssertEqual(app.profiles.selectedSystemProfile?.state, stored, "nothing was written")
+            // Two small steps are one large one, over a relaunch and in a copy of the system as well.
+            try app.profiles.replaceSelectedSystemSpeakerRouting(Self.lowPasses(3_000))
+            app = try launch()
+            XCTAssertThrowsError(try app.profiles.replaceSelectedSystemSpeakerRouting(Self.lowPasses(5_000))) {
+                assertRaise($0, "2000 Hz", "5000 Hz")
+            }
+            _ = app.profiles.saveCurrentSystemProfile(named: "Copy")
+            XCTAssertThrowsError(try app.profiles.replaceSelectedSystemSpeakerRouting(Self.lowPasses(5_000))) {
+                assertRaise($0, "2000 Hz", "5000 Hz")
+            }
+            // The confirmed corner is the reference from then on.
+            try app.profiles.replaceSelectedSystemSpeakerRouting(Self.lowPasses(5_000), lowerHighPass: .confirmed)
+            app = try launch()
+            try app.profiles.replaceSelectedSystemSpeakerRouting(Self.lowPasses(9_000))
+            XCTAssertThrowsError(try app.profiles.replaceSelectedSystemSpeakerRouting(Self.lowPasses(10_001))) {
+                assertRaise($0, "5000 Hz", "10001 Hz")
+            }
+            try app.profiles.replaceSelectedSystemSpeakerRouting(Self.lowPasses(1_000))  // down is never asked
+        }
+    }
+
+    /// Undo, redo, a snapshot, a switch and a setup restore are not asked, and none of them counts as the user's answer.
+    func testGoingBackToAHigherLowPassIsNotAskedAndIsNoAnswer() async throws {
+        let app = try launch()
+        func set(_ hz: Double, _ consent: HighPassConsent = .ask) throws {
+            try app.profiles.replaceSelectedSystemSpeakerRouting(Self.lowPasses(hz), lowerHighPass: consent)
+        }
+        try set(2_000)
+        try set(3_800)
+        try set(2_000, .goingBack)
+        try set(3_800, .goingBack)
+        XCTAssertThrowsError(try set(4_500)) { assertRaise($0, "2000 Hz", "4500 Hz") }
+        // A lower corner that was undone is not held against the user.
+        try set(500)
+        try set(3_800, .goingBack)
+        try set(3_900)
+
+        try app.profiles.replaceSelectedSystemSpeakerRouting(Self.lowPasses(9_000), lowerHighPass: .confirmed)
+        let snapshots = ConfigurationSnapshotService(
+            engine: app.engine, profiles: app.profiles,
+            store: ConfigurationSnapshotStore(url: root.appendingPathComponent("snapshots.json")))
+        let saved = snapshots.save(named: "High")
+        let high = SpeakersPageEditState.current(engine: app.engine, profiles: app.profiles)
+        func isHigh(_ what: String) { XCTAssertEqual(app.engine.speakerRoutingConfiguration, Self.lowPasses(9_000), what) }
+        try set(1_000)
+        try SpeakersPageEditState.apply(high, engine: app.engine, profiles: app.profiles)
+        isHigh("undo")
+        try set(1_000)
+        try snapshots.restore(saved.id)
+        isHigh("snapshot")
+        try set(1_000)
+        let restored = await app.profiles.commit(Self.change { $0.routing = .captured(Self.lowPasses(9_000)) }, intent: .restore)
+        XCTAssertEqual(restored.outcome, .committed)
+        isHigh("undo of a setup change")
+    }
+
+    /// A setup change asks too, one answer covers it, and a change that fails leaves the reference of before.
+    func testACommittedChangeAsksAboutARaisedLowPassAndAFailedOneKeepsTheReference() async throws {
+        let app = try playingActive(Self.active)
+        let before = app.profiles.selectedSystemProfile?.highPassReferences
+        let change = Self.change {
+            $0.group = .captured(Self.group(["dac", "third"]))
+            $0.routing = .captured(Self.lowPasses(6_000))
+        }
+        let asked = await app.profiles.commit(change)
+        guard case .refused(let reason) = asked.outcome else { return XCTFail("\(asked.outcome)") }
+        XCTAssertTrue(reason.contains("2000 Hz") && reason.contains("6000 Hz"), reason)
+        installStart(app, failing: 1)
+        let failed = await app.profiles.commit(change, lowersHighPass: true)
+        XCTAssertNotEqual(failed.outcome, .committed)
+        XCTAssertEqual(app.engine.speakerRoutingConfiguration, Self.active)
+        XCTAssertEqual(app.profiles.selectedSystemProfile?.highPassReferences, before)
+        installStart(app)
+        let confirmed = await app.profiles.commit(change, lowersHighPass: true)
+        XCTAssertEqual(confirmed.outcome, .committed)
+        XCTAssertEqual(Set(app.profiles.selectedSystemProfile?.highPassReferences?.compactMap(\.lowPassHz) ?? []), [6_000])
+    }
+
+    /// The reference follows a woofer to another output; another kind of driver starts afresh; a subwoofer is not asked.
+    func testTheLowPassReferenceFollowsTheDriver() throws {
+        func ask(_ old: SpeakerRoutingConfiguration, _ new: SpeakerRoutingConfiguration, _ references: HighPassReferences = [:]) -> HighPassLowering? {
+            HighPassLoweringCheck.lowered(from: old, to: new, references: references)
+        }
+        func low(_ routing: SpeakerRoutingConfiguration) throws -> Int {
+            try XCTUnwrap(routing.speakers[0].ways.firstIndex { $0.lowPass != nil })
+        }
+        var moved = Self.active
+        let w = try low(moved)
+        moved.speakers[0].ways[w].endpoint = Self.ep("dac", 6)
+        moved.speakers[0].ways[w].lowPass?.cornerHz = 3_500
+        var references = HighPassLoweringCheck.updated([:], from: nil, to: Self.active, consent: .ask)
+        XCTAssertNil(ask(Self.active, moved, references))
+        references = HighPassLoweringCheck.updated(references, from: Self.active, to: moved, consent: .ask)
+        var higher = moved
+        higher.speakers[0].ways[w].lowPass?.cornerHz = 5_000
+        XCTAssertEqual(ask(moved, higher, references)?.fromHz, 2_000)
+        references = HighPassLoweringCheck.updated(references, from: moved, to: higher, consent: .confirmed)
+        var again = higher
+        again.speakers[0].ways[w].lowPass?.cornerHz = 9_000
+        XCTAssertNil(ask(higher, again, references))
+        // A move and a raise in one change.
+        var both = Self.active
+        both.speakers[0].ways[w].endpoint = Self.ep("dac", 6)
+        both.speakers[0].ways[w].lowPass?.cornerHz = 5_000
+        XCTAssertEqual(ask(Self.active, both)?.toHz, 5_000)
+
+        // Three-way to two-way: the woofer plays higher, the old midrange output gets a tweeter.
+        let ends = [Self.ep("dac", 0), Self.ep("dac", 1), Self.ep("dac", 2)]
+        let three = try XCTUnwrap(SpeakerRoutingTemplate.threeWay.build(mains: [.init(lane: 0, name: "Left", endpoints: ends)], crossoverHz: [400, 3_000]))
+        let two = try XCTUnwrap(SpeakerRoutingTemplate.twoWay.build(mains: [.init(lane: 0, name: "Left", endpoints: Array(ends.prefix(2)))], crossoverHz: [2_000]))
+        let asked = ask(three, two)
+        XCTAssertEqual(asked?.kind, .lowPass)
+        XCTAssertEqual(asked?.fromHz, 400)
+        XCTAssertEqual(asked?.toHz, 2_000)
+        // Back to three ways: the midrange's own corner is new, not a raised one.
+        let back = ask(two, three)
+        XCTAssertEqual(back?.kind, .highPass, "the old tweeter output plays from 400 Hz")
+        XCTAssertEqual(back?.others, [])
+        // A midrange counts, and a drop of its tweeter's corner in the same change is asked with it.
+        var wide = three
+        for i in wide.speakers[0].ways.indices {
+            if wide.speakers[0].ways[i].highPass != nil, wide.speakers[0].ways[i].lowPass != nil { wide.speakers[0].ways[i].lowPass?.cornerHz = 7_000 }
+            if wide.speakers[0].ways[i].highPass != nil, wide.speakers[0].ways[i].lowPass == nil { wide.speakers[0].ways[i].highPass?.cornerHz = 1_000 }
+        }
+        let mixed = ask(three, wide)
+        XCTAssertEqual(mixed?.kind, .highPass)
+        XCTAssertTrue(mixed?.message.contains("Also with a higher low-pass: ") == true, mixed?.message ?? "nil")
+        XCTAssertEqual(mixed?.removesFilter, false)
+
+        var sub = Self.active
+        sub.speakers[0].source = RoutingSource(kind: .sub, index: 0)
+        var subHigher = sub
+        subHigher.speakers[0].ways[w].lowPass?.cornerHz = 9_000
+        XCTAssertNil(ask(sub, subHigher))
+    }
+
+    /// Another role for a while, or a removal that was undone, does not reset the reference.
+    func testARoleChangeOrAnUndoneRemovalKeepsTheLowPassReference() throws {
+        func tweeter(_ hz: Double) -> SpeakerRoutingConfiguration {
+            var routing = Self.lowPasses(hz)
+            for s in routing.speakers.indices {
+                for w in routing.speakers[s].ways.indices where routing.speakers[s].ways[w].lowPass != nil { routing.speakers[s].ways[w].role = .tweeter }
+            }
+            return routing
+        }
+        var references: HighPassReferences = [:]
+        let steps = [Self.lowPasses(2_000), tweeter(2_000), tweeter(9_000)]
+        references = HighPassLoweringCheck.updated(references, from: nil, to: steps[0], consent: .ask)
+        for (old, new) in zip(steps, steps.dropFirst()) {
+            references = HighPassLoweringCheck.updated(references, from: old, to: new, consent: .ask)
+        }
+        XCTAssertEqual(HighPassLoweringCheck.lowered(from: steps[2], to: Self.lowPasses(9_000), references: references)?.fromHz, 2_000)
+
+        var open = Self.lowPasses(3_500)
+        for s in open.speakers.indices { for w in open.speakers[s].ways.indices { open.speakers[s].ways[w].lowPass = nil } }
+        references = HighPassLoweringCheck.updated([:], from: nil, to: Self.lowPasses(2_000), consent: .ask)
+        references = HighPassLoweringCheck.updated(references, from: Self.lowPasses(2_000), to: Self.lowPasses(3_500), consent: .ask)
+        references = HighPassLoweringCheck.updated(references, from: Self.lowPasses(3_500), to: open, consent: .confirmed)
+        XCTAssertNil(HighPassLoweringCheck.lowered(from: open, to: Self.lowPasses(9_000), references: references), "a new filter is no raise")
+        references = HighPassLoweringCheck.updated(references, from: open, to: Self.lowPasses(3_500), consent: .goingBack)
+        XCTAssertEqual(HighPassLoweringCheck.lowered(from: Self.lowPasses(3_500), to: Self.lowPasses(5_000), references: references)?.fromHz, 2_000)
     }
 }

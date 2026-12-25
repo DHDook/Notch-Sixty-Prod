@@ -6,15 +6,16 @@ import Foundation
 // was in use, so they are never asked. Launch, a system switch (a click, a shortcut or the control API), a snapshot and a
 // backup restore load a stored system through `applySystemEngineState` and are not asked either.
 //
-// S6i: the same question covers a woofer or midrange that would lose its low-pass (G113), and Full setup's move to another
-// device that leaves an active crossover behind (G114, owner 24 Dec 2026).
+// S6i: the same question covers a woofer or midrange that would lose its low-pass (G113) or get one more than an octave
+// higher (G116, owner 24 Dec 2026), and Full setup's move to another device that leaves an active crossover behind (G114,
+// owner 24 Dec 2026).
 
 /// One driver whose filter a change takes away or lowers, as the question the user answers.
 struct HighPassLowering: Codable, Equatable, Sendable {
     enum Kind: Codable, Equatable, Sendable {
         /// A tweeter's high-pass would go down by more than an octave.
         case highPass
-        /// A woofer or midrange would play without its low-pass; `fromHz` is the corner it has now.
+        /// A woofer's or midrange's low-pass would go up by more than an octave, to `toHz`, or away (nil).
         case lowPass
         /// The speakers would move from one device to another, where the crossover does not go with them.
         case crossover(from: String, to: String)
@@ -23,7 +24,7 @@ struct HighPassLowering: Codable, Equatable, Sendable {
     var kind = Kind.highPass
     var driver: String
     var fromHz: Double
-    /// nil: it would have no high-pass at all.
+    /// nil: it would have no such filter at all.
     var toHz: Double?
     /// The other drivers the same change touches: one answer covers them all, so all are named.
     var others: [HighPassLowering] = []
@@ -37,7 +38,7 @@ struct HighPassLowering: Codable, Equatable, Sendable {
     var title: String {
         switch kind {
         case .highPass: "Lower the tweeter's high-pass?"
-        case .lowPass: "Remove the low-pass?"
+        case .lowPass: toHz == nil ? "Remove the low-pass?" : "Raise the low-pass?"
         case .crossover: "Play without the crossover?"
         }
     }
@@ -45,7 +46,7 @@ struct HighPassLowering: Codable, Equatable, Sendable {
     var confirmTitle: String {
         switch kind {
         case .highPass: "Lower it"
-        case .lowPass: "Remove it"
+        case .lowPass: toHz == nil ? "Remove it" : "Raise it"
         case .crossover: "Play without it"
         }
     }
@@ -58,7 +59,7 @@ struct HighPassLowering: Codable, Equatable, Sendable {
 
     var message: String {
         var text = own
-        let lowered = others.filter { $0.kind == .highPass }, open = others.filter { $0.kind == .lowPass }
+        let lowered = others.filter { $0.kind == .highPass }, open = others.filter { $0.kind == .lowPass && $0.toHz == nil }
         if !lowered.isEmpty {
             text += " Also lowered: " + lowered.map {
                 "\($0.driver), from \(Self.text($0.fromHz)) to \($0.toHz.map(Self.text) ?? "none")"
@@ -68,6 +69,10 @@ struct HighPassLowering: Codable, Equatable, Sendable {
             text += " Also without a low-pass: " + open.map { "\($0.driver), \(Self.text($0.fromHz)) now" }
                 .joined(separator: "; ") + "."
         }
+        let raised = others.filter { $0.kind == .lowPass }.compactMap { one in
+            one.toHz.map { "\(one.driver), from \(Self.text(one.fromHz)) to \(Self.text($0))" }
+        }
+        if !raised.isEmpty { text += " Also with a higher low-pass: " + raised.joined(separator: "; ") + "." }
         return text
     }
 
@@ -76,6 +81,11 @@ struct HighPassLowering: Codable, Equatable, Sendable {
         switch kind {
         case .highPass: break
         case .lowPass:
+            if let toHz {
+                return "The low-pass of \(driver) would go from \(from) to \(Self.text(toHz)), more than an octave higher, so"
+                    + " it would also get high frequencies meant for another driver. That can sound harsh and can strain the"
+                    + " driver."
+            }
             return "\(driver) has a low-pass at \(from) now and would play without one, so it would also get the high frequencies"
                 + " meant for another driver. That can sound harsh and can strain the driver."
         case .crossover(let old, let new):
@@ -94,33 +104,57 @@ struct HighPassLowering: Codable, Equatable, Sendable {
     static func text(_ hz: Double) -> String { "\(Int(hz.rounded()).formatted(.number.grouping(.never))) Hz" }
 }
 
-/// What a tweeter output is compared with. It outlasts a change of the way's role or its removal, so neither resets it.
-struct HighPassReference: Equatable, Sendable {
-    /// The highest corner since the user last confirmed: several small steps cannot do what one large step may not.
-    var peakHz: Double
+/// What one filter corner of an output is compared with. It outlasts a change of the way's role or its removal, so neither
+/// resets it.
+struct CornerReference: Equatable, Sendable {
+    /// The corner furthest on the safe side since the user last confirmed: several small steps cannot do what one large step
+    /// may not. nil once a confirmed change took the filter away.
+    var safestHz: Double?
     /// The corner the last change left, nil for none. Another one means something else (a switch, a restore) set it since.
     var lastHz: Double?
-    /// The peak that went with each corner, for an undo or redo back to it.
-    var peaks: [Double: Double] = [:]
+    /// The safest corner that went with each corner, for an undo or redo back to it.
+    var history: [Double: Double] = [:]
 }
 
-/// The part of a reference that outlasts a relaunch (G106). `peaks` serves an undo of this run of the app only; without it
-/// a step back is compared with the higher corner, so it asks rather more often.
+struct HighPassReference: Equatable, Sendable {
+    /// A tweeter's high-pass; the safe side is up.
+    var highPass = CornerReference()
+    /// G116: a woofer's or midrange's low-pass; the safe side is down.
+    var lowPass = CornerReference()
+}
+
+/// The part of a reference that outlasts a relaunch (G106). `history` serves an undo of this run of the app only; without
+/// it a step back is compared with the safer corner, so it asks rather more often.
 struct StoredHighPassReference: Codable, Equatable, Sendable {
     var output: PhysicalOutputEndpoint
-    var peakHz: Double
+    var peakHz: Double?
     var lastHz: Double?
+    /// G116: the same for the low-pass, with the lowest corner.
+    var lowPassHz: Double?
+    var lastLowPassHz: Double?
 
     static func stored(_ references: HighPassReferences) -> [StoredHighPassReference] {
-        references.map { StoredHighPassReference(output: $0.key, peakHz: $0.value.peakHz, lastHz: $0.value.lastHz) }
-            .sorted { ($0.output.deviceUID, $0.output.channelIndex) < ($1.output.deviceUID, $1.output.channelIndex) }
+        references.compactMap { output, one in
+            let high = one.highPass.safestHz, low = one.lowPass.safestHz
+            guard high != nil || low != nil else { return nil }
+            return StoredHighPassReference(
+                output: output, peakHz: high, lastHz: high == nil ? nil : one.highPass.lastHz,
+                lowPassHz: low, lastLowPassHz: low == nil ? nil : one.lowPass.lastHz)
+        }
+        .sorted { ($0.output.deviceUID, $0.output.channelIndex) < ($1.output.deviceUID, $1.output.channelIndex) }
     }
 
     /// Values a damaged file could hold are left out: they would make every later step ask, or none.
     static func references(_ stored: [StoredHighPassReference]) -> HighPassReferences {
+        func corner(_ hz: Double?, _ last: Double?) -> CornerReference {
+            guard let hz, hz.isFinite, hz > 0 else { return CornerReference() }
+            return CornerReference(safestHz: hz, lastHz: last)
+        }
         var result: HighPassReferences = [:]
-        for one in stored where one.peakHz.isFinite && one.peakHz > 0 {
-            result[one.output] = HighPassReference(peakHz: one.peakHz, lastHz: one.lastHz)
+        for one in stored {
+            let reference = HighPassReference(
+                highPass: corner(one.peakHz, one.lastHz), lowPass: corner(one.lowPassHz, one.lastLowPassHz))
+            if reference != HighPassReference() { result[one.output] = reference }
         }
         return result
     }
@@ -137,6 +171,8 @@ enum HighPassLoweringCheck {
         var lowPassHz: Double?
         /// A subwoofer without its low-pass is the bass switch's matter: its lane is low-passed there.
         var isSubwoofer: Bool
+        /// A woofer, a midrange or a full-range way: the drivers whose low-pass counts.
+        var countsLowPass: Bool { !isTweeter && !isSubwoofer }
     }
 
     private static func drivers(_ routing: SpeakerRoutingConfiguration?) -> [PhysicalOutputEndpoint: Driver] {
@@ -152,8 +188,15 @@ enum HighPassLoweringCheck {
     /// The corner a change of this output is compared with, or nil when it was no tweeter before.
     private static func peak(_ driver: Driver?, _ reference: HighPassReference?) -> Double? {
         let own = driver?.isTweeter == true ? driver?.hz : nil
-        guard let reference, reference.lastHz == driver?.hz else { return own }
-        return max(reference.peakHz, own ?? 0)
+        guard let reference = reference?.highPass, reference.lastHz == driver?.hz else { return own }
+        return [reference.safestHz, own].compactMap { $0 }.max()
+    }
+
+    /// The same for the low-pass, or nil when it was no woofer or midrange with one before.
+    private static func floor(_ driver: Driver?, _ reference: HighPassReference?) -> Double? {
+        let own = driver?.countsLowPass == true ? driver?.lowPassHz : nil
+        guard let reference = reference?.lowPass, reference.lastHz == driver?.lowPassHz else { return own }
+        return [reference.safestHz, own].compactMap { $0 }.min()
     }
 
     /// The outputs `new` lowers by more than an octave, each with the corner it is compared with: one that was a tweeter
@@ -179,7 +222,7 @@ enum HighPassLoweringCheck {
     private static func withoutLowPass(
         _ before: [PhysicalOutputEndpoint: Driver], _ after: [PhysicalOutputEndpoint: Driver],
         _ new: SpeakerRoutingConfiguration?
-    ) -> [HighPassLowering] {
+    ) -> [(output: PhysicalOutputEndpoint, lowering: HighPassLowering)] {
         let on = new?.enabled == true, fed = Set(on ? new?.matrix.map(\.output) ?? [] : [])
         return before.sorted { ($0.key.deviceUID, $0.key.channelIndex) < ($1.key.deviceUID, $1.key.channelIndex) }
             .compactMap { output, was in
@@ -189,11 +232,37 @@ enum HighPassLoweringCheck {
                 let opensOutput = owner.map { $0.way != was.way && $0.lowPassHz == nil && $0.hz == nil }
                     ?? (!on || fed.contains(output))
                 guard losesOwn || opensOutput else { return nil }
-                return HighPassLowering(kind: .lowPass, driver: was.name, fromHz: from)
+                return (output, HighPassLowering(kind: .lowPass, driver: was.name, fromHz: from))
             }
     }
 
-    /// The tweeter that goes down furthest, with the others and the drivers that lose their low-pass, or nil.
+    /// Whether the driver on an output is another kind now, so its earlier low-pass says nothing about it: a tweeter, or a
+    /// high-passed way where a woofer was.
+    private static func isAnotherKind(_ was: Driver?, _ owner: Driver) -> Bool {
+        guard let was, was.way != owner.way else { return false }
+        return owner.isTweeter || owner.hz != nil && was.hz == nil
+    }
+
+    /// G116: the outputs whose driver, a woofer or midrange before or again now, gets a low-pass more than an octave above
+    /// the corner it is compared with. It is followed to another output. One that loses its low-pass is in `withoutLowPass`.
+    private static func raised(
+        _ before: [PhysicalOutputEndpoint: Driver], _ after: [PhysicalOutputEndpoint: Driver], _ references: HighPassReferences
+    ) -> [PhysicalOutputEndpoint: (name: String, from: Double, to: Double)] {
+        var raised: [PhysicalOutputEndpoint: (name: String, from: Double, to: Double)] = [:]
+        for output in Set(before.keys).union(references.keys) {
+            let was = before[output], owner = after[output]
+            guard let from = floor(was, references[output]) else { continue }
+            var now: [Double?] = []
+            if was?.countsLowPass == true, let way = was?.way { now.append(after.values.first { $0.way == way }?.lowPassHz) }
+            if let owner, owner.countsLowPass, !isAnotherKind(was, owner) { now.append(owner.lowPassHz) }
+            guard let to = now.compactMap({ $0 }).max(), to > from * 2 else { continue }
+            raised[output] = ((was?.countsLowPass == true ? was?.name : owner?.name) ?? "The driver", from, to)
+        }
+        return raised
+    }
+
+    /// The tweeter that goes down furthest, with the others and the drivers that lose their low-pass or get a much higher
+    /// one, or nil.
     static func lowered(
         from old: SpeakerRoutingConfiguration?, to new: SpeakerRoutingConfiguration?, references: HighPassReferences
     ) -> HighPassLowering? {
@@ -206,7 +275,12 @@ enum HighPassLoweringCheck {
             let name = was?.isTweeter == true ? was?.name : owner?.name
             found.append((ratio, HighPassLowering(driver: name ?? "The tweeter", fromHz: from, toHz: to)))
         }
-        var open = withoutLowPass(before, after, new)
+        let without = withoutLowPass(before, after, new), opened = Set(without.map(\.output))
+        let higher = raised(before, after, references).filter { !opened.contains($0.key) }
+            .sorted { ($0.key.deviceUID, $0.key.channelIndex) < ($1.key.deviceUID, $1.key.channelIndex) }
+        var open = without.map(\.lowering) + higher.map {
+            HighPassLowering(kind: .lowPass, driver: $0.value.name, fromHz: $0.value.from, toHz: $0.value.to)
+        }
         guard let worst = found.indices.max(by: { found[$0].ratio < found[$1].ratio }) else {
             guard !open.isEmpty else { return nil }
             var result = open.removeFirst()
@@ -225,28 +299,51 @@ enum HighPassLoweringCheck {
         consent: HighPassConsent
     ) -> HighPassReferences {
         let before = drivers(old), after = drivers(new)
-        let confirmed = consent == .confirmed ? asked(before, after, new, references) : [:]
+        let confirms = consent == .confirmed
+        let lowered = confirms ? Set(asked(before, after, new, references).keys) : []
+        let raised = confirms ? Set(raised(before, after, references).keys) : []
+        let opened = confirms ? Set(withoutLowPass(before, after, new).map(\.output)) : []
         var result: HighPassReferences = [:]
         for output in Set(before.keys).union(after.keys).union(references.keys) {
-            let owner = after[output], own = owner?.isTweeter == true ? owner?.hz : nil
-            let earlier = peak(before[output], references[output])
-            var peaks = references[output]?.peaks ?? [:]
-            if let earlier, let was = before[output]?.hz { peaks[was] = earlier }
-            var next = [earlier, own].compactMap { $0 }.max()
-            switch consent {
-            case .ask: break
-            case .confirmed: if confirmed[output] != nil { next = own }
-            case .goingBack: if let hz = owner?.hz, let had = peaks[hz] { next = had }
-            }
-            guard let next else { continue }
-            if let hz = owner?.hz { peaks[hz] = next }
-            result[output] = HighPassReference(peakHz: next, lastHz: owner?.hz, peaks: peaks)
+            let was = before[output], owner = after[output], reference = references[output]
+            var next = HighPassReference()
+            next.highPass = moved(
+                reference?.highPass, was: was?.hz, earlier: peak(was, reference), now: owner?.hz,
+                own: owner?.isTweeter == true ? owner?.hz : nil, confirmed: lowered.contains(output), consent) { max($0, $1) }
+
+            // The low-pass reference goes along with a way that moves to another output.
+            let old = owner.flatMap { way in before.first { $0.key != output && $0.value.way == way.way } }
+            let brought = old.flatMap { floor($0.value, references[$0.key]) }
+            let stays = owner.map { !isAnotherKind(was, $0) } ?? true
+            let here = stays ? floor(was, reference) : nil
+            let isConfirmed = [output, old?.key].compactMap { $0 }.contains { raised.contains($0) || opened.contains($0) }
+            next.lowPass = moved(
+                reference?.lowPass, was: was?.lowPassHz, earlier: [here, brought].compactMap { $0 }.min(), now: owner?.lowPassHz,
+                own: owner?.countsLowPass == true ? owner?.lowPassHz : nil, confirmed: isConfirmed, consent) { min($0, $1) }
+            if next != HighPassReference() { result[output] = next }
         }
         return result
     }
+
+    private static func moved(
+        _ reference: CornerReference?, was: Double?, earlier: Double?, now: Double?, own: Double?, confirmed: Bool,
+        _ consent: HighPassConsent, safer: (Double, Double) -> Double
+    ) -> CornerReference {
+        var history = reference?.history ?? [:]
+        if let earlier, let was { history[was] = earlier }
+        var next = earlier.map { earlier in own.map { safer(earlier, $0) } ?? earlier } ?? own
+        switch consent {
+        case .ask: break
+        case .confirmed: if confirmed { next = own }
+        case .goingBack: if let now, let had = history[now] { next = had }
+        }
+        guard let next else { return CornerReference(history: history) }
+        if let now { history[now] = next }
+        return CornerReference(safestHz: next, lastHz: now, history: history)
+    }
 }
 
-/// Whether a routing change may lower a tweeter's high-pass by more than an octave.
+/// Whether a routing change may lower a tweeter's high-pass, or raise a woofer's or midrange's low-pass, by more than an octave.
 enum HighPassConsent: Equatable, Sendable {
     /// Refused until the user confirms.
     case ask

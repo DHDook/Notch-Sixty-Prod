@@ -512,7 +512,8 @@ struct SystemSetupEarlierSetup: Codable, Equatable, Sendable {
 
     static let maximumPlayed = 4
 
-    /// Adds what plays now, before the run changes it.
+    /// Adds what plays now, before the run changes it. The last setup on each device always stays, so a run that comes back
+    /// to it never takes an older one for it.
     mutating func notePlayed(_ setup: SpeakerSetupState) {
         var kept = SpeakerSetupState()
         kept.arrangement = setup.arrangement
@@ -520,7 +521,12 @@ struct SystemSetupEarlierSetup: Codable, Equatable, Sendable {
         kept.outputDeviceProfile = setup.outputDeviceProfile
         kept.stereoAlignment = setup.stereoAlignment
         kept.selectedOutputUID = setup.selectedOutputUID
-        played = Array(([kept] + (played ?? []).filter { $0 != kept }).prefix(Self.maximumPlayed))
+        var seen = Set<String>()
+        played = ([kept] + (played ?? []).filter { $0 != kept }).enumerated().filter { index, one in
+            let isLast = !one.playedDeviceUIDs.isSubset(of: seen)
+            seen.formUnion(one.playedDeviceUIDs)
+            return isLast || index < Self.maximumPlayed
+        }.map(\.element)
     }
 }
 

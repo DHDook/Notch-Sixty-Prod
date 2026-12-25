@@ -32,8 +32,10 @@ enum SpeakerSetupRefusal: Error, Equatable, Sendable, LocalizedError {
     case changeRunning
     /// A driver behind a crossover or high-pass would play without it. `speaker` reads like "Left tweeter".
     case crossoverLost(speaker: String)
-    /// A tweeter's high-pass goes down by more than an octave, a driver loses its low-pass or Full setup leaves a crossover
-    /// behind, and the user has not confirmed it (G87, G113, G114).
+    /// Full setup comes back to `device`, whose driver had a crossover earlier in the run, and it would not have it now.
+    case earlierCrossoverLost(speaker: String, device: String)
+    /// A tweeter's high-pass goes down or another driver's low-pass goes up by more than an octave, a driver loses its
+    /// low-pass or Full setup leaves a crossover behind, and the user has not confirmed it (G87, G113, G114, G116).
     case highPassLowered(HighPassLowering)
     case deviceNotConnected(String)
     case tooFewChannels(device: String, needed: Int, available: Int)
@@ -52,6 +54,10 @@ enum SpeakerSetupRefusal: Error, Equatable, Sendable, LocalizedError {
             return "Another change to the speaker setup is still running. Wait for it to finish."
         case .crossoverLost(let speaker):
             return "\(speaker) would play without its crossover. Change that speaker's wiring first."
+        case .earlierCrossoverLost(let speaker, let device):
+            return "\(speaker) played through a crossover on \(device) before and would play without its crossover here."
+                + " Go back to the speakers you used then, choose other devices, or cancel the setup to get your earlier"
+                + " speakers back. Nothing was changed."
         case .highPassLowered(let lowering):
             return lowering.refusal
         case .deviceNotConnected(let device):

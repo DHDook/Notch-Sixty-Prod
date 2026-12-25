@@ -92,7 +92,7 @@ extension SystemSetupFlowModel {
         persistSession()
     }
 
-    /// The user confirmed the question about the tweeter's high-pass (G87) or the crossover that stays behind (G114).
+    /// The user confirmed the question about the tweeter's high-pass (G87), a low-pass (G116) or the crossover that stays behind (G114).
     func confirmLowering() {
         let confirmed = askedLowering
         pendingLowering = nil
@@ -153,8 +153,8 @@ extension SystemSetupFlowModel {
             throw error
         }
         let write: SpeakerSetupWrite
-        // The crossover answer says nothing about a high-pass: that is still refused.
-        let lowers = confirmed.map { $0.kind == .highPass } ?? false
+        // The crossover answer says nothing about a high-pass or a low-pass: those are still refused.
+        let lowers = confirmed.map { if case .crossover = $0.kind { false } else { true } } ?? false
         do { write = try profiles.writeSetup(change.target, lowersHighPass: lowers) } catch {
             earlierSetup = earlier
             flow.choices.confirmedLowering = answered

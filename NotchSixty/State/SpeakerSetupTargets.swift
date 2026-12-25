@@ -40,7 +40,7 @@ enum SpeakerSetupTargets {
         var oneDeviceRouting = liveRouting
         if group != nil { oneDeviceRouting = nil } else if !staysPut, let device {
             oneDeviceRouting = keptRouting(
-                on: device, live: liveRouting, earlier: earlier?.routing.value ?? nil,
+                on: device, live: liveRouting, earlier: lastSetup(onlyOn: device, before)?.routing.value ?? nil,
                 before: selected == device ? [] : before, leavesGroup: leavesGroup, arrangement: arrangement)
         }
         // Q15, G37: the devices of a group are left for one without the crossover, so its speakers would get everything.
@@ -63,7 +63,8 @@ enum SpeakerSetupTargets {
         target.stereoAlignment = .captured(compiled.stereoAlignment)
         let routing = try group == nil ? oneDeviceRouting : levels.keeping(in: compiled.speakerRouting, layout)
         target.routing = .captured(routing)
-        try requireEarlierFilters(before, live: live, routing: routing, arrangement: compiled, group: group, device: device)
+        try requireEarlierFilters(
+            before, live: live, routing: routing, arrangement: compiled, group: group, device: device, names)
         var bass = state.bassManagement
         var profile = state.outputDeviceProfile
         if group == nil, routing?.enabled != true { profile = try levels.keeping(in: profile) }
@@ -85,7 +86,7 @@ enum SpeakerSetupTargets {
     /// now knows nothing about. Judged for each device that does not play now, with the last setup of this run on it.
     private static func requireEarlierFilters(
         _ before: [SpeakerSetupState], live: SpeakerSetupState, routing: SpeakerRoutingConfiguration?,
-        arrangement: CompiledArrangement, group: OutputGroup?, device: String?
+        arrangement: CompiledArrangement, group: OutputGroup?, device: String?, _ names: [String: String]
     ) throws {
         var target = SpeakerSetupState()
         target.routing = .captured(routing)
@@ -93,8 +94,7 @@ enum SpeakerSetupTargets {
         target.group = .captured(group)
         target.selectedOutputUID = .captured(device)
         for uid in Set(SpeakerSetupPlanner.devicesInUse(target)).subtracting(SpeakerSetupPlanner.devicesInUse(live)).sorted() {
-            guard var had = before.first(where: { SpeakerSetupPlanner.devicesInUse($0).contains(uid) })?.routing.value ?? nil,
-                  had.enabled else { continue }
+            guard var had = lastSetup(on: uid, before)?.routing.value ?? nil, had.enabled else { continue }
             let owners = SpeakerSetupPlanner.owners(had)
             for index in had.speakers.indices {
                 had.speakers[index].ways.removeAll { $0.endpoint.deviceUID != uid || owners[$0.endpoint]?.1.id != $0.id }
@@ -103,11 +103,25 @@ enum SpeakerSetupTargets {
             had.matrix = []
             var from = SpeakerSetupState()
             from.routing = .captured(had)
-            try SpeakerSetupPlanner.checkCrossoverKept(from: from, target: target)
+            let device = names[uid] ?? "the other device"
+            do { try SpeakerSetupPlanner.checkCrossoverKept(from: from, target: target) } catch
+                SpeakerSetupRefusal.crossoverLost(let speaker) {
+                throw SpeakerSetupRefusal.earlierCrossoverLost(speaker: speaker, device: device)
+            }
             if let lowered = HighPassLoweringCheck.lowered(from: had, to: routing, references: [:]) {
-                throw SpeakerSetupRefusal.crossoverLost(speaker: lowered.driver)
+                throw SpeakerSetupRefusal.earlierCrossoverLost(speaker: lowered.driver, device: device)
             }
         }
+    }
+
+    /// The newest of the run's earlier setups that played on a device. An older one says nothing: the user changed it since.
+    private static func lastSetup(on uid: String, _ before: [SpeakerSetupState]) -> SpeakerSetupState? {
+        before.first { $0.playedDeviceUIDs.contains(uid) }
+    }
+
+    /// The same for a device that played alone, when a group is left for it.
+    private static func lastSetup(onlyOn uid: String, _ before: [SpeakerSetupState]) -> SpeakerSetupState? {
+        before.first { $0.playedDeviceUIDs == [uid] }
     }
 
     /// G114: the speakers that play move to other outputs and their crossover does not. nil when a filtered output plays on:
@@ -134,7 +148,7 @@ enum SpeakerSetupTargets {
     }
 
     /// The routing one device keeps: the one that plays, or, when a group is left, the one from before it, or, when the run
-    /// comes back to a device, the one it had there (`before`, newest first). A routing with an
+    /// comes back to a device, the last one it had there, if that has a crossover (`before`, newest first). A routing with an
     /// output on another device cannot stay. The setup change then refuses when an output that plays on would lose its filters
     /// (G37); leaving a group for one without its crossover is refused on any device (Q15).
     private static func keptRouting(
@@ -147,10 +161,9 @@ enum SpeakerSetupTargets {
         // Without a crossover the group's own routing is only how a group plays; one device does not need it.
         let hasCrossover = live?.speakers.contains { $0.ways.count > 1 } == true
         var candidates = leavesGroup ? [earlier] : [live]
-        if !leavesGroup {
-            candidates = before.map { $0.routing.value ?? nil }.filter {
-                $0.map { $0.enabled && fits($0) && SpeakerSetupPlanner.filteredDriver(in: $0) != nil } ?? false
-            } + candidates
+        if !leavesGroup, let last = lastSetup(on: uid, before)?.routing.value ?? nil, last.enabled, fits(last),
+           SpeakerSetupPlanner.filteredDriver(in: last) != nil {
+            candidates.insert(last, at: 0)
         }
         if leavesGroup, hasCrossover { candidates.append(live) }
         // A crossover that is left behind (G114) still leaves its limiters: they may protect the speakers that play on.

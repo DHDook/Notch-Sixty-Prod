@@ -1312,7 +1312,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
             state.group = .captured(OutputGroup(members: ["dac", "other"].map {
                 OutputGroupMember(deviceUID: $0, detectedChannelCount: 8, channelsInUse: 8) }, leaderUID: "dac"))
             state.routing = .captured(Self.twoWay(crossover: 4_000))
-            let raised = await app.profiles.commit(state)
+            let raised = await app.profiles.commit(state, lowersHighPass: true)  // the woofers go up as far (G116)
             XCTAssertEqual(raised.outcome, .committed)
             let before = seen(app)
             app.model.next()
@@ -1707,6 +1707,152 @@ final class E39SetupChangeFlowTests: XCTestCase {
         XCTAssertEqual(app.model.step, .topology)
         XCTAssertTrue(app.model.message?.contains("without its crossover") == true, app.model.message ?? "")
         XCTAssertEqual(seen(app), before)
+        app.model.cancel()
+    }
+
+    private func go(to uid: String, _ app: App, _ label: String) async {
+        app.model.open(.output)
+        for other in (app.model.outputGroup?.deviceUIDs ?? []) where other != uid { app.model.removeOutputDevice(uid: other) }
+        app.model.chooseOutput(uid: uid)
+        app.model.chooseChannelCount(2)
+        app.model.next()
+        app.model.next()
+        if app.model.pendingLowering != nil {
+            app.model.pendingLowering = nil
+            app.model.confirmLowering()
+        }
+        await settled(app, label)
+    }
+
+    /// Several round trips, with a refused group in between: the crossover comes back every time, and Cancel ends it.
+    func testSeveralRoundTripsBringTheCrossoverBackEveryTime() async throws {
+        let app = try launch()
+        let first = try await movedToOther(app, limiter: true, "trips")
+        for (trip, away) in ["third", "other", "third", "other", "third"].enumerated() {
+            await go(to: "dac", app, "trip \(trip)")
+            XCTAssertEqual(app.model.step, .microphone, "trip \(trip): \(app.model.message ?? "")")
+            XCTAssertEqual(Self.wiring(app.engine.speakerRoutingConfiguration), Self.wiring(first), "trip \(trip)")
+            await go(to: away, app, "trip \(trip) away")
+            XCTAssertEqual(app.engine.selectedOutputDevice?.uid, away, "trip \(trip): \(app.model.message ?? "")")
+            guard trip % 2 == 0 else { continue }
+            let before = seen(app)
+            app.model.open(.output)
+            app.model.addOutputDevice(uid: "dac")
+            app.model.setOutputLeader(uid: "dac")
+            app.model.next()
+            app.model.chooseBass(.dspToSubOutputs)
+            app.model.next()
+            await settled(app, "trip \(trip) group")
+            XCTAssertTrue(app.model.message?.contains("without its crossover") == true, "trip \(trip): \(app.model.message ?? "")")
+            XCTAssertTrue(app.model.message?.contains("cancel the setup") == true, "the way forward")
+            XCTAssertEqual(seen(app), before, "trip \(trip)")
+        }
+        await go(to: "dac", app, "the way forward")
+        XCTAssertEqual(app.model.step, .microphone, app.model.message ?? "")
+        XCTAssertEqual(Self.wiring(app.engine.speakerRoutingConfiguration), Self.wiring(first))
+        app.model.cancel()
+        await settled(app, "cancel")
+        XCTAssertEqual(app.engine.speakerRoutingConfiguration, first)
+    }
+
+    /// The user changes the first device's crossover, or takes it away, while the run is open. That choice is what comes back,
+    /// by way of any number of other devices or of a group; the crossover from before the run is not.
+    func testANewerChoiceOnADeviceIsNotReplacedByItsOlderCrossover() async throws {
+        for removes in [false, true] {
+            for detour in [["other"], ["other", "third", "fourth", "fifth", "sixth"], ["group"]] where removes || detour != ["group"] {
+                try reset()
+                let label = "removes \(removes), \(detour)"
+                let app = try launch(devices: ["dac", "other", "third", "fourth", "fifth", "sixth"])
+                let first = try await movedToOther(app, label)
+                await go(to: "dac", app, label)
+                XCTAssertEqual(Self.wiring(app.engine.speakerRoutingConfiguration), Self.wiring(first), label)
+                let newer: SpeakerRoutingConfiguration? = removes ? nil : Self.twoWay(crossover: 3_000)
+                try app.profiles.replaceSelectedSystemSpeakerRouting(newer, lowerHighPass: .confirmed)
+                for uid in detour {
+                    if uid == "group" {
+                        app.model.open(.output)
+                        app.model.addOutputDevice(uid: "other")
+                        app.model.next()
+                        app.model.next()
+                        await settled(app, label)
+                        XCTAssertNotNil(app.engine.activeOutputGroup, "\(label): \(app.model.message ?? "")")
+                    } else {
+                        await go(to: uid, app, label)
+                        XCTAssertEqual(app.engine.selectedOutputDevice?.uid, uid, "\(label): \(app.model.message ?? "")")
+                    }
+                }
+                await go(to: "dac", app, label)
+                XCTAssertEqual(app.model.step, .microphone, "\(label): \(app.model.message ?? "")")
+                XCTAssertEqual(app.engine.selectedOutputDevice?.uid, "dac", label)
+                if removes {
+                    XCTAssertNil(app.engine.speakerRoutingConfiguration.flatMap { SpeakerSetupPlanner.filteredDriver(in: $0) }, label)
+                } else {
+                    XCTAssertEqual(Self.wiring(app.engine.speakerRoutingConfiguration), Self.wiring(newer), label)
+                }
+                app.model.cancel()
+                await settled(app, label)
+                XCTAssertEqual(app.engine.speakerRoutingConfiguration, first, "\(label): Cancel goes back to before the run")
+            }
+        }
+    }
+
+    /// Coming back fails at each write: the other device plays on as it did, and never the first one without its crossover.
+    func testComingBackThatFailsAnywhereLeavesNoTweeterWithoutItsCrossover() async throws {
+        var index = 0, count = 1
+        while index <= count {
+            try reset()
+            let app = try launch()
+            let first = try await movedToOther(app, "failing")
+            app.model.open(.output)
+            app.model.chooseOutput(uid: "dac")
+            app.model.next()
+            if index == 0 {
+                count = writes(app) { app.model.next() }
+                XCTAssertGreaterThan(count, 0)
+                index += 1
+                continue
+            }
+            let before = seen(app)
+            let name = failing(index - 1, app) { app.model.next() }
+            await settled(app, name)
+            let live = seen(app)
+            let playsFirst = app.engine.selectedOutputDevice?.uid == "dac"
+            if playsFirst {
+                XCTAssertEqual(Self.wiring(app.engine.speakerRoutingConfiguration), Self.wiring(first), name)
+            } else {
+                XCTAssertEqual(live, before, name)
+            }
+            index += 1
+            app.model.cancel()
+            await settled(app, name)
+            XCTAssertEqual(app.engine.speakerRoutingConfiguration, first, name)
+        }
+    }
+
+    /// G116 in Full setup: a much higher low-pass is asked like a much lower high-pass, and the answer is enough.
+    func testFullSetupAsksBeforeALowPassGoesUpAlot() async throws {
+        let app = try launch()
+        func routing(_ hz: Double) -> SpeakerRoutingConfiguration {
+            var routing = Self.twoWay(crossover: 4_000)
+            for s in routing.speakers.indices { for w in routing.speakers[s].ways.indices { routing.speakers[s].ways[w].lowPass?.cornerHz = hz } }
+            return routing
+        }
+        try app.profiles.replaceSelectedSystemSpeakerRouting(routing(4_000))
+        choose(.oneDevice, app, "G116")
+        var state = SpeakerSetupState()
+        state.group = .captured(Self.group(["dac", "other"]))
+        state.routing = .captured(routing(1_000))
+        let lower = await app.profiles.commit(state)
+        XCTAssertEqual(lower.outcome, .committed)
+        let before = seen(app)
+        app.model.next()
+        XCTAssertEqual(app.model.pendingLowering?.title, "Raise the low-pass?", app.model.message ?? "")
+        XCTAssertEqual(seen(app), before, "nothing before the answer")
+        app.model.pendingLowering = nil
+        app.model.confirmLowering()
+        await settled(app, "G116")
+        XCTAssertEqual(app.model.step, .microphone, app.model.message ?? "")
+        XCTAssertEqual(Self.wiring(app.engine.speakerRoutingConfiguration), Self.wiring(routing(4_000)))
         app.model.cancel()
     }
 
