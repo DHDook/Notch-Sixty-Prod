@@ -1,6 +1,8 @@
 // E6 S12a: behaviour of the CLEANUP stage at the eight standard rates: DC removal, infrasonic attenuation, mains notch
 // depth, live parameter posting (enable edge, retune continuity), detector readback, validation, and the 26 parameter
 // layout. Kernel parity is in test_cleanup_parity.c.
+#include "snapshot.hpp"
+
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -263,9 +265,33 @@ void detectorHearsOnlyTheMainsRange(double rate) {
         check(detect(rate, mains, {{mains, 0.0001}}).confidence == 0.0f, "below the floor", rate);
     }
 }
+
+// E38 S50 (G196): two graphs of one latency that go over at different moments (an EQ edit): each keeps what the reader heard of it.
+void countsOfTwoGraphs() {
+    n60::HeldCount live{}, next{};
+    live.begin();
+    next.begin();
+    live.all += 100;
+    uint64_t given = live.take(nullptr);
+    next.hear(live, true);
+    next.all += 50;
+    given += live.take(&next);
+    check(given == 150, "an over that only the new graph plays counts", (double)given);
+    // The later graph: what the other one counted is not new when it comes, the rest is.
+    next.follow(live);
+    next.begin();
+    check(next.take(nullptr) == 0 && next.given == 0, "nothing ahead", 0);
+    next.given = 30;
+    next.all += 20;
+    check(next.take(nullptr) == 0, "the rest of the burst", 0);
+    next.begin();  // another change starts meanwhile: 10 are still to come
+    next.all += 25;
+    check(next.take(nullptr) == 15, "and what goes beyond it", 0);
+}
 }  // namespace
 
 int main() {
+    countsOfTwoGraphs();
     trackerRule();
     const double rates[] = {44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000};
     for (double rate : rates) {

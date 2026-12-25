@@ -3256,7 +3256,8 @@ bool coversProtectionLane(const StageRec &r, uint32_t lane) {
 void holdProtectionReadings(SnapHeader *h, const StageRec &r, bool hold) N60_RT_NONBLOCKING {
     ProtShared &s = *reinterpret_cast<ProtShared *>(sharedState(h, r));
     s.hold = hold ? 1u : 0u;
-    s.events.begin();
+    if (hold) s.events.begin();
+    else s.events.clear();
     for (uint32_t k = 0; k < r.laneCount; ++k) {
         ProtLane &p = *reinterpret_cast<ProtLane *>(laneState(h, r, k));
         for (float &v : p.held) v = 0.0f;
@@ -3279,8 +3280,8 @@ void commitNewProtectionLanes(SnapHeader *next, const StageRec &r, const StageRe
     }
 }
 
-void hearProtectionReadings(SnapHeader *live, const StageRec &was, SnapHeader *next, const StageRec &r) N60_RT_NONBLOCKING {
-    reinterpret_cast<ProtShared *>(sharedState(next, r))->events.hear(reinterpret_cast<const ProtShared *>(sharedState(live, was))->events);
+void hearProtectionReadings(SnapHeader *live, const StageRec &was, SnapHeader *next, const StageRec &r, bool sameLatency) N60_RT_NONBLOCKING {
+    reinterpret_cast<ProtShared *>(sharedState(next, r))->events.hear(reinterpret_cast<ProtShared *>(sharedState(live, was))->events, sameLatency);
 }
 
 uint64_t foldProtectionReadings(SnapHeader *from, const StageRec &src, SnapHeader *to, const StageRec &dst) N60_RT_NONBLOCKING {
@@ -3288,7 +3289,8 @@ uint64_t foldProtectionReadings(SnapHeader *from, const StageRec &src, SnapHeade
     ProtShared &b = *reinterpret_cast<ProtShared *>(sharedState(to, dst));
     const uint32_t events = a.clamps.exchange(0u, std::memory_order_relaxed);
     if (events != 0) b.clamps.fetch_add(events, std::memory_order_relaxed);
-    uint64_t moved = sizeof(uint32_t);
+    b.events.follow(a.events);
+    uint64_t moved = sizeof(uint32_t) + sizeof(uint64_t);
     for (uint32_t k = 0; k < dst.laneCount; ++k) {
         ProtLane *la = protLaneAt(from, &src, laneOf(dst, k));
         if (la == nullptr) continue;

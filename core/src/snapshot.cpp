@@ -1076,7 +1076,8 @@ void holdReadings(SnapHeader *h, bool hold) N60_RT_NONBLOCKING {
             MeterLane &m = *reinterpret_cast<MeterLane *>(laneState(h, t[i], l));
             m.hold = hold ? 1u : 0u;
             m.heldPeak = 0.0f;
-            m.overs.begin();
+            if (hold) m.overs.begin();
+            else m.overs.clear();
         }
     }
 }
@@ -1120,19 +1121,28 @@ void commitReadings(SnapHeader *live, SnapHeader *next, bool nextHeard) N60_RT_N
     }
 }
 
-void hearReadings(SnapHeader *live, SnapHeader *next) N60_RT_NONBLOCKING {
+void settleReadings(SnapHeader *h) N60_RT_NONBLOCKING {
+    const StageRec *t = stages(h);
+    for (uint32_t i = 0; i < h->stageCount; ++i) {
+        if (t[i].kind == N60_STAGE_PROTECTION) commitProtectionReadings(h, t[i], h, nullptr, false);
+        if (!isMeter(t[i])) continue;
+        for (uint32_t l = 0; l < t[i].laneCount; ++l) commitMeter(*reinterpret_cast<MeterLane *>(laneState(h, t[i], l)), nullptr, false);
+    }
+}
+
+void hearReadings(SnapHeader *live, SnapHeader *next, bool sameLatency) N60_RT_NONBLOCKING {
     const StageRec *t = stages(next);
     for (uint32_t i = 0; i < next->stageCount; ++i) {
         if (!keepsReadings(t[i])) continue;
         const StageRec *was = sameStage(live, t[i]);
         if (was == nullptr) continue;
         if (!isMeter(t[i])) {
-            hearProtectionReadings(live, *was, next, t[i]);
+            hearProtectionReadings(live, *was, next, t[i], sameLatency);
             continue;
         }
         for (uint32_t l = 0; l < t[i].laneCount; ++l) {
-            const MeterLane *a = meterAt(live, was, t[i].laneFirst + l);
-            if (a != nullptr) reinterpret_cast<MeterLane *>(laneState(next, t[i], l))->overs.hear(a->overs);
+            MeterLane *a = meterAt(live, was, t[i].laneFirst + l);
+            if (a != nullptr) reinterpret_cast<MeterLane *>(laneState(next, t[i], l))->overs.hear(a->overs, sameLatency);
         }
     }
 }
@@ -1156,7 +1166,8 @@ uint64_t foldReadings(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING {
             atomicMaxFloat(b.peakBits, bitsToFloat(a->peakBits.exchange(0, std::memory_order_relaxed)));
             const uint64_t over = a->overRange.exchange(0, std::memory_order_relaxed);
             if (over != 0) b.overRange.fetch_add(over, std::memory_order_relaxed);
-            moved += sizeof(uint32_t) + sizeof(uint64_t);
+            b.overs.follow(a->overs);
+            moved += sizeof(uint32_t) + 2 * sizeof(uint64_t);
         }
     }
     return moved;

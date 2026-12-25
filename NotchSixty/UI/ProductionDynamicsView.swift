@@ -96,7 +96,7 @@ struct ProductionDynamicsView: View {
         .onChange(of: undoManager.map(ObjectIdentifier.init)) { _, _ in configureHistory() }
         .onChange(of: engine.dynamicsConfiguration) { _, _ in history.observeLiveChange() }
         .onDisappear {
-            history.clear()
+            history.detach()
             if let grAttachment { GainReductionMonitor.shared(for: engine).detach(grAttachment) }
             grAttachment = nil
         }
@@ -836,8 +836,7 @@ struct ProductionDynamicsView: View {
                     mainsDetectionMessage = nil
                     Task { @MainActor in
                         do {
-                            let applied = try await engine.detectMainsHumOnce()
-                            history.observeEdit { _, _ in ("Detect Mains Hum", nil) }  // before the page sees the change
+                            let applied = try await Self.detectMainsHum(engine: engine, history: history)
                             mainsDetectionMessage = applied ? "Detected frequency applied." : "No stable mains tone detected."
                         } catch {
                             mainsDetectionMessage = error.localizedDescription
@@ -1273,6 +1272,14 @@ struct ProductionDynamicsView: View {
     /// The frequency Continuous Tracking found is not an edit: a retune keeps the steps, and an undo keeps the frequency.
     static func makeHistory() -> EditHistory<DynamicsConfiguration> {
         EditHistory(normalize: { $0.withoutTrackedHum }, adjustRestored: { $0.takingTrackedHum(from: $1) })
+    }
+
+    /// The Detect button: what it finds is one undo step, recorded before the page sees the change. Nothing is recorded when the
+    /// page has gone meanwhile.
+    static func detectMainsHum(engine: AudioIOEngine, history: EditHistory<DynamicsConfiguration>) async throws -> Bool {
+        let applied = try await engine.detectMainsHumOnce()
+        history.observeEdit { _, _ in ("Detect Mains Hum", nil) }
+        return applied
     }
 
     private func configureHistory() {

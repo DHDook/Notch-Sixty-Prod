@@ -26,7 +26,7 @@
 //    than a block and no rounding error builds up. The droop in the mains range (0.1 to 0.2 dB) is divided out per bin.
 //    The tone energy fraction is against the energy of every sample ahead of the filter, so a loud tone outside the
 //    mains range leaves no confidence for what is left of it. Only the detector hears the filter: no latency, no change
-//    to the sound. Cost: four additions and two multiplications per frame while the detector is on, measured
+//    to the sound. Cost: five additions and two multiplications per frame while the detector is on, measured
 //    on an Apple M4 performance core as 0.007 % of the core more at 48 kHz and 0.05 % at 384 kHz (0.018 % and 0.14 % in all).
 //
 // Realtime documentation (docs/REALTIME_RULES.md), for runCleanup:
@@ -39,7 +39,8 @@
 //  - channels: a stereo pair (laneA, laneB), as the kernel, or one lane (laneA == laneB, ABI v29: the centre lane of an
 //    N-channel layout). A single lane runs both channel states on the same input, so its output equals the pair's left.
 //  - reset: a new snapshot starts parked and neutral; enabling a part from parked clears its state and starts its
-//    5 ms bypass mix at 0, as the kernel does. State is not carried across a rebuild (ledger).
+//    5 ms bypass mix at 0, as the kernel does. A rebuild carries it when the rate and the settings that shape it are the same
+//    (cleanupCarry).
 #include "stages_cleanup.hpp"
 
 #include "simd/simd.hpp"

@@ -118,6 +118,7 @@ struct n60_graph {
     uint32_t phase = 0;  // 0 idle, 1 warming, 2 fading
     uint32_t warmLeft = 0;
     uint32_t fadePos = 0;
+    uint32_t readingsLeft = 0;  // frames for which the last rebuild's readings still settle (snapshot.hpp, settleReadings)
     bool fadeLinear = false;  // law of the rebuild in progress, decided at adoption
     uint32_t ancStages = 0;
     uint32_t mimoStages = 0;  // MIMO treatment stages muted by the rebuild in progress
@@ -353,6 +354,8 @@ void adopt(n60_graph *g) {
     if (next->fadeFrames == 0 && !deferred) {
         settleDenoiser(g, g->current, next);
         handOnReadings(g, next);
+        if (g->readingsLeft != 0) n60::releaseReadings(next);
+        g->readingsLeft = 0;
         retireSnapshot(g, g->current);
         g->current = next;
         g->liveSnap.store(next, std::memory_order_release);
@@ -361,6 +364,7 @@ void adopt(n60_graph *g) {
         return;
     }
     g->incoming = next;
+    g->readingsLeft = 0;
     n60::beginReadings(g->current, next);  // E38 S50 (G196)
     g->fadeLinear = fadesLinearly(g->current, next);
     const uint32_t latency = n60::snapshotLatency(next);
@@ -386,18 +390,21 @@ void adopt(n60_graph *g) {
 
 void finishRebuild(n60_graph *g, uint32_t result) {
     // result: 1 completed (incoming becomes live), 2 refused for CPU budget, 3 cancelled on non-finite output.
+    // Refused: the new graph was never heard, so nothing is counted ahead.
+    const uint32_t was = n60::snapshotLatency(g->current), now = n60::snapshotLatency(g->incoming);
+    g->readingsLeft = result == 2 ? 0u : std::max(was, now) - std::min(was, now);
     if (result == 1) {
         settleDenoiser(g, g->current, g->incoming);
         handOnReadings(g, g->incoming);
         retireSnapshot(g, g->current);
         g->current = g->incoming;
-        n60::releaseReadings(g->current);
+        if (g->readingsLeft == 0) n60::releaseReadings(g->current);
         g->liveSnap.store(g->current, std::memory_order_release);
         g->liveEpoch.store(g->current->epoch, std::memory_order_release);
         g->latency.store(n60::snapshotLatency(g->current), std::memory_order_relaxed);
         g->rbCompleted.fetch_add(1, std::memory_order_relaxed);
     } else {
-        n60::releaseReadings(g->current);
+        if (g->readingsLeft == 0) n60::releaseReadings(g->current);
         g->failedEpoch.store(g->incoming->epoch, std::memory_order_release);  // before the retire is visible
         retireSnapshot(g, g->incoming);
         (result == 2 ? g->rbRefused : g->rbCancelled).fetch_add(1, std::memory_order_relaxed);
@@ -466,6 +473,14 @@ bool allFinite(const float *p, uint32_t n) {
         if (!std::isfinite(p[i])) return false;
     }
     return true;
+}
+
+// Realtime thread, after a block outside a rebuild.
+void settleBlock(n60_graph *g, uint32_t frames) N60_RT_NONBLOCKING {
+    if (g->readingsLeft == 0) return;
+    n60::settleReadings(g->current);
+    g->readingsLeft -= std::min(g->readingsLeft, frames);
+    if (g->readingsLeft == 0) n60::releaseReadings(g->current);
 }
 
 // Realtime thread: one block while a rebuild is in flight. `out` holds the pre-stage lanes.
@@ -537,7 +552,7 @@ void rebuildBlock(n60_graph *g, float *const *out, uint32_t frames) {
                 }
             }
             g->phase = 2;
-            n60::hearReadings(g->current, g->incoming);
+            n60::hearReadings(g->current, g->incoming, n60::snapshotLatency(g->current) == n60::snapshotLatency(g->incoming));
             g->rbState.store(2, std::memory_order_release);
         }
         return;
@@ -922,10 +937,12 @@ n60_status n60_graph_process(n60_graph *g, const float *const *in, float *const 
     }
     if (g->idleOn) {
         n60::runSnapshotIdle(g->current, out, frames, g->sanitised);  // exact-zero lanes; meters and taps only
+        settleBlock(g, frames);
         g->idleBlocks.store(g->idleBlocks.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     } else {
         if (g->incoming == nullptr) {
             n60::runSnapshot(g->current, out, frames, g->sanitised, false, &g->jobs);
+            settleBlock(g, frames);
         } else {
             rebuildBlock(g, out, frames);
         }

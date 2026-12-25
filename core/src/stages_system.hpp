@@ -74,7 +74,7 @@ uint64_t systemRiderCarry(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING;
 void holdProtectionReadings(SnapHeader *h, const StageRec &r, bool hold) N60_RT_NONBLOCKING;
 void commitProtectionReadings(SnapHeader *h, const StageRec &r, SnapHeader *other, const StageRec *same, bool otherHeard) N60_RT_NONBLOCKING;
 void commitNewProtectionLanes(SnapHeader *next, const StageRec &r, const StageRec &was) N60_RT_NONBLOCKING;
-void hearProtectionReadings(SnapHeader *live, const StageRec &was, SnapHeader *next, const StageRec &r) N60_RT_NONBLOCKING;
+void hearProtectionReadings(SnapHeader *live, const StageRec &was, SnapHeader *next, const StageRec &r, bool sameLatency) N60_RT_NONBLOCKING;
 uint64_t foldProtectionReadings(SnapHeader *from, const StageRec &src, SnapHeader *to, const StageRec &dst) N60_RT_NONBLOCKING;
 
 // Control thread. ABI v70: the gain and state of a PAUSE_GATE stage; false for an id that is not one.

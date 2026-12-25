@@ -1364,8 +1364,8 @@ n60_status n60_graph_post_params(n60_graph *graph, const n60_param_record *recor
  * is all, during the fade a peak is the larger of the two and a count is not added up twice. So each peak, over-range sample
  * and hard-limit event is returned once, whether the replacement completes, is refused or is cancelled. The same holds for
  * n60_graph_read_over_range and for the true peaks, deepest reductions and hard-limit events of PROTECTION stages in
- * n60_graph_read_dynamics. When the new snapshot has more latency, a peak that both play in the fade is heard twice and
- * may be read twice. rms and the values "at the end of the last block" are the newest snapshot's alone. */
+ * n60_graph_read_dynamics. When the two snapshots differ in latency, a peak that both play is heard twice and may
+ * be read twice; counts are not. rms and the values "at the end of the last block" are the newest snapshot's alone. */
 n60_status n60_graph_read_meter(n60_graph *graph, uint32_t stageId, uint32_t lane, float *peak, float *rms);
 
 /* ===== ABI v8 (E6 S8c): dynamics, true-peak and over-range readbacks ===========================

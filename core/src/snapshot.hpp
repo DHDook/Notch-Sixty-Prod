@@ -203,26 +203,36 @@ uint64_t carryInputOvers(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING;
 // such reading is kept in one place only, so a read, a cancel and the hand-over can neither repeat nor lose one:
 //  - `beginReadings` (a rebuild starts): both graphs hold back what they measure, block by block;
 //  - `commitReadings` (after both rendered a block): what was heard goes to the live graph's readings. While the new one only
-//    warms up that is the live one's own; during the fade it is the larger peak and the larger of the two counts since the start
-//    (both count the same programme). A stage or lane that only one of them has keeps its own;
-//  - `hearReadings` (the fade starts): what the new graph counted unheard no longer counts;
-//  - `releaseReadings`: the graph that stays measures for itself again;
-//  - `foldReadings` (just before the outgoing graph retires, also without a fade): what is still unread moves to its successor.
-// Same stage id, kind and lane only. A graph with more latency plays a peak later: during the fade that is heard, and read, again.
+//    warms up that is the live one's own; during the fade it is the larger peak and the larger of the two counts (both count the
+//    same programme). A stage or lane that only one of them has keeps its own;
+//  - `hearReadings` (the fade starts): what the new graph counted unheard no longer counts. With the same latency both counts
+//    start here; otherwise (`sameLatency` false) the later graph still has to play what the other one already counted;
+//  - `foldReadings` (just before the outgoing graph retires, also without a fade): what is still unread moves to its successor;
+//  - `settleReadings`: for as many frames as the two latencies differ, the graph that stays plays again what was already counted
+//    in the other, so after each block only what goes beyond that is new;
+//  - `releaseReadings`: the graph that stays measures for itself again.
+// Same stage id, kind and lane only. Peaks are not settled: with different latencies a peak that both play is read again when it
+// is heard again, which a peak-hold meter does not show.
 // All bounded, no allocation, no lock, sound untouched, any rate and channel count, no latency; the control thread may read either
 // graph meanwhile. A new snapshot starts with nothing held. `foldReadings` returns the bytes moved.
 void beginReadings(SnapHeader *live, SnapHeader *next) N60_RT_NONBLOCKING;
 void commitReadings(SnapHeader *live, SnapHeader *next, bool nextHeard) N60_RT_NONBLOCKING;
-void hearReadings(SnapHeader *live, SnapHeader *next) N60_RT_NONBLOCKING;
+void hearReadings(SnapHeader *live, SnapHeader *next, bool sameLatency) N60_RT_NONBLOCKING;
+void settleReadings(SnapHeader *h) N60_RT_NONBLOCKING;
 void releaseReadings(SnapHeader *h) N60_RT_NONBLOCKING;
 uint64_t foldReadings(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING;
 
 // Realtime thread. One event count of a stage across a rebuild: everything counted, where that stood when the rebuild began, and
-// how much since then has been handed to the readers.
+// how much since then has been handed to the readers. `given` is ahead of `since()` while the graph still has to play what was counted
+// in the other one; a new rebuild keeps that much.
 struct HeldCount {
     uint64_t all, base, given;
-    void begin() { base = all; given = 0; }
     uint64_t since() const { return all - base; }
+    void clear() { base = all; given = 0; }
+    void begin() {
+        given -= std::min(given, since());
+        base = all;
+    }
     // What is new since the last call, of this count and (when the other graph is heard too) the other's.
     uint64_t take(const HeldCount *other) {
         const uint64_t total = other != nullptr ? std::max(since(), other->since()) : since();
@@ -230,7 +240,12 @@ struct HeldCount {
         given += fresh;
         return fresh;
     }
-    void hear(const HeldCount &live) { base = all - std::min(since(), live.since()); }
+    void hear(HeldCount &live, bool sameLatency) {
+        if (sameLatency) live.begin();
+        base = all - std::min(since(), live.since());
+    }
+    // `was` retires and this count goes on.
+    void follow(const HeldCount &was) { given = was.given; }
 };
 
 // Non-negative floats order like their bit patterns, so a peak-hold is an atomic max on the bits. The realtime

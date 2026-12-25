@@ -716,14 +716,13 @@ final class RiderReleaseTests: XCTestCase {
             try edit(rig) { $0.compressor.ratio = 6 }
             history.record(before: before, after: engine.dynamicsConfiguration, name: "Ratio", coalesceKey: nil)
 
-            let detecting = Task { try await engine.detectMainsHumOnce() }
+            let detecting = Task { try await ProductionDynamicsView.detectMainsHum(engine: engine, history: history) }
             while !engine.mainsHumTracker.held { await Task.yield() }
             history.observeLiveChange()  // the page sees the switch that Detect borrows
             XCTAssertTrue(undo.canUndo, "tracking \(tracking)")
             try play(rig.host, rate: 48_000, seconds: 2.2, amplitude: 0.08, tone: 61.5)
             let applied = try await detecting.value
             XCTAssertTrue(applied)
-            history.observeEdit { _, _ in ("Detect Mains Hum", nil) }
             history.observeLiveChange()
             XCTAssertEqual(undo.undoActionName, "Detect Mains Hum")
             let detected = notch()
@@ -744,6 +743,25 @@ final class RiderReleaseTests: XCTestCase {
             undo.undo()
             XCTAssertEqual(engine.dynamicsConfiguration.compressor.ratio, before.compressor.ratio)
         }
+    }
+
+    /// The page went away while Detect was listening: the frequency is applied, and no undo step turns up on another page.
+    func testDetectRecordsNothingOnceThePageHasGone() async throws {
+        let rig = try trackingRig(48_000, .hz60), engine = rig.engine
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        let history = ProductionDynamicsView.makeHistory()
+        history.configure(
+            undoManager: undo, live: { engine.dynamicsConfigurationAsEdited }, apply: { try engine.replaceDynamicsConfiguration($0) })
+        let detecting = Task { try await ProductionDynamicsView.detectMainsHum(engine: engine, history: history) }
+        while !engine.mainsHumTracker.held { await Task.yield() }
+        try play(rig.host, rate: 48_000, seconds: 2.2, amplitude: 0.08, tone: 61.5)
+        history.detach()
+        let applied = try await detecting.value
+        XCTAssertTrue(applied)
+        XCTAssertEqual(engine.dynamicsConfiguration.mainsNotch.fundamentalHz, 61.5, accuracy: 0.35)
+        XCTAssertFalse(undo.canUndo)
+        XCTAssertEqual(history.undoCount, 0)
     }
 
     // MARK: Level meters and multiband per reader (E38 S48, G186)
