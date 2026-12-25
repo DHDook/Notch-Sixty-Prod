@@ -686,7 +686,7 @@ static void testDenoiser(double rate) {
 
 /* E38 S49 (G192): what the outgoing graph plays from the publish to the end of its fade reaches the next read, once.
  * A lane reads 1.5 over 100 samples at a chosen moment; everything else is 0.25. */
-static uint64_t gBurstAt;
+static uint64_t gBurstAt, gSecondAt = UINT64_MAX;
 static float lateBurst(uint32_t lane, uint64_t i, double rate, const double *arg) {
     (void)lane; (void)rate; (void)arg;
     return (i >= gBurstAt && i < gBurstAt + 100) ? 1.5f : 0.25f;
@@ -789,6 +789,221 @@ static void testReadingsAcrossARebuild(double rate) {
     }
 }
 
+/* E38 S50 (G196): a reader that asks in every block while graphs replace one another gets each peak, over and hard-limit event
+ * exactly once, wherever in the change the burst plays. */
+static uint64_t gNanAt;
+static float burstThenNan(uint32_t lane, uint64_t i, double rate, const double *arg) {
+    if (i >= gSecondAt && i - gSecondAt < 100) return 1.5f;
+    return i == gNanAt && lane == 2 ? NAN : lateBurst(lane, i, rate, arg);
+}
+static void testReadingsOnceDuringARebuild(double rate) {
+    const float on[7] = {1, -1, 20, 50, 1, 0, 1};
+    const float unity = 1.0f;
+    const n60_stage_desc in = stage(N60_STAGE_METER_IN, 2, N60_LANE_ALL, 0, NULL, 0), clean = stage(N60_STAGE_SANITISE, 5, N60_LANE_ALL, 0, NULL, 0),
+                         gain = stage(N60_STAGE_GAIN, 3, N60_LANE_ALL, 0, &unity, 1), prot = stage(N60_STAGE_PROTECTION, 20, 0, 3, on, 7),
+                         last = stage(N60_STAGE_FINAL_METER, 31, N60_LANE_ALL, 0, NULL, 0);
+    /* All three sound the same. `open` has no sanitiser, so a NaN on lane 2, which the limiter does not cover, cancels it. */
+    const n60_stage_desc a[5] = {clean, in, gain, prot, last}, b[4] = {clean, in, prot, last}, open[4] = {in, gain, prot, last};
+    /* How the change ends. chain: b, then a again, posted while the first change runs. */
+    enum { completes, atOnce, refused, cancelled, chain, kinds };
+    /* Blocks from the publish: before it (read only after it), the first ones, and across the warm-up and the 20 ms fade. */
+    const int blocks = (int)(rate * 0.2 / BLOCK) + 8;
+    int fadeSeen = 0, cancelledInFade = 0;
+    for (int kind = 0; kind < kinds; kind++) {
+        uint32_t expected = 0;
+        for (int at = -1; at < 12; at++) {
+            n60_graph *g = build(rate, 3, a, 5);
+            n60_rebuild_options o;
+            memset(&o, 0, sizeof o);
+            o.structSize = sizeof o;
+            o.fadeMs = kind == atOnce ? 0 : 20;
+            o.cpuBudgetPercent = kind == refused ? 1e-6f : 0;
+            CHECK(n60_graph_set_rebuild_options(g, &o) == N60_STATUS_OK, "options");
+            const uint64_t begin = 64 * BLOCK;
+            /* at = 0 ... 11: about every 10 ms, from the warm-up through the fade and past it. */
+            const uint64_t step = (uint64_t)(rate * 0.01) / BLOCK * BLOCK + 37;
+            gNanAt = UINT64_MAX;
+            gBurstAt = at < 0 ? begin - BLOCK + 10 : begin + (uint64_t)at * step + 10;
+            run(g, 3, 0, begin - BLOCK, burstThenNan, rate, NULL);
+            (void)unread(g);
+            run(g, 3, begin - BLOCK, BLOCK, burstThenNan, rate, NULL);
+            republish(g, rate, 3, kind == cancelled ? open : b, 4);
+            /* Cancelled in the warm-up or in the fade: a little after an early burst was read, before a late one. */
+            if (kind == cancelled) gNanAt = begin + (uint64_t)(rate * 0.018) > gBurstAt + 100 + BLOCK ? gBurstAt + 100 + BLOCK : begin + (uint64_t)(rate * 0.018);
+            uint64_t overs = 0;
+            uint32_t clamps = 0;
+            int inPeaks = 0, outPeaks = 0, truePeaks = 0;
+            n60_rebuild_status s;
+            memset(&s, 0, sizeof s);
+            s.structSize = sizeof s;
+            for (int k = 0; k < blocks; k++) {
+                const uint32_t was = s.state;
+                run(g, 3, begin + (uint64_t)k * BLOCK, BLOCK, burstThenNan, rate, NULL);
+                CHECK(n60_graph_get_rebuild_status(g, &s) == N60_STATUS_OK, "status");
+                if (at >= 0 && k == (int)((gBurstAt - begin) / BLOCK)) fadeSeen += s.state == 2;
+                cancelledInFade += kind == cancelled && was == 2 && s.state == 0;
+                if (kind == chain && k == 3) republish(g, rate, 3, a, 5);
+                const Unread u = unread(g);
+                overs += u.overs;
+                clamps += u.clamps;
+                inPeaks += u.inPeak == 1.5f;
+                outPeaks += u.outPeak > 0.8f;
+                truePeaks += u.tpIn == 1.5f;
+                if (k % 7 == 0) n60_graph_collect(g);
+            }
+            CHECK(s.state == 0, "%.0f kind %d burst %d still rebuilding", rate, kind, at);
+            CHECK(kind != refused || s.lastResult == 2, "%.0f burst %d not refused", rate, at);
+            CHECK(kind != cancelled || s.lastResult == 3, "%.0f burst %d not cancelled: %u", rate, at, s.lastResult);
+            CHECK(kind != completes || s.completed == 1, "%.0f burst %d not completed", rate, at);
+            CHECK(kind != chain || s.completed == 2, "%.0f burst %d chain %u", rate, at, (unsigned)s.completed);
+            CHECK(overs == 100, "%.0f kind %d burst %d: %llu overs", rate, kind, at, (unsigned long long)overs);
+            /* A burst over two blocks gives two block peaks; the reader asks once a block. */
+            const int spans = gBurstAt / BLOCK == (gBurstAt + 99) / BLOCK ? 1 : 2;
+            CHECK(inPeaks == spans, "%.0f kind %d burst %d: input peak read %d times, played %d", rate, kind, at, inPeaks, spans);
+            CHECK(truePeaks >= 1 && truePeaks <= spans + 1, "%.0f kind %d burst %d: true peak read %d times", rate, kind, at, truePeaks);
+            CHECK(outPeaks >= 1 && outPeaks <= spans + 1, "%.0f kind %d burst %d: output peak read %d times", rate, kind, at, outPeaks);
+            CHECK(clamps > 0, "%.0f kind %d burst %d: no hard-limit event", rate, kind, at);
+            if (at == -1) expected = clamps;
+            CHECK(clamps <= expected + 1 && clamps + 1 >= expected, "%.0f kind %d burst %d: %u hard-limit events, not %u", rate, kind, at, clamps, expected);
+            n60_graph_retire(g);
+        }
+    }
+    CHECK(fadeSeen > 0 && cancelledInFade > 0, "%.0f no burst (%d) or cancel (%d) fell into a fade", rate, fadeSeen, cancelledInFade);
+}
+
+typedef struct { uint64_t overs; uint32_t clamps; } Counts;
+static Counts unreadCounts(n60_graph *g) {
+    Counts u = {0, 0};
+    CHECK(n60_graph_read_over_range(g, 31, 2, &u.overs) == N60_STATUS_OK, "read final overs");
+    u.clamps = readDyn(g, 20, 0, NULL).reserved;
+    return u;
+}
+/* The same when the new graph has more or less latency than the old one: what the later one plays again is not counted again,
+ * also when the change is cancelled in its fade or a second change follows at once (E38 S50, G196). */
+static void testCountsOnceWhenTheLatencyChanges(double rate) {
+    const float on[7] = {1, -1, 20, 50, 1, 0, 1};
+    const uint32_t most = (uint32_t)(rate * 0.012);
+    const float late = (float)most;
+    n60_stage_desc clean = stage(N60_STAGE_SANITISE, 5, N60_LANE_ALL, 0, NULL, 0), prot = stage(N60_STAGE_PROTECTION, 20, 0, 3, on, 7),
+                   delay = stage(N60_STAGE_DELAY, 8, N60_LANE_ALL, 0, &late, 1), last = stage(N60_STAGE_FINAL_METER, 31, N60_LANE_ALL, 0, NULL, 0);
+    delay.capacityFrames = most;
+    /* The meter and the limiter are behind the delay; the limiter leaves lane 2 alone, whose overs are counted. */
+    const n60_stage_desc soon[3] = {clean, prot, last}, later[4] = {clean, delay, prot, last};
+    const n60_stage_desc soonOpen[2] = {prot, last}, laterOpen[3] = {delay, prot, last};
+    enum { slower, faster, slowerCancelled, fasterCancelled, slowerTwice, kinds };
+    const int blocks = (int)(rate * 0.25 / BLOCK) + 8;
+    for (int kind = 0; kind < kinds; kind++) {
+        const int fromLate = kind == faster || kind == fasterCancelled;
+        const int cancels = kind == slowerCancelled || kind == fasterCancelled;
+        uint32_t expected = 0;
+        for (int at = 0; at < 30; at++) {
+            n60_graph *g = fromLate ? build(rate, 3, later, 4) : build(rate, 3, soon, 3);
+            n60_rebuild_options o;
+            memset(&o, 0, sizeof o);
+            o.structSize = sizeof o;
+            o.fadeMs = 20;
+            CHECK(n60_graph_set_rebuild_options(g, &o) == N60_STATUS_OK, "options");
+            const uint64_t begin = (uint64_t)(rate * 0.1) / BLOCK * BLOCK;
+            gBurstAt = begin + (uint64_t)(rate * 0.0025 * at) + 10;
+            /* In the fade (after 1,024 frames or the latency), between two bursts: it comes out of the slower graph 12 ms later. */
+            const double fadeAt = fmax(1024 / rate, fromLate ? 0.0 : 0.014) + (fromLate ? 0.008 : -0.002);
+            gNanAt = cancels ? begin + (uint64_t)(rate * 0.0025 * ceil(fadeAt / 0.0025)) + 5 : UINT64_MAX;
+            run(g, 3, 0, begin, burstThenNan, rate, NULL);
+            (void)unreadCounts(g);
+            n60_rebuild_status s;
+            memset(&s, 0, sizeof s);
+            s.structSize = sizeof s;
+            if (cancels) republish(g, rate, 3, fromLate ? soonOpen : laterOpen, fromLate ? 2 : 3);
+            else republish(g, rate, 3, fromLate ? soon : later, fromLate ? 3 : 4);
+            uint64_t overs = 0;
+            uint32_t clamps = 0;
+            int faded = 0;
+            for (int k = 0; k < blocks; k++) {
+                run(g, 3, begin + (uint64_t)k * BLOCK, BLOCK, burstThenNan, rate, NULL);
+                if (kind == slowerTwice && k == 3) republish(g, rate, 3, soon, 3);
+                const Counts u = unreadCounts(g);
+                overs += u.overs;
+                clamps += u.clamps;
+                if (k % 7 == 0) n60_graph_collect(g);
+                CHECK(n60_graph_get_rebuild_status(g, &s) == N60_STATUS_OK, "status");
+                faded |= s.state == 2;
+            }
+            CHECK(faded, "%.0f kind %d burst %d: no fade", rate, kind, at);
+            CHECK(n60_graph_get_rebuild_status(g, &s) == N60_STATUS_OK && s.state == 0 && s.lastResult == (cancels ? 3u : 1u), "%.0f kind %d burst %d: result %u", rate, kind, at, s.lastResult);
+            if (at == 0) expected = clamps;
+            CHECK(clamps > 0 && clamps <= expected + 1 && clamps + 1 >= expected, "%.0f kind %d burst %d: %u hard-limit events, not %u", rate, kind, at, clamps, expected);
+            CHECK(overs == 100, "%.0f kind %d burst %d: %llu overs", rate, kind, at, (unsigned long long)overs);
+            n60_graph_retire(g);
+        }
+    }
+}
+
+/* Two bursts in one change-over, several changes, a delay on one lane only and a refusal while the counts still settle:
+ * every over-range sample is counted once, and as many hard-limit events as without a change (E38 S50, G196). */
+static void testCountsOfTwoBursts(double rate) {
+    const float on[7] = {1, -1, 20, 50, 1, 0, 1};
+    const uint32_t most = (uint32_t)(rate * 0.03);
+    const float ms12 = (float)(uint32_t)(rate * 0.012), ms30 = (float)most;
+    n60_stage_desc prot = stage(N60_STAGE_PROTECTION, 20, 0, 3, on, 7), last = stage(N60_STAGE_FINAL_METER, 31, N60_LANE_ALL, 0, NULL, 0),
+                   all12 = stage(N60_STAGE_DELAY, 8, N60_LANE_ALL, 0, &ms12, 1), all30 = stage(N60_STAGE_DELAY, 8, N60_LANE_ALL, 0, &ms30, 1),
+                   lane0 = stage(N60_STAGE_DELAY, 9, 0, 0, &ms30, 1), lane2 = stage(N60_STAGE_DELAY, 10, 2, 0, &ms12, 1);
+    all12.capacityFrames = all30.capacityFrames = lane0.capacityFrames = lane2.capacityFrames = most;
+    const n60_stage_desc early[2] = {prot, last}, late[3] = {all12, prot, last}, later[3] = {all30, prot, last},
+                         oneLane[3] = {lane0, prot, last}, twoLanes[4] = {lane0, lane2, prot, last};
+    typedef struct { const n60_stage_desc *st; uint32_t n; } Plan;
+    const Plan E = {early, 2}, L = {late, 3}, R = {later, 3}, O = {oneLane, 3}, T = {twoLanes, 4};
+    /* From, to, and what follows as soon as that is done; `refuse`: the last is refused for its cost. */
+    const struct { Plan plan[4]; int changes, refuse; } cases[] = {
+        {{L, E}, 1, 0}, {{E, L}, 1, 0}, {{E, L, E}, 2, 0}, {{L, E, L}, 2, 0}, {{L, E, L, E}, 3, 0},
+        {{O, T}, 1, 0}, {{T, O}, 1, 0}, {{E, R, R}, 2, 1}, {{R, E, E}, 2, 1},
+    };
+    const int blocks = (int)(rate * 0.3 / BLOCK) + 8;
+    const uint64_t begin = (uint64_t)(rate * 0.1) / BLOCK * BLOCK;
+    for (int c = 0; c < (int)(sizeof cases / sizeof cases[0]); c++) {
+        for (int at = 0; at < 40; at++) {
+            uint32_t clamps[2] = {0, 0};
+            for (int changing = 0; changing < 2; changing++) {
+                n60_graph *g = build(rate, 3, cases[c].plan[0].st, cases[c].plan[0].n);
+                n60_rebuild_options o;
+                memset(&o, 0, sizeof o);
+                o.structSize = sizeof o;
+                o.fadeMs = 20;
+                CHECK(n60_graph_set_rebuild_options(g, &o) == N60_STATUS_OK, "options");
+                gNanAt = UINT64_MAX;
+                gBurstAt = begin + (uint64_t)(rate * 0.003 * at) + 10;
+                gSecondAt = gBurstAt + (uint64_t)(rate * (0.004 + 0.005 * (at % 6)));
+                run(g, 3, 0, begin, burstThenNan, rate, NULL);
+                (void)unreadCounts(g);
+                n60_rebuild_status s;
+                memset(&s, 0, sizeof s);
+                s.structSize = sizeof s;
+                int done = 0;
+                uint64_t overs = 0;
+                for (int k = 0; k < blocks; k++) {
+                    CHECK(n60_graph_get_rebuild_status(g, &s) == N60_STATUS_OK, "status");
+                    if (changing && s.state == 0 && done < cases[c].changes) {
+                        done++;
+                        o.cpuBudgetPercent = cases[c].refuse && done == cases[c].changes ? 1e-6f : 0;
+                        CHECK(n60_graph_set_rebuild_options(g, &o) == N60_STATUS_OK, "options");
+                        republish(g, rate, 3, cases[c].plan[done].st, cases[c].plan[done].n);
+                    }
+                    run(g, 3, begin + (uint64_t)k * BLOCK, BLOCK, burstThenNan, rate, NULL);
+                    const Counts u = unreadCounts(g);
+                    overs += u.overs;
+                    clamps[changing] += u.clamps;
+                    if (k % 7 == 0) n60_graph_collect(g);
+                }
+                CHECK(n60_graph_get_rebuild_status(g, &s) == N60_STATUS_OK && s.state == 0, "status");
+                CHECK(!changing || (done == cases[c].changes && s.lastResult == (cases[c].refuse ? 2u : 1u)), "%.0f case %d bursts %d: %d changes, result %u", rate, c, at, done, s.lastResult);
+                CHECK(overs == 200, "%.0f case %d bursts %d %s: %llu overs", rate, c, at, changing ? "changing" : "still", (unsigned long long)overs);
+                n60_graph_retire(g);
+            }
+            CHECK(clamps[0] > 0 && abs((int)clamps[1] - (int)clamps[0]) <= 2, "%.0f case %d bursts %d: %u hard-limit events, not %u", rate, c, at, clamps[1], clamps[0]);
+        }
+    }
+    gSecondAt = UINT64_MAX;
+}
+
 int main(void) {
     for (unsigned i = 0; i < sizeof kRates / sizeof kRates[0]; i++) {
         testCompressor(kRates[i]);
@@ -797,6 +1012,9 @@ int main(void) {
         testRider(kRates[i]);
         testOverRange(kRates[i]);
         testReadingsAcrossARebuild(kRates[i]);
+        testReadingsOnceDuringARebuild(kRates[i]);
+        testCountsOnceWhenTheLatencyChanges(kRates[i]);
+        testCountsOfTwoBursts(kRates[i]);
         testLimiterBypassedDuringPlayback(kRates[i]);
         testMeterGating(kRates[i]);
         testGate(kRates[i]);

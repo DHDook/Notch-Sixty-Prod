@@ -88,9 +88,11 @@ struct MeterLane {
     uint32_t oversGen;      // the generation parameter the count was last cleared for
     uint32_t oversWasOn;    // detect was 1 in the previous block (the history is stale when it was 0)
     OversDetector over;
-    // E38 S49 (G192), realtime thread only: every over-range sample this lane has counted, and that total when the rebuild that
-    // replaces its snapshot began, so what both graphs counted in that rebuild is handed on once (`foldReadings`).
-    uint64_t overAll, overAllAtAdopt;
+    // E38 S49/S50 (G192, G196), realtime thread only: while a rebuild runs (`hold`) a block's peak waits here and the readers'
+    // values above change only in `commitReadings` (snapshot.hpp).
+    HeldCount overs;
+    float heldPeak;
+    uint32_t hold;
 };
 
 n60_status validateInputOversParams(const float *p) {
@@ -106,12 +108,6 @@ uint32_t floatBits(float v) {
     std::memcpy(&b, &v, sizeof b);
     return b;
 }
-float bitsFloat(uint32_t b) {
-    float v;
-    std::memcpy(&v, &b, sizeof v);
-    return v;
-}
-
 uint32_t rampFramesFor(double rate) {
     long frames = std::lround(0.005 * rate);
     return static_cast<uint32_t>(std::clamp<long>(frames, 32, 4096));
@@ -711,7 +707,9 @@ n60_status buildSnapshot(const n60_graph_desc &d, uint32_t epoch, SnapHeader **o
                     m->oversGen = 0;
                     m->oversWasOn = 0;
                     m->over.init();
-                    m->overAll = m->overAllAtAdopt = 0;
+                    m->overs = HeldCount{};
+                    m->heldPeak = 0.0f;
+                    m->hold = 0;
                     break;
                 }
                 case N60_STAGE_GAIN: {
@@ -970,14 +968,34 @@ uint32_t snapshotLatency(const SnapHeader *snap) N60_RT_NONBLOCKING {
     return worst;
 }
 
-bool readOverRange(SnapHeader *snap, uint32_t stageId, uint32_t lane, uint64_t *count) {
-    const StageRec *r = findStage(snap, stageId);
+namespace {
+
+MeterLane *meterLane(SnapHeader *snap, uint32_t stageId, uint32_t lane, const StageRec *&r) {
+    r = findStage(snap, stageId);
     if (r == nullptr || (r->kind != N60_STAGE_METER_IN && r->kind != N60_STAGE_METER_OUT) ||
         lane < r->laneFirst || lane >= r->laneFirst + r->laneCount) {
-        return false;
+        return nullptr;
     }
-    MeterLane *m = reinterpret_cast<MeterLane *>(laneState(snap, *r, lane - r->laneFirst));
-    *count = m->overRange.exchange(0, std::memory_order_relaxed);
+    return reinterpret_cast<MeterLane *>(laneState(snap, *r, lane - r->laneFirst));
+}
+
+// The same lane of the graph being heard while `snap` replaces it, or null.
+MeterLane *heardMeterLane(SnapHeader *live, SnapHeader *snap, const StageRec &like, uint32_t lane) {
+    if (live == nullptr || live == snap) return nullptr;
+    const StageRec *r = nullptr;
+    MeterLane *m = meterLane(live, like.id, lane, r);
+    return m != nullptr && r->kind == like.kind ? m : nullptr;
+}
+
+}  // namespace
+
+bool readOverRange(SnapHeader *live, SnapHeader *snap, uint32_t stageId, uint32_t lane, uint64_t *count) {
+    const StageRec *r = nullptr;
+    MeterLane *m = meterLane(snap, stageId, lane, r);
+    if (m == nullptr) return false;
+    MeterLane *heard = heardMeterLane(live, snap, *r, lane);
+    const uint64_t before = heard != nullptr ? heard->overRange.exchange(0, std::memory_order_acquire) : 0;
+    *count = before + m->overRange.exchange(0, std::memory_order_relaxed);
     return true;
 }
 
@@ -1029,15 +1047,126 @@ const StageRec *sameStage(const SnapHeader *h, const StageRec &like) N60_RT_NONB
 
 }  // namespace
 
-void markReadings(SnapHeader *live) N60_RT_NONBLOCKING {
-    if (live == nullptr) return;
-    const StageRec *t = stages(live);
-    for (uint32_t i = 0; i < live->stageCount; ++i) {
-        if (t[i].kind == N60_STAGE_PROTECTION) markProtectionReadings(live, t[i]);
-        if (t[i].kind != N60_STAGE_METER_IN && t[i].kind != N60_STAGE_METER_OUT) continue;
+namespace {
+
+bool isMeter(const StageRec &r) { return r.kind == N60_STAGE_METER_IN || r.kind == N60_STAGE_METER_OUT; }
+bool keepsReadings(const StageRec &r) { return isMeter(r) || r.kind == N60_STAGE_PROTECTION; }
+
+MeterLane *meterAt(SnapHeader *h, const StageRec *r, uint32_t lane) N60_RT_NONBLOCKING {
+    if (r == nullptr || lane < r->laneFirst || lane >= r->laneFirst + r->laneCount) return nullptr;
+    return reinterpret_cast<MeterLane *>(laneState(h, *r, lane - r->laneFirst));
+}
+
+void commitMeter(MeterLane &to, MeterLane *other, bool otherHeard, uint64_t played, uint32_t frames) N60_RT_NONBLOCKING {
+    float peak = to.heldPeak;
+    if (other != nullptr && otherHeard) peak = std::max(peak, other->heldPeak);
+    to.heldPeak = 0.0f;
+    if (other != nullptr) other->heldPeak = 0.0f;
+    atomicMaxFloat(to.peakBits, peak);
+    if (other != nullptr) other->overs.miss(to.overs, played, frames);
+    const uint64_t fresh = to.overs.take(other != nullptr && otherHeard ? &other->overs : nullptr);
+    if (fresh != 0) to.overRange.fetch_add(fresh, std::memory_order_relaxed);
+}
+
+void holdReadings(SnapHeader *h, bool hold) N60_RT_NONBLOCKING {
+    const StageRec *t = stages(h);
+    for (uint32_t i = 0; i < h->stageCount; ++i) {
+        if (t[i].kind == N60_STAGE_PROTECTION) holdProtectionReadings(h, t[i], hold);
+        if (!isMeter(t[i])) continue;
         for (uint32_t l = 0; l < t[i].laneCount; ++l) {
-            MeterLane &m = *reinterpret_cast<MeterLane *>(laneState(live, t[i], l));
-            m.overAllAtAdopt = m.overAll;
+            MeterLane &m = *reinterpret_cast<MeterLane *>(laneState(h, t[i], l));
+            m.hold = hold ? 1u : 0u;
+            m.heldPeak = 0.0f;
+            if (hold) m.overs.begin();
+            else m.overs.clear();
+        }
+    }
+}
+
+}  // namespace
+
+uint32_t beginReadings(SnapHeader *live, SnapHeader *next) N60_RT_NONBLOCKING {
+    holdReadings(live, true);
+    holdReadings(next, true);
+    int64_t most = 0;
+    uint32_t was[N60_GRAPH_MAX_CHANNELS], now[N60_GRAPH_MAX_CHANNELS];
+    const StageRec *t = stages(next);
+    for (uint32_t i = 0; i < next->stageCount; ++i) {
+        if (!keepsReadings(t[i])) continue;
+        const StageRec *a = sameStage(live, t[i]);
+        if (a == nullptr) continue;
+        snapshotLaneLatency(live, static_cast<uint32_t>(a - stages(live)) + 1, was);
+        snapshotLaneLatency(next, i + 1, now);
+        if (!isMeter(t[i])) {
+            most = std::max(most, beginProtectionReadings(live, *a, was, next, t[i], now));
+            continue;
+        }
+        for (uint32_t l = 0; l < t[i].laneCount; ++l) {
+            const uint32_t lane = t[i].laneFirst + l;
+            const MeterLane *m = meterAt(live, a, lane);
+            if (m == nullptr) continue;
+            const int64_t ahead = static_cast<int64_t>(was[lane]) - static_cast<int64_t>(now[lane]);
+            reinterpret_cast<MeterLane *>(laneState(next, t[i], l))->overs.begin(m->overs, ahead);
+            most = std::max(most, ahead < 0 ? -ahead : ahead);
+        }
+    }
+    return static_cast<uint32_t>(most);
+}
+
+void releaseReadings(SnapHeader *h) N60_RT_NONBLOCKING { holdReadings(h, false); }
+
+void commitReadings(SnapHeader *live, SnapHeader *next, bool nextHeard, uint64_t played, uint32_t frames) N60_RT_NONBLOCKING {
+    const StageRec *a = stages(live);
+    for (uint32_t i = 0; i < live->stageCount; ++i) {
+        if (!keepsReadings(a[i])) continue;
+        const StageRec *b = sameStage(next, a[i]);
+        if (!isMeter(a[i])) {
+            commitProtectionReadings(live, a[i], next, b, nextHeard, played, frames);
+            continue;
+        }
+        for (uint32_t l = 0; l < a[i].laneCount; ++l) {
+            commitMeter(*reinterpret_cast<MeterLane *>(laneState(live, a[i], l)), meterAt(next, b, a[i].laneFirst + l), nextHeard, played, frames);
+        }
+    }
+    // What only the new graph has.
+    const StageRec *t = stages(next);
+    for (uint32_t i = 0; i < next->stageCount; ++i) {
+        if (!keepsReadings(t[i])) continue;
+        const StageRec *was = sameStage(live, t[i]);
+        if (!isMeter(t[i])) {
+            if (was == nullptr) commitProtectionReadings(next, t[i], live, nullptr, false, 0, 0);
+            else commitNewProtectionLanes(next, t[i], *was);
+            continue;
+        }
+        for (uint32_t l = 0; l < t[i].laneCount; ++l) {
+            if (meterAt(live, was, t[i].laneFirst + l) != nullptr) continue;
+            commitMeter(*reinterpret_cast<MeterLane *>(laneState(next, t[i], l)), nullptr, false, 0, 0);
+        }
+    }
+}
+
+void settleReadings(SnapHeader *h) N60_RT_NONBLOCKING {
+    const StageRec *t = stages(h);
+    for (uint32_t i = 0; i < h->stageCount; ++i) {
+        if (t[i].kind == N60_STAGE_PROTECTION) commitProtectionReadings(h, t[i], h, nullptr, false, 0, 0);
+        if (!isMeter(t[i])) continue;
+        for (uint32_t l = 0; l < t[i].laneCount; ++l) commitMeter(*reinterpret_cast<MeterLane *>(laneState(h, t[i], l)), nullptr, false, 0, 0);
+    }
+}
+
+void hearReadings(SnapHeader *live, SnapHeader *next) N60_RT_NONBLOCKING {
+    const StageRec *t = stages(next);
+    for (uint32_t i = 0; i < next->stageCount; ++i) {
+        if (!keepsReadings(t[i])) continue;
+        const StageRec *was = sameStage(live, t[i]);
+        if (was == nullptr) continue;
+        if (!isMeter(t[i])) {
+            hearProtectionReadings(live, *was, next, t[i]);
+            continue;
+        }
+        for (uint32_t l = 0; l < t[i].laneCount; ++l) {
+            MeterLane *a = meterAt(live, was, t[i].laneFirst + l);
+            if (a != nullptr) reinterpret_cast<MeterLane *>(laneState(next, t[i], l))->overs.hear(a->overs);
         }
     }
 }
@@ -1047,46 +1176,57 @@ uint64_t foldReadings(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING {
     uint64_t moved = 0;
     const StageRec *dst = stages(to);
     for (uint32_t i = 0; i < to->stageCount; ++i) {
-        const bool meter = dst[i].kind == N60_STAGE_METER_IN || dst[i].kind == N60_STAGE_METER_OUT;
-        if (!meter && dst[i].kind != N60_STAGE_PROTECTION) continue;
+        if (!keepsReadings(dst[i])) continue;
         const StageRec *src = sameStage(from, dst[i]);
         if (src == nullptr) continue;
-        if (!meter) {
+        if (!isMeter(dst[i])) {
             moved += foldProtectionReadings(from, *src, to, dst[i]);
             continue;
         }
         for (uint32_t l = 0; l < dst[i].laneCount; ++l) {
-            const uint32_t lane = dst[i].laneFirst + l;
-            if (lane < src->laneFirst || lane >= src->laneFirst + src->laneCount) continue;
-            MeterLane &a = *reinterpret_cast<MeterLane *>(laneState(from, *src, lane - src->laneFirst));
+            MeterLane *a = meterAt(from, src, dst[i].laneFirst + l);
+            if (a == nullptr) continue;
             MeterLane &b = *reinterpret_cast<MeterLane *>(laneState(to, dst[i], l));
-            atomicMaxFloat(b.peakBits, bitsFloat(a.peakBits.exchange(0, std::memory_order_relaxed)));
-            const uint64_t over = countToHandOn(a.overRange.exchange(0, std::memory_order_relaxed), a.overAll - a.overAllAtAdopt, b.overAll);
+            atomicMaxFloat(b.peakBits, bitsToFloat(a->peakBits.exchange(0, std::memory_order_relaxed)));
+            const uint64_t over = a->overRange.exchange(0, std::memory_order_relaxed);
             if (over != 0) b.overRange.fetch_add(over, std::memory_order_relaxed);
-            moved += sizeof(uint32_t) + sizeof(uint64_t);
+            b.overs.follow(a->overs);
+            moved += sizeof(uint32_t) + 2 * sizeof(uint64_t);
         }
     }
     return moved;
 }
 
-bool readDynamics(SnapHeader *snap, uint32_t stageId, uint32_t lane, n60_dynamics_readback *out) {
+bool readDynamics(SnapHeader *live, SnapHeader *snap, uint32_t stageId, uint32_t lane, n60_dynamics_readback *out) {
     const StageRec *r = findStage(snap, stageId);
     if (r == nullptr) return false;
-    if (r->kind == N60_STAGE_PROTECTION) return readProtectionDynamics(snap, *r, lane, out);
+    if (r->kind == N60_STAGE_PROTECTION) {
+        n60_dynamics_readback before{};  // all 0 when the graph being heard is this one or lacks the stage or lane
+        const StageRec *heard = live != nullptr && live != snap ? findStage(live, stageId) : nullptr;
+        if (heard != nullptr && !coversProtectionLane(*r, lane)) return false;
+        if (heard != nullptr) (void)readProtectionDynamics(live, *heard, lane, &before);
+        if (!readProtectionDynamics(snap, *r, lane, out)) return false;
+        out->grMaxDb = std::max(out->grMaxDb, before.grMaxDb);
+        out->inTruePeak = std::max(out->inTruePeak, before.inTruePeak);
+        out->outTruePeak = std::max(out->outTruePeak, before.outTruePeak);
+        out->reserved += before.reserved;
+        out->riderMaxDb = std::max(out->riderMaxDb, before.riderMaxDb);
+        out->inTruePeakPreRider = std::max(out->inTruePeakPreRider, before.inTruePeakPreRider);
+        return true;
+    }
     if (r->kind == N60_STAGE_THERMAL_LIMIT) return readThermalDynamics(snap, *r, lane, out);
     if (r->kind == N60_STAGE_DEESS) return readDeEss(snap, *r, lane, out);
     return readDspDynamics(snap, *r, lane, out);
 }
 
-bool readMeter(SnapHeader *snap, uint32_t stageId, uint32_t lane, float *peak, float *rms) {
-    const StageRec *r = findStage(snap, stageId);
-    if (r == nullptr || (r->kind != N60_STAGE_METER_IN && r->kind != N60_STAGE_METER_OUT) ||
-        lane < r->laneFirst || lane >= r->laneFirst + r->laneCount) {
-        return false;
-    }
-    MeterLane *m = reinterpret_cast<MeterLane *>(laneState(snap, *r, lane - r->laneFirst));
-    *peak = bitsFloat(m->peakBits.exchange(0, std::memory_order_relaxed));
-    *rms = bitsFloat(m->rmsBits.load(std::memory_order_relaxed));
+bool readMeter(SnapHeader *live, SnapHeader *snap, uint32_t stageId, uint32_t lane, float *peak, float *rms) {
+    const StageRec *r = nullptr;
+    MeterLane *m = meterLane(snap, stageId, lane, r);
+    if (m == nullptr) return false;
+    MeterLane *heard = heardMeterLane(live, snap, *r, lane);
+    const float before = heard != nullptr ? bitsToFloat(heard->peakBits.exchange(0, std::memory_order_acquire)) : 0.0f;
+    *peak = std::max(before, bitsToFloat(m->peakBits.exchange(0, std::memory_order_relaxed)));
+    *rms = bitsToFloat(m->rmsBits.load(std::memory_order_relaxed));
     return true;
 }
 
@@ -1128,11 +1268,12 @@ void runMeter(MeterLane &m, const float *buf, uint32_t frames) {
         over += a > 1.0f ? 1u : 0u;
         sum = std::fma(double(buf[i]), double(buf[i]), sum);
     }
-    if (over != 0) m.overRange.fetch_add(over, std::memory_order_relaxed);
-    m.overAll += over;
-    const uint32_t pb = floatBits(peak);
-    uint32_t seen = m.peakBits.load(std::memory_order_relaxed);
-    while (pb > seen && !m.peakBits.compare_exchange_weak(seen, pb, std::memory_order_relaxed)) {
+    m.overs.all += over;
+    if (m.hold != 0) {
+        m.heldPeak = std::max(m.heldPeak, peak);
+    } else {
+        if (over != 0) m.overRange.fetch_add(over, std::memory_order_relaxed);
+        atomicMaxFloat(m.peakBits, peak);
     }
     m.rmsBits.store(floatBits(static_cast<float>(std::sqrt(sum / frames))), std::memory_order_relaxed);
 }

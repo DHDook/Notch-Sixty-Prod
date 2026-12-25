@@ -128,20 +128,31 @@ final class DynamicsStartingPointTests: XCTestCase {
         ProductProfileController(engine: AudioIOEngine(), storageURL: archiveURL)
     }
 
-    /// E38 S49 (G191): Continuous Tracking moving the notch is not an edit of the preset; a "Detect" without it is.
+    /// E38 S49 (G191): Continuous Tracking moving the notch is not an edit of the preset. What "Detect" found is, with
+    /// tracking on or off, and choosing the preset again puts its own frequency back (S50, G197).
     func testFollowingTheHumDoesNotMarkThePresetAsChanged() async throws {
         let profiles = makeController(), engine = profiles.engine
         await profiles.selectContentPreset(try XCTUnwrap(profiles.contentPresets.first { $0.name == "Reference" }?.id))
+        let preset = try XCTUnwrap(profiles.selectedContentPreset?.id)
         for tracking in [true, false] {
             var dynamics = engine.dynamicsConfiguration
             dynamics.mainsNotch.enabled = true
+            dynamics.mainsNotch.selectRegion(.hz60)
             dynamics.mainsNotch.continuousTracking = tracking
             try engine.replaceDynamicsConfiguration(dynamics)
             profiles.overwriteSelectedContentPreset()
             XCTAssertFalse(profiles.selectedContentPresetIsDirty)
-            dynamics.mainsNotch.detectedFundamentalHz = tracking ? 60.2 : 60.3
+            if tracking {
+                dynamics.mainsNotch.trackedFundamentalHz = 60.2
+                try engine.replaceDynamicsConfiguration(dynamics)
+                XCTAssertFalse(profiles.selectedContentPresetIsDirty)
+            }
+            dynamics.mainsNotch.applyDetected(61.5)
             try engine.replaceDynamicsConfiguration(dynamics)
-            XCTAssertEqual(profiles.selectedContentPresetIsDirty, !tracking)
+            XCTAssertTrue(profiles.selectedContentPresetIsDirty, "tracking \(tracking)")
+            await profiles.selectContentPreset(preset)
+            XCTAssertEqual(engine.dynamicsConfiguration.mainsNotch.fundamentalHz, 60, "tracking \(tracking)")
+            XCTAssertFalse(profiles.selectedContentPresetIsDirty)
         }
     }
 
