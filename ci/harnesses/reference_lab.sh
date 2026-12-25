@@ -118,6 +118,17 @@ if selected e38_rider_reference; then
     echo "::endgroup::"
 fi
 
+# E38 S49 (G191): the Mains Notch following a drifting hum, and not a bass line, against the textbook notch at the eight rates.
+if selected e38_mains_track_reference; then
+    echo "::group::e38_mains_track_reference"
+    if python3 -I ci/acoustic_reference_lab/e38_mains_track_reference.py; then
+        passed+=(e38_mains_track_reference)
+    else
+        failed+=(e38_mains_track_reference)
+    fi
+    echo "::endgroup::"
+fi
+
 # E38 G165: volume 0, mute and full balance (straight 5 ms ramps, then exact silence) at the eight rates.
 if selected e38_zero_volume_reference; then
     echo "::group::e38_zero_volume_reference"

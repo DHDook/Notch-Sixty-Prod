@@ -799,9 +799,6 @@ struct PR31NoiseHumValidationView: View {
         .onReceive(trackingTimer) { _ in
             guard engine.lifecycleState == .running else { return }
             mainsDiagnostics = engine.diagnosticsSnapshot().dynamicsReadout
-            if engine.dynamicsConfiguration.mainsNotch.continuousTracking {
-                engine.pollMainsHumTracking()
-            }
         }
     }
 }

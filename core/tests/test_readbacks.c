@@ -370,8 +370,11 @@ static void testRider(double rate) {
     st.paramCount = 7;
     const float sustainedBefore = r0.sustainedNowDb;
     republish(g, rate, 2, &st, 1);
-    run(g, 2, pos, second / 10, isp, rate, sig);
-    pos += second / 10;
+    run(g, 2, pos, second / 20, isp, rate, sig);
+    pos += second / 20;
+    (void)readDyn(g, 20, 0, NULL); /* the old graph's last fade is in this one (E38 S49) */
+    run(g, 2, pos, second / 20, isp, rate, sig);
+    pos += second / 20;
     r0 = readDyn(g, 20, 0, NULL);
     CHECK(r0.riderNowDb == 0.0f && r0.riderMaxDb == 0.0f && r0.inTruePeakPreRider == r0.inTruePeak, "%.0f plain limiter reads a rider %.4f", rate, r0.riderNowDb);
     CHECK(r0.sustainedNowDb > sustainedBefore - 0.05 && r0.sustainedNowDb < need, "%.0f sustained %.4f after %.4f", rate, r0.sustainedNowDb, sustainedBefore);
@@ -430,10 +433,10 @@ static void testLimiterBypassedDuringPlayback(double rate) {
     n60_param_record rec = {20, 0, 0.0f, 0};
     CHECK(n60_graph_post_params(g, &rec, 1) == N60_STATUS_UNSUPPORTED, "limiter flag is not a live parameter");
 
-    /* Bypass during playback. Drain the switch (new snapshot adopted by the next block), then measure. */
+    /* Bypass during playback. Drain the switch (the fade of the old graph included, E38 S49), then measure. */
     republish(g, rate, 2, &stOff, 1);
-    run(g, 2, pos, BLOCK * 4, isp, rate, sig);
-    pos += BLOCK * 4;
+    run(g, 2, pos, (uint64_t)(rate * 0.1), isp, rate, sig);
+    pos += (uint64_t)(rate * 0.1);
     (void)readDyn(g, 20, 0, NULL);
     (void)readDyn(g, 20, 1, NULL);
     (void)n60_graph_collect(g);
@@ -681,6 +684,111 @@ static void testDenoiser(double rate) {
     n60_graph_retire(g);
 }
 
+/* E38 S49 (G192): what the outgoing graph plays from the publish to the end of its fade reaches the next read, once.
+ * A lane reads 1.5 over 100 samples at a chosen moment; everything else is 0.25. */
+static uint64_t gBurstAt;
+static float lateBurst(uint32_t lane, uint64_t i, double rate, const double *arg) {
+    (void)lane; (void)rate; (void)arg;
+    return (i >= gBurstAt && i < gBurstAt + 100) ? 1.5f : 0.25f;
+}
+static float quietly(uint32_t lane, uint64_t i, double rate, const double *arg) {
+    (void)lane; (void)i; (void)rate; (void)arg;
+    return 0.25f;
+}
+typedef struct { float inPeak, outPeak, tpIn; uint64_t overs; uint32_t clamps; } Unread;
+static Unread unread(n60_graph *g) {
+    Unread u;
+    float rms = 0;
+    memset(&u, 0, sizeof u);
+    CHECK(n60_graph_read_meter(g, 2, 1, &u.inPeak, &rms) == N60_STATUS_OK, "read input meter");
+    CHECK(n60_graph_read_meter(g, 31, 1, &u.outPeak, &rms) == N60_STATUS_OK, "read final meter");
+    CHECK(n60_graph_read_over_range(g, 2, 1, &u.overs) == N60_STATUS_OK, "read overs");
+    n60_dynamics_readback r = readDyn(g, 20, 1, NULL);
+    u.tpIn = r.inTruePeak;
+    u.clamps = r.reserved;
+    return u;
+}
+static void testReadingsAcrossARebuild(double rate) {
+    /* An attack slower than the look-ahead: the safety clamp holds the ceiling, and counts. */
+    const float on[7] = {1, -1, 20, 50, 1, 0, 1};
+    const float gainA = 1.0f, gainB = 1.0f, low = 0.5f;
+    n60_stage_desc st[5] = {
+        stage(N60_STAGE_METER_IN, 2, N60_LANE_ALL, 0, NULL, 0), stage(N60_STAGE_GAIN, 3, N60_LANE_ALL, 0, &gainA, 1),
+        stage(N60_STAGE_GAIN, 4, N60_LANE_ALL, 0, &gainB, 1), stage(N60_STAGE_PROTECTION, 20, N60_LANE_ALL, 0, on, 7),
+        stage(N60_STAGE_FINAL_METER, 31, N60_LANE_ALL, 0, NULL, 0)};
+    /* The same graph without stage 4: a rebuild that sounds the same. */
+    n60_stage_desc other[4] = {st[0], st[1], st[3], st[4]};
+    /* And one 6 dB lower: neither its hard limit nor its output meter sees the burst. */
+    n60_stage_desc lower[4] = {st[0], stage(N60_STAGE_GAIN, 3, N60_LANE_ALL, 0, &low, 1), st[3], st[4]};
+    uint32_t expectedClamps = 0;
+    float expectedOut = 0;
+    {
+        n60_graph *g = build(rate, 2, st, 5);
+        gBurstAt = BLOCK + 10;
+        run(g, 2, 0, 16 * BLOCK, lateBurst, rate, NULL);
+        Unread u = unread(g);
+        expectedClamps = u.clamps;
+        expectedOut = u.outPeak;
+        CHECK(u.overs == 100 && u.inPeak == 1.5f, "%.0f reference reads %llu, %.3f", rate, (unsigned long long)u.overs, u.inPeak);
+        n60_graph_retire(g);
+    }
+    /* mode 0: a fade. 1: no fade. 2: a second publish while the first fades. 3: a read between. 4: refused for CPU.
+     * 5: the burst before the publish, unread. 6: to a graph 6 dB lower. */
+    for (int mode = 0; mode < 7; mode++) {
+        n60_graph *g = build(rate, 2, st, 5);
+        n60_rebuild_options o;
+        memset(&o, 0, sizeof o);
+        o.structSize = sizeof o;
+        o.fadeMs = mode == 1 ? 0 : 20;
+        o.cpuBudgetPercent = mode == 4 ? 1e-6f : 0;
+        CHECK(n60_graph_set_rebuild_options(g, &o) == N60_STATUS_OK, "options");
+        uint64_t pos = 0;
+        run(g, 2, pos, 64 * BLOCK, quietly, rate, NULL);
+        pos += 64 * BLOCK;
+        if (mode == 5) {
+            gBurstAt = pos + 10;
+            run(g, 2, pos, 4 * BLOCK, lateBurst, rate, NULL);
+            pos += 4 * BLOCK;
+        } else {
+            (void)unread(g);
+        }
+        republish(g, rate, 2, mode == 6 ? lower : other, 4);
+        if (mode != 5) gBurstAt = pos + 10; /* the first block after the publish: only the old graph is heard */
+        Unread sum;
+        memset(&sum, 0, sizeof sum);
+        for (int step = 0; step < 4; step++) {
+            const uint64_t part = (uint64_t)(rate * 0.12) / BLOCK * BLOCK / (step == 0 ? 24 : 1) / BLOCK * BLOCK + BLOCK;
+            run(g, 2, pos, part, lateBurst, rate, NULL);
+            pos += part;
+            if (step == 0 && mode == 2) republish(g, rate, 2, st, 5);
+            if ((step == 0 && mode == 3) || step == 3) {
+                Unread u = unread(g);
+                sum.inPeak = fmaxf(sum.inPeak, u.inPeak);
+                sum.outPeak = fmaxf(sum.outPeak, u.outPeak);
+                sum.tpIn = fmaxf(sum.tpIn, u.tpIn);
+                sum.overs += u.overs;
+                sum.clamps += u.clamps;
+            }
+            n60_graph_collect(g);
+        }
+        n60_rebuild_status done;
+        memset(&done, 0, sizeof done);
+        done.structSize = sizeof done;
+        CHECK(n60_graph_get_rebuild_status(g, &done) == N60_STATUS_OK && done.state == 0, "%.0f mode %d still rebuilding", rate, mode);
+        CHECK(mode != 4 || done.lastResult == 2, "%.0f not refused: %u", rate, done.lastResult);
+        CHECK(sum.inPeak == 1.5f, "%.0f mode %d input peak %.3f", rate, mode, sum.inPeak);
+        CHECK(sum.overs == 100, "%.0f mode %d overs %llu", rate, mode, (unsigned long long)sum.overs);
+        CHECK(sum.tpIn == 1.5f, "%.0f mode %d true peak %.3f", rate, mode, sum.tpIn);
+        CHECK(fabsf(sum.outPeak - expectedOut) < 0.05f, "%.0f mode %d output peak %.3f, not %.3f", rate, mode, sum.outPeak, expectedOut);
+        CHECK(sum.clamps == expectedClamps, "%.0f mode %d hard-limit events %u, not %u", rate, mode, sum.clamps, expectedClamps);
+        run(g, 2, pos, 8 * BLOCK, quietly, rate, NULL);
+        Unread after = unread(g);
+        CHECK(after.inPeak == 0.25f && after.overs == 0 && after.clamps == 0 && after.outPeak < 0.3f, "%.0f mode %d read twice: %.3f %llu %u %.3f",
+              rate, mode, after.inPeak, (unsigned long long)after.overs, after.clamps, after.outPeak);
+        n60_graph_retire(g);
+    }
+}
+
 int main(void) {
     for (unsigned i = 0; i < sizeof kRates / sizeof kRates[0]; i++) {
         testCompressor(kRates[i]);
@@ -688,6 +796,7 @@ int main(void) {
         testProtection(kRates[i]);
         testRider(kRates[i]);
         testOverRange(kRates[i]);
+        testReadingsAcrossARebuild(kRates[i]);
         testLimiterBypassedDuringPlayback(kRates[i]);
         testMeterGating(kRates[i]);
         testGate(kRates[i]);

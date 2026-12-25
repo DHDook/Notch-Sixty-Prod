@@ -51,6 +51,7 @@ extension AudioIOEngine {
         try lifecycle.transition(to: nextState)
         if nextState == .failed { transport.setProcessingOffHold(false) }  // E38 I6 fix: a failure shows as such
         mirrorLifecycleState()
+        mainsHumTracker.update(engine: self)  // E38 S49 (G191)
         // E23 S8 (G73): every exit from the hold puts back the device mute or volume the hold set.
         if leavingHold { exclusiveHoldEnded(next: nextState) }
         transport.lifecycleObserver?(nextState)  // E38 I6: the processing-off silence tap follows the lifecycle

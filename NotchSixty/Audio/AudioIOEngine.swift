@@ -99,7 +99,7 @@ final class AudioIOEngine {
     /// configuration keeps the deployed filter; only the realtime program uses
     /// the adapted one.
     var roomCorrectionFilterAdapter: (@MainActor (RoomCorrectionFilter, Double) -> RoomCorrectionFilter?)?
-
+    @ObservationIgnored let mainsHumTracker = MainsHumTracker()  // E38 S49 (G191): Continuous Tracking of the Mains Notch
 
     private(set) var outputDevices: [AudioOutputDevice] = []
     private(set) var routeConfiguration: AudioRouteConfiguration
@@ -123,7 +123,7 @@ final class AudioIOEngine {
     private(set) var speakerDriverProcessingConfiguration = SpeakerDriverProcessingConfiguration()
     private(set) var dynamicsConfiguration = DynamicsConfiguration() {
         // E9 S5b: keeps the output-protection policy in step with restored and replaced settings.
-        didSet { UnifiedGraphOutputProtection.apply(settings: dynamicsConfiguration.outputProtection ?? OutputProtectionSettings()) }
+        didSet { UnifiedGraphOutputProtection.apply(settings: dynamicsConfiguration.outputProtection ?? OutputProtectionSettings()); mainsHumTracker.update(engine: self) }
     }
     /// E28 S7d: session state of dynamics listening and multiband solo (never encoded, never persisted). The graph host holds
     /// the same state; these mirror it for the Dynamics page and the banner. Cleared on a profile switch, Stop, an output

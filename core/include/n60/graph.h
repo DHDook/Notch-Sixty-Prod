@@ -35,7 +35,7 @@ extern "C" {
 #endif
 
 /* Bumped on any incompatible change to a struct or function below. */
-#define N60_GRAPH_ABI_VERSION 70u
+#define N60_GRAPH_ABI_VERSION 71u
 
 typedef struct n60_graph n60_graph; /* opaque */
 
@@ -1359,7 +1359,9 @@ n60_status n60_graph_post_params(n60_graph *graph, const n60_param_record *recor
 /* Control thread. Reads a meter stage of the newest published snapshot: peak is the
  * largest absolute sample since the previous read (and is reset by this call), rms
  * is the RMS of the most recent block. Both are 0 until the realtime thread has
- * rendered that snapshot. */
+ * rendered that snapshot. ABI v71 (E38 G192): what the replaced snapshot gathered between the publish and the end of its
+ * fade is handed on when it retires, so the next read after that returns it, once: meter peaks and over-range samples, and
+ * the true peaks, deepest reductions and hard-limit events of PROTECTION stages (same stage id, kind and lane). */
 n60_status n60_graph_read_meter(n60_graph *graph, uint32_t stageId, uint32_t lane, float *peak, float *rms);
 
 /* ===== ABI v8 (E6 S8c): dynamics, true-peak and over-range readbacks ===========================
@@ -1403,9 +1405,31 @@ typedef struct n60_mains_readback {
     uint32_t structSize;      /* sizeof(n60_mains_readback) as seen by the caller */
     float frequencyHz;
     float confidence;
-    uint32_t reserved;
+    uint32_t windows;         /* ABI v71 (was reserved, 0): one-second windows finished since the detector was switched on, so a caller can tell a new result from one it has seen (wraps; carried over a rebuild) */
 } n60_mains_readback;
 n60_status n60_graph_read_mains(n60_graph *graph, uint32_t stageId, n60_mains_readback *out);
+
+/* ABI v71 (E38 G191): follows a mains hum that drifts, from the readings of n60_graph_read_mains. Control thread; plain state
+ * owned by the caller, no graph needed, no allocation, no clock (it counts finished windows), any rate. Zero the struct and set
+ * structSize to start, or to start again.
+ *
+ * Mains drifts slowly around one frequency; a bass note steps to its own pitch and ends. So a reading counts only when it comes
+ * from a new window, has a confidence of 0.70 or more and lies within 0.55 Hz of the frequency the notch had when tracking began
+ * (or when anything but this tracker last moved the notch; the nearest notes to 50 and 60 Hz are 0.61 Hz away or more, at
+ * A = 432 and 440 Hz). Any other new reading ends the run. The notch moves when three counted readings in a row agree within
+ * 0.1 Hz and their mean is 0.03 Hz or more from it; six in a row when the mean is more than 0.25 Hz from it. */
+typedef struct n60_mains_tracker {
+    uint32_t structSize;      /* sizeof(n60_mains_tracker) as seen by the caller */
+    uint32_t started;         /* the rest is the tracker's own */
+    uint32_t lastWindow;
+    uint32_t run;             /* counted readings in a row, at most 6 */
+    double notchHz;           /* the notch as this tracker last saw or set it */
+    double anchorHz;          /* the frequency it may not leave by more than 0.55 Hz */
+    double readings[6];       /* the newest last */
+} n60_mains_tracker;
+/* `notchHz` is where the notch is now (40..70). `*retuneHz` is where it should go, or 0 to leave it. BAD_ARGUMENT for a null
+ * pointer or a frequency out of range; ABI_MISMATCH on structSize. */
+n60_status n60_mains_tracker_update(n60_mains_tracker *tracker, const n60_mains_readback *reading, double notchHz, double *retuneHz);
 
 /* ABI v70 (E38 S48): what a DENOISER stage does now. Control thread, newest published snapshot, relaxed reads; nothing is
  * reset by a read. The profile values are as of the last block, the levels and suppression as of the last spectral frame.

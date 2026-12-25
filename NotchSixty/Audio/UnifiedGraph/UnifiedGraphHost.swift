@@ -104,6 +104,8 @@ final class UnifiedGraphHost: @unchecked Sendable {
     private var graph: OpaquePointer?
     private var limiterObservation: LimiterPeakObservation?  // E38 S44: under `lock`
     private var readingShares = DynamicsReadingShares()  // E38 S46, S47, S48: under `lock`
+    private var publishedAt: TimeInterval = 0  // E38 S49 (G194): system uptime of the last publish; under `lock`
+    private var riderSpentAtPublish = false  // The same: the kept stage already did nothing then; under `lock`
     private var riderMayHoldUntil: TimeInterval = 0  // E38 S48 (G189): system uptime; under `lock`
     private(set) var spec: UnifiedGraphSpec
     /// E33 S10: the input-over detector's live state, kept here so a spec applied later never switches it back.
@@ -301,7 +303,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
     /// quantiser at the device.
     var currentSpec: UnifiedGraphSpec {
         lock.lock(); defer { lock.unlock() }
-        var out = spec
+        var out = withoutSpentRiderStageLocked(spec)
         out.stages.removeAll { $0.kind == N60_STAGE_DITHER.rawValue }
         // E23 S7b: the overload shed belongs to this live host; a spec copied for export or measurement builds unshed.
         for index in out.stages.indices { out.stages[index].flags &= ~UInt32(N60_STAGE_FLAG_SHED) }
@@ -313,7 +315,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
     /// so a caller passing it would miss a quantiser the host added at apply time. Read under the host lock. Control plane.
     var appliedSpec: UnifiedGraphSpec {
         lock.lock(); defer { lock.unlock() }
-        var out = withDitherLocked(spec)
+        var out = withDitherLocked(withoutSpentRiderStageLocked(spec))
         for index in out.stages.indices { out.stages[index].flags &= ~UInt32(N60_STAGE_FLAG_SHED) }
         return out
     }
@@ -1155,7 +1157,8 @@ final class UnifiedGraphHost: @unchecked Sendable {
     /// Just before a publish, under the lock: a read reaches only the newest published graph, so what the running one gathered is
     /// read off for every reader now. That is the always-on hard limits' events (E38 S48, G187; an armed room-treatment check
     /// still drops its own first reading, so nothing from before arming ends it) and the level meters. What the old graph plays
-    /// from here to the end of the fade cannot be read. Also notes whether the Dynamic Gain Rider holds anything (G189).
+    /// from here to the end of the fade the core hands to the new one, where the next read finds it (E38 S49, G192). Also notes
+    /// whether the Dynamic Gain Rider holds anything (G189).
     private func willPublishLocked(_ graph: OpaquePointer) {
         let meters: Set<UInt32> = [N60_STAGE_METER_IN.rawValue, N60_STAGE_METER_OUT.rawValue, N60_STAGE_FINAL_METER.rawValue]
         let lanes = max(spec.inputChannels, spec.outputChannels)
@@ -1169,6 +1172,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
                 }
             }
         }
+        riderSpentAtPublish = riderSpentLocked(graph)
         if riderHoldsLocked(graph) { riderMayHoldUntil = ProcessInfo.processInfo.systemUptime + Self.longestRiderRelease }
     }
 
@@ -1206,7 +1210,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
 
     /// With the Limiter, True Peak Guard, Soft Clipper and Dynamic Gain Rider all off a spec has no limiter stage. While the rider
     /// of the running graph still lets go, that stage stays in, doing only this, so the level comes back at the rider's speed and
-    /// not within the crossfade. Later parameter edits keep it (they need no rebuild); the next rebuild after it is done drops it.
+    /// not within the crossfade. Later parameter edits keep it (they need no rebuild); a rebuild after it is surely done drops it.
     /// Not when other limiters took over its outputs, nor when the core refuses the result. Under the lock.
     private func withRiderReleaseLocked(_ requested: UnifiedGraphSpec) -> UnifiedGraphSpec {
         let kept = Set(requested.stages.map(\.stageId))
@@ -1232,9 +1236,31 @@ final class UnifiedGraphHost: @unchecked Sendable {
         return out
     }
 
+    /// E38 S49 (G194): a kept limiter stage whose rider has let go does nothing, so it is left out of what the app lists (the
+    /// Signal Path page and the filter export). It stays in the graph until a later rebuild leaves it out: taking it out by
+    /// itself would be a rebuild and a crossfade nobody asked for. Under the lock.
+    private func withoutSpentRiderStageLocked(_ spec: UnifiedGraphSpec) -> UnifiedGraphSpec {
+        guard let graph, riderSpentLocked(graph) else { return spec }
+        var out = spec
+        out.stages.removeAll(where: Self.isRiderOnly)
+        return out
+    }
+
+    /// The running graph has a kept limiter stage (one with everything off exists only as that) and its rider has let go. A graph
+    /// published in the last second may not have rendered yet and reads 0, so only what was already so before counts then.
+    private func riderSpentLocked(_ graph: OpaquePointer) -> Bool {
+        spec.stages.contains(where: Self.isRiderOnly)
+            && (riderSpentAtPublish || ProcessInfo.processInfo.systemUptime > publishedAt + 1) && !riderHoldsLocked(graph)
+    }
+
+    private static func isRiderOnly(_ stage: UnifiedGraphStageSpec) -> Bool {
+        hasRider(stage) && riderOnly(stage).params == stage.params
+    }
+
     /// Bookkeeping after a snapshot of `newSpec` was queued. Under the lock.
     private func didPublishLocked(_ newSpec: UnifiedGraphSpec) -> UnifiedGraphApplyResult {
         spec = newSpec
+        publishedAt = ProcessInfo.processInfo.systemUptime
         graphChanges &+= 1
         limiterObservation?.graphReplaced = true
         readingShares.graphPublished()
@@ -1350,6 +1376,24 @@ final class UnifiedGraphHost: @unchecked Sendable {
         return diagnostics
     }
 
+    /// The hum detector's last window (E38 S49, G191), or nil when no graph runs or it has no cleanup stage. Control plane.
+    func mainsHumReading() -> n60_mains_readback? {
+        lock.lock(); defer { lock.unlock() }
+        return graph.flatMap(mainsHumReadingLocked)
+    }
+
+    private func mainsHumReadingLocked(_ graph: OpaquePointer) -> n60_mains_readback? {
+        var best: n60_mains_readback?
+        for stage in spec.stages where stage.kind == N60_STAGE_CLEANUP.rawValue {
+            var mains = n60_mains_readback()
+            mains.structSize = UInt32(MemoryLayout<n60_mains_readback>.size)
+            if n60_graph_read_mains(graph, stage.stageId, &mains) == N60_STATUS_OK, mains.confidence >= best?.confidence ?? 0 {
+                best = mains
+            }
+        }
+        return best
+    }
+
     /// The hum detector, dynamics, loudness and limiter values of the live graph. Caller holds `lock`.
     private func fillDynamics(
         _ diagnostics: inout N60StereoBridgeDiagnostics, _ graph: OpaquePointer, limiter: n60_dynamics_readback?,
@@ -1357,14 +1401,9 @@ final class UnifiedGraphHost: @unchecked Sendable {
     ) {
         // E6 S12a: the hum detector's readback (the kernel reports it in its own diagnostics).
         // A multichannel or virtual-speaker graph has one per speaker pair (E38 S47): the most certain of them counts.
-        for stage in spec.stages where stage.kind == N60_STAGE_CLEANUP.rawValue {
-            var mains = n60_mains_readback()
-            mains.structSize = UInt32(MemoryLayout<n60_mains_readback>.size)
-            if n60_graph_read_mains(graph, stage.stageId, &mains) == N60_STATUS_OK,
-               mains.confidence >= diagnostics.mainsDetectionConfidence {
-                diagnostics.mainsDetectedFrequencyHz = mains.frequencyHz
-                diagnostics.mainsDetectionConfidence = mains.confidence
-            }
+        if let mains = mainsHumReadingLocked(graph) {
+            diagnostics.mainsDetectedFrequencyHz = mains.frequencyHz
+            diagnostics.mainsDetectionConfidence = mains.confidence
         }
         fillDenoiserAndGate(&diagnostics, graph)
         if let comp = groupReading(graph, stageId: UnifiedGraphConfiguration.compressorStageId, for: reader) {
