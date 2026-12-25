@@ -637,7 +637,7 @@ struct LiveNChannelOutputRoutePlan: Equatable, Sendable {
     let subwooferPhysicalChannels: [UInt32]
     let subwooferCount: UInt32
     let bassManagementEnabled: Bool
-    let speakerCalibrations: [OutputProgramRole: SemanticSpeakerCalibration]
+    private(set) var speakerCalibrations: [OutputProgramRole: SemanticSpeakerCalibration]
     let subwooferCalibrations: [PhysicalSubwooferCalibration?]
     /// Separate ownership is preserved in the control plane. The realtime
     /// compiler appends these after ordinary Speaker Calibration sections.
@@ -660,6 +660,15 @@ struct LiveNChannelOutputRoutePlan: Equatable, Sendable {
     let routedLaneIsSub: [Bool]
 
     var isRouted: Bool { !routedOutputPhysicalChannels.isEmpty }
+
+    /// E38 S51: the same routes with other speaker trims, for a live trim edit. Only the lanes' gains differ.
+    func replacingSpeakerCalibrations(
+        _ calibrations: [OutputProgramRole: SemanticSpeakerCalibration]
+    ) -> LiveNChannelOutputRoutePlan {
+        var plan = self
+        plan.speakerCalibrations = calibrations
+        return plan
+    }
 
     init(
         programLayout: OutputProgramLayout,

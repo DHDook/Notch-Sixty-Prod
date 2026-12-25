@@ -91,7 +91,8 @@ struct SystemSetupLevelPlan: Equatable, Sendable {
     }
 
     /// Switches the noise to another lane (or all lanes) and drops back to that target's starting level, or the level
-    /// already recorded for that lane. Never carries a raised level onto a new channel.
+    /// already recorded for that lane. Never carries a raised level onto a new channel (`selectByEarTarget` does, on
+    /// purpose: speakers can only be compared at one level).
     mutating func selectTarget(_ newTarget: SignalGeneratorLaneSelection, isLFE: Bool) {
         target = newTarget
         targetIsLFE = isLFE
@@ -100,6 +101,19 @@ struct SystemSetupLevelPlan: Equatable, Sendable {
         } else {
             levelDB = startLevelForTarget
         }
+    }
+
+    /// The by-ear tone's level on the speakers of a wide layout, the same on each of them.
+    private var byEarSpeakerLevelDB: Double?
+
+    /// E38 S51: moves the by-ear tone to another lane inside the safe range. A speaker gets the level the speaker before
+    /// it played at; the LFE keeps its own.
+    mutating func selectByEarTarget(lane: Int, isLFE: Bool) {
+        if case .lane = target, !targetIsLFE { byEarSpeakerLevelDB = levelDB }
+        recordLevel()
+        selectTarget(.lane(lane), isLFE: isLFE)
+        if !isLFE { levelDB = byEarSpeakerLevelDB ?? Self.byEarFloorDB }
+        enterByEarRange()
     }
 
     /// Remembers the current level for the selected lane.

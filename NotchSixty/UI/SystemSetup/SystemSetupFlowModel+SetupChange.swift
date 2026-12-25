@@ -223,6 +223,9 @@ extension SystemSetupFlowModel {
             arrangement, base: base, topologyPreset: topologyPreset, chosenOutput: device.uid, earlier: earlierSetup?.setup,
             played: earlierSetup?.played ?? [], engine: engine, profiles: profiles)
         var target = speakers.target
+        if group == nil, let profile = target.outputDeviceProfile.value ?? nil, let trimmed = puttingBackByEarTrims(profile) {
+            target.outputDeviceProfile = .captured(trimmed)
+        }
         let routing = target.routing.value ?? nil
 
         let before = trialDevices ?? Set(liveGroup?.deviceUIDs ?? [])
