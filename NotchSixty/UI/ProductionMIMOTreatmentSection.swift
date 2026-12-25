@@ -80,7 +80,7 @@ struct ProductionMIMOTreatmentSection: View {
         .glassEffect(.regular, in: .rect(cornerRadius: DesignRadius.large.pt))
     }
 
-    private func rangeField(_ title: String, value: Double, name: String, set: @escaping (Double) -> Void) -> some View {
+    private func rangeField(_ title: String, value: Double, name: String, set: @escaping @MainActor @Sendable (Double) -> Void) -> some View {
         TextField(title, value: Binding(get: { value }, set: set), format: .number.precision(.fractionLength(0)))
             .textFieldStyle(.roundedBorder)
             .frame(width: 64)

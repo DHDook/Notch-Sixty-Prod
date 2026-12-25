@@ -84,18 +84,20 @@ typealias LevelSessionTransportFactory = (
 ) throws -> any LevelSessionTransporting
 
 enum LevelSessionHardware {
-    static let transportFactory: LevelSessionTransportFactory = { request, context, channels in
-        // The transport wants a sweep program for its rate; the level session plays none of it.
-        let program = RoomCorrectionSweepProgram(
-            settings: RoomCorrectionSweepSettings(sampleRate: request.sampleRate),
-            sampleRate: request.sampleRate, sweepSamples: [0], inverseFilter: [0], leadInFrames: 0, tailFrames: 0)
-        do {
-            return try MultichannelCalibrationTransport(
-                routePlan: request.routePlan, availableOutputs: request.outputs, input: request.input,
-                inputChannelIndex: request.inputChannel, program: program,
-                physicalOutputChannelIndex: channels[0], levelContext: context, levelOutputChannels: channels)
-        } catch {
-            throw MeasurementLevelSessionError.deviceFailure((error as? LocalizedError)?.errorDescription ?? "\(error)")
+    static var transportFactory: LevelSessionTransportFactory {
+        { request, context, channels in
+            // The transport wants a sweep program for its rate; the level session plays none of it.
+            let program = RoomCorrectionSweepProgram(
+                settings: RoomCorrectionSweepSettings(sampleRate: request.sampleRate),
+                sampleRate: request.sampleRate, sweepSamples: [0], inverseFilter: [0], leadInFrames: 0, tailFrames: 0)
+            do {
+                return try MultichannelCalibrationTransport(
+                    routePlan: request.routePlan, availableOutputs: request.outputs, input: request.input,
+                    inputChannelIndex: request.inputChannel, program: program,
+                    physicalOutputChannelIndex: channels[0], levelContext: context, levelOutputChannels: channels)
+            } catch {
+                throw MeasurementLevelSessionError.deviceFailure((error as? LocalizedError)?.errorDescription ?? "\(error)")
+            }
         }
     }
 }
@@ -190,7 +192,7 @@ final class MeasurementLevelSession {
         guard isRunning, !isStopping, let host, let context else { return }
         isStopping = true
         watchdog?.cancel()
-        var quiet = host.spec
+        var quiet = host.recordedSpec
         var rampPosted = false
         if let index = quiet.stages.firstIndex(where: { $0.stageId == UnifiedGraphConfiguration.generatorStageId }),
            quiet.stages[index].params.count == 11 {

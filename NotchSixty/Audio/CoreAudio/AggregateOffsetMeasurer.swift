@@ -21,7 +21,7 @@ import Foundation
 /// Builds the transport for one aggregate pass from the program (the master's train), the loopback input's two channels,
 /// the master's flattened output channel and the satellite's program (its train on its own flattened channel). The engine
 /// binds the route plan, outputs and input device to a `MultichannelCalibrationTransport`; tests simulate the aggregate.
-typealias AggregateOffsetTransportFactory = (
+typealias AggregateOffsetTransportFactory = @Sendable (
     _ program: RoomCorrectionSweepProgram,
     _ inputChannelA: Int,
     _ inputChannelB: Int,

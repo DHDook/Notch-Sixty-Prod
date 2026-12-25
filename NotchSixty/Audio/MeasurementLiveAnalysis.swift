@@ -17,6 +17,7 @@ enum SPLWeighting: UInt32, CaseIterable, Sendable {
 }
 
 /// Owner of the SPSC ring shared by the IOProc (producer) and the analysis worker (consumer).
+/// `@unchecked Sendable`: an immutable handle to a C ring whose indices are atomics, for one producer and one consumer.
 final class MonitorSampleRing: @unchecked Sendable {
     let handle: OpaquePointer
 
@@ -173,6 +174,7 @@ final class RTAAnalyzerCore {
 /// Drains the ring into the meter and the analyser. `drain` is the worker's whole job; it allocates (scratch arrays)
 /// and is never called from the audio thread.
 /// Used from one worker queue at a time; the owner serialises access.
+/// `@unchecked Sendable`: the owner's one worker queue is the only user.
 final class MeasurementMonitorPipeline: @unchecked Sendable {
     let ring: MonitorSampleRing
     let meter: SPLMeterCore

@@ -1148,8 +1148,13 @@ final class CoreAudioTransportSession {
                 } else {
                     // E23 S6b (G96): validated here (a refusal throws before anything is committed); a heavy topology
                     // change builds off this thread and swaps in later.
-                    applied = try host.applyOffCaller(spec, linearFade: linearFadeForEQRepublish) { [weak self] outcome in
-                        DispatchQueue.main.async { self?.finishDeferredGraphBuild(outcome, serial: serial, laneTapFrames: taps) }
+                    let owner = MainThreadWeak(self)
+                    applied = try host.applyOffCaller(spec, linearFade: linearFadeForEQRepublish) { outcome in
+                        DispatchQueue.main.async {
+                            MainActor.assumeIsolated {
+                                owner.value?.finishDeferredGraphBuild(outcome, serial: serial, laneTapFrames: taps)
+                            }
+                        }
                     }
                 }
             } else {

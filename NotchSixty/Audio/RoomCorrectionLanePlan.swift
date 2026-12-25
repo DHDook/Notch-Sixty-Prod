@@ -127,6 +127,7 @@ enum RoomCorrectionLanePlanError: Error, Equatable, LocalizedError {
 }
 
 /// Synthesises a rate-independent design for a device rate and caches the result per rate.
+/// `@unchecked Sendable`: `lock` guards the plans and the count.
 final class RoomCorrectionRateCache: @unchecked Sendable {
     /// The longest single-band ROOM_FIR (graph limit).
     static let maximumSingleBandTaps = 32_768
@@ -143,7 +144,8 @@ final class RoomCorrectionRateCache: @unchecked Sendable {
 
     private let lock = NSLock()
     private var plans: [Key: RoomCorrectionLanePlan] = [:]
-    private(set) var synthesisCount = 0
+    var synthesisCount: Int { lock.lock(); defer { lock.unlock() }; return synthesised }
+    private var synthesised = 0
 
     init() {}
 
@@ -216,7 +218,7 @@ final class RoomCorrectionRateCache: @unchecked Sendable {
             declaredLatencyFrames: latency ?? 0, laneCount: design.laneCount)
         lock.lock()
         plans[key] = plan
-        synthesisCount += groups.count
+        synthesised += groups.count
         lock.unlock()
         return plan
     }

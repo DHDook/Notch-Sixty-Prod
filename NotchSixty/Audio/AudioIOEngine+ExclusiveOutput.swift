@@ -23,14 +23,18 @@ extension AudioIOEngine {
 
     /// E40 S3: the rate listeners are off from the teardown to the end of a rebuild. A device whose rate moved in that time
     /// sends nothing more, so its rate is read once the listeners are back; a difference is handled as the missed change.
-    /// A change early enough to make the build itself fail is not covered (E40 G8).
+    /// A change early enough to make the build itself fail is retried by `performSampleRateReconfiguration` (E40 G8).
     private func reconfigureIfRateMovedDuringBuild() {
-        guard lifecycle.state == .running else { return }
-        let moved = recovery.builtRates.contains { deviceID, built in
+        guard lifecycle.state == .running, builtRateHasMoved() else { return }
+        scheduleSampleRateReconfiguration()
+    }
+
+    /// True when a device of the latest build is now at another rate than that build used. An unreadable rate does not count.
+    func builtRateHasMoved() -> Bool {
+        recovery.builtRates.contains { deviceID, built in
             guard let now = eventMonitor.nominalSampleRate(of: deviceID), now > 0 else { return false }
             return abs(now - built) > 0.5
         }
-        if moved { scheduleSampleRateReconfiguration() }
     }
 
     /// The other app holding `output` exclusively, or nil when the device is free, held by this process, or held by a

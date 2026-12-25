@@ -66,6 +66,7 @@ struct AdaptiveTonalLiveReport: Equatable, Sendable {
 /// Realtime: this is not an audio thread. It never touches the render thread except through the
 /// link (a lock-free mailbox and telemetry ring). Allocation happens at creation and for the
 /// per-block sample buffers only.
+/// `@unchecked Sendable`: every mutable field and the core are touched only on the serial `queue`; the rest is immutable.
 final class AdaptiveTonalLiveWorker: @unchecked Sendable {
     static let chunkFrames = 512
     static let guardArmConvergenceTimes = 3.0

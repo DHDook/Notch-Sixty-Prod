@@ -48,6 +48,7 @@ enum AssetResampler {
 /// (filter, rate) so a repeat activation, a Stop/Start or a rate round trip does no work. Control plane only
 /// (the engine calls it while building a graph or a convolution program, never from the render path). Measurements
 /// used for design or verification still refuse a rate mismatch (they are re-measured, not resampled).
+/// `@unchecked Sendable`: `lock` guards the entries and the count.
 final class SpeakerIRRateAdapter: @unchecked Sendable {
     static let shared = SpeakerIRRateAdapter()
 

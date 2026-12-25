@@ -248,7 +248,7 @@ enum DeviceLatencyCompensation {
 }
 
 private struct DeviceOffsetStoreKey: EnvironmentKey {
-    static let defaultValue: (@MainActor (DeviceOffsetTable) -> Void)? = nil
+    static var defaultValue: (@MainActor (DeviceOffsetTable) -> Void)? { nil }
 }
 
 extension EnvironmentValues {

@@ -191,6 +191,7 @@ extension SpeakerRoutingCompiler {
 /// G54: C convolved with a way's linearisation, kept by content so a republish that changes nothing about the speaker does
 /// not repeat the convolution (up to about 191k taps by the linearisation's length). Main actor in practice (the compile
 /// runs there); locked so tests off it are safe. Control plane only.
+/// `@unchecked Sendable`: `lock` guards the entries and the count.
 final class MergedFIRCache: @unchecked Sendable {
     static let shared = MergedFIRCache()
     static var capacity: Int { 8 }

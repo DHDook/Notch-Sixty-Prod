@@ -174,6 +174,7 @@ final class ProductionSpectrumAnalyzer {
 /// Owns analysis state for one transport session. The worker's serial queue is
 /// the sole reader of the bridge analysis ring, which preserves the SPSC
 /// contract. SwiftUI receives only compact immutable snapshots.
+/// `@unchecked Sendable`: every mutable field is touched only on `queue`, except `publishedSnapshot`, which `snapshotLock` guards.
 final class ProductionAnalysisWorker: @unchecked Sendable {
     private static let historyCapacity = 65_536
     private static let spectrumCapacity = 32_768

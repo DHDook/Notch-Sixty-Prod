@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// E20 S6: how many extra worker threads a graph gets for its parallel FIR phases. Swift decides and the core only sees
 /// `n60_graph_set_workers`, so the realtime engine never reads the flag (AGENTS.md section 11).
@@ -19,24 +20,20 @@ enum ParallelRenderPolicy {
     /// A thread is not asked to carry more than this fraction of the IO period; below it a worker is not worth waking.
     static let minLoad = 0.4
 
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var flagOn = false
+    private static let flagOn = Mutex(false)
 
     /// The flag as read at launch. Feature flags are main-actor and graphs are built on any thread, so the value is
     /// copied here once, the same way `UnifiedGraphFIRScheme.refresh()` does.
-    static var isEnabled: Bool {
-        lock.lock(); defer { lock.unlock() }
-        return flagOn
-    }
+    static var isEnabled: Bool { flagOn.withLock { $0 } }
 
     @MainActor static func refresh(_ flags: FeatureFlags? = nil) {
         let value = (flags ?? FeatureFlags()).isEnabled(.parallelRender)
-        lock.lock(); flagOn = value; lock.unlock()
+        flagOn.withLock { $0 = value }
     }
 
     /// Test seam: sets the launch value directly.
     static func setEnabledForTesting(_ value: Bool) {
-        lock.lock(); flagOn = value; lock.unlock()
+        flagOn.withLock { $0 = value }
     }
 
     /// Output lanes one FIR stage runs on.

@@ -666,6 +666,7 @@ extension AudioIOEngine {
         let rate = session.outputFormat.sampleRate
         let store = binauralProfileAssetStore
         let cache = binauralAssetCache
+        let owner = MainThreadWeak(session)
         Task.detached(priority: .userInitiated) { [weak self] in
             let result: Result<UnifiedGraphSpec, Error>
             do {
@@ -681,18 +682,18 @@ extension AudioIOEngine {
                 result = .failure(error)
             }
             await self?.finishHeadphoneAssetSwap(
-                generation: generation, reference: reference, session: session, result: result)
+                generation: generation, reference: reference, session: owner, result: result)
         }
     }
 
     func finishHeadphoneAssetSwap(
         generation: UInt64,
         reference: BinauralProfileReference,
-        session: CoreAudioBinauralHeadphoneTransportSession,
+        session owner: MainThreadWeak<CoreAudioBinauralHeadphoneTransportSession>,
         result: Result<UnifiedGraphSpec, Error>
     ) {
         guard generation == headphoneAssetGeneration,
-              binauralHeadphoneTransportSession === session,
+              let session = owner.value, binauralHeadphoneTransportSession === session,
               lifecycle.state == .running,
               let profile = headphoneDeviceProfileConfiguration,
               profile.binauralProfile == reference else { return }

@@ -403,7 +403,7 @@ enum BinauralProfileAssetError: Error, LocalizedError, Equatable {
 
 /// Small control-plane asset store. Files are only touched from UI/control code;
 /// the realtime bridge receives already-prepared copied FIR kernels.
-final class BinauralProfileAssetStore {
+final class BinauralProfileAssetStore: Sendable {
     private let rootURL: URL
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
