@@ -91,6 +91,13 @@ final class SystemSetupSpeakerTrimsTests: XCTestCase {
         rig.model.speakersToTrim.first { $0.role == role }?.trimDB
     }
 
+    /// Waits for a setup change (output groups on) to finish.
+    private func settle(_ model: SystemSetupFlowModel) {
+        let end = Date().addingTimeInterval(20)
+        while model.isChangingSetup, Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        XCTAssertFalse(model.isChangingSetup)
+    }
+
     // MARK: End to end, at every rate
 
     func testANudgeMovesTheToneAndTheMusicOfThatSpeakerOnlyAtEveryRate() throws {
@@ -259,10 +266,11 @@ final class SystemSetupSpeakerTrimsTests: XCTestCase {
     }
 
     func testCancelAndCloseWhilePlayingPutTheEarlierTrimsBack() throws {
-        for closes in [false, true] {
+        for (closes, groups) in [(false, false), (true, false), (false, true), (true, true)] {
             let rig = try OfflineSetupRig(rate: 48_000, seats: 1, outputChannels: 6)
             defer { rig.engine.removeTestingNChannelSession(); rig.tearDown() }
             let model = rig.model
+            model.outputGroupsEnabled = groups
             atLevels(rig)
             model.nudgeSpeakerTrim(.frontLeft, byDB: -3)
             model.next()
@@ -277,16 +285,21 @@ final class SystemSetupSpeakerTrimsTests: XCTestCase {
             model.next()
             XCTAssertEqual(trim(rig, .frontLeft), -8, "Speakers again, while they play: \(model.message ?? "")")
             if closes { model.closeForLater() } else { model.cancel() }
+            settle(model)
             XCTAssertNil(model.restoreFailure)
             XCTAssertEqual(rig.engine.outputDeviceProfileConfiguration, earlier)
             XCTAssertEqual(rig.profiles.selectedSystemProfile?.state.outputDeviceProfile, earlier)
-            XCTAssertEqual(session.routePlan.speakerCalibrations[.frontLeft]?.trimDB, -3)
-            XCTAssertTrue(rig.engine.nChannelTransportSession === session)
+            if !groups {  // with output groups on, leaving is a setup change, which stops playback for it (G201)
+                XCTAssertEqual(session.routePlan.speakerCalibrations[.frontLeft]?.trimDB, -3)
+                XCTAssertTrue(rig.engine.nChannelTransportSession === session)
+            }
             guard closes else { continue }
             model.begin(preset: .simple)
+            settle(model)
             XCTAssertEqual(model.step, .levels, model.message ?? "")
             XCTAssertEqual(trim(rig, .frontLeft), -8)
-            XCTAssertEqual(session.routePlan.speakerCalibrations[.frontRight]?.trimDB, -2, "and plays")
+            XCTAssertEqual(trim(rig, .frontRight), -2)
+            if !groups { XCTAssertEqual(session.routePlan.speakerCalibrations[.frontRight]?.trimDB, -2, "and plays") }
         }
     }
 
