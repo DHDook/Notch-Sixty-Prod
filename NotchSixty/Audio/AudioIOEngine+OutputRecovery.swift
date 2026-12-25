@@ -122,7 +122,9 @@ extension AudioIOEngine {
         let generation = recovery.beginRecoveryGeneration()
         try? setLifecycle(.recoveringOutput)
         eventMonitor.removeSelectedOutputSampleRateMonitor()
+        beginGroupWait()  // E39 S6i (G112)
         tearDownTransport(fadeOut: groupLossCanFade, cause: .outputLost)  // E39 S5: a group stops with the fade while its leader lives
+        holdGroupWaitMutes()  // with no session to stop, or one that could not mute them
         scheduleRecoveryAttempt(
             generation: generation,
             delay: OutputRecoveryRetryPolicy.absentOutputPollInterval
@@ -143,7 +145,8 @@ extension AudioIOEngine {
         do {
             try refreshOutputDevices()
             guard let output = selectedOutputDevice, absentGroupMemberUIDs().isEmpty else {
-                setLastError(outputGroupWaitMessage() ?? "Waiting for selected output to return.")
+                holdGroupWaitMutes()
+                setLastError(groupWaitStatus() ?? "Waiting for selected output to return.")
                 scheduleRecoveryAttempt(
                     generation: generation,
                     delay: OutputRecoveryRetryPolicy.absentOutputPollInterval
@@ -154,7 +157,7 @@ extension AudioIOEngine {
             if case .waitForSource(let uid) = programFoldBuildDecision(for: output) {
                 // The wider source is absent: wait for the same UID, never tap the DAC or another 6-channel device.
                 // Not a build failure, so it never counts toward the retry limit.
-                setLastError(ProgramFoldDownError.sourceUnavailable(uid: uid).errorDescription)
+                setLastError(withGroupMuteText(ProgramFoldDownError.sourceUnavailable(uid: uid).localizedDescription))
                 scheduleRecoveryAttempt(
                     generation: generation,
                     delay: OutputRecoveryRetryPolicy.absentOutputPollInterval

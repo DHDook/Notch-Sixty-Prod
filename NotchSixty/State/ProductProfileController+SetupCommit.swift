@@ -73,6 +73,8 @@ struct SpeakerSetupWrite {
         var routing: SpeakerRoutingConfiguration?
         /// Only when the change writes the content too (a snapshot restore).
         var content: ContentPresetState?
+        /// G106: the corners the high-passes were compared with.
+        var noted: ProductProfileController.NotedHighPasses
     }
 
     fileprivate var earlier: Earlier
@@ -190,9 +192,10 @@ extension ProductProfileController {
     /// The first half of `commit`: checks, stops when needed, writes the engine and the file. Throws only when nothing was
     /// changed. A write that failed has been undone and carries its `failure`. The caller must call `finishSetup`.
     /// `storing`: what the file gets instead of `to`, when the two were different before the change that is undone.
+    /// `records` (G109): the state whose correction strength and calibration record are stored with it.
     func writeSetup(
         _ to: SpeakerSetupState, intent: SpeakerSetupPlanner.Intent = .change, lowersHighPass: Bool = false,
-        storing own: SpeakerSetupState? = nil
+        storing own: SpeakerSetupState? = nil, records: PlaybackSystemState? = nil
     ) throws -> SpeakerSetupWrite {
         var stored = try requireSetupChangePossible()
         let from = SpeakerSetupState.capture(engine: engine, profiles: self)
@@ -228,11 +231,15 @@ extension ProductProfileController {
         }
         var next = captureSystemState()
         merge(into: &next, nil)
-        let references = selectedHighPassReferences
+        // Noted first, so that the corners go to the file in the same write (G106); a write that fails puts them back.
+        let noted = notedHighPasses
+        noteHighPasses(from: from.routing.value ?? nil, to: target.routing.value ?? nil, references: noted.corners,
+                       consent: intent == .restore ? .goingBack : lowersHighPass ? .confirmed : .ask)
         let written = try write(
-            plan, engineState: next, content: nil, stored: stored, bestEffort: intent == .restore
+            plan, engineState: next, content: nil, stored: stored, bestEffort: intent == .restore, noted: noted
         ) { live in
             var state = stored
+            if let records { state.takeSetupRecords(from: records) }
             if let own {
                 state.takeSetup(from: own)
                 return state
@@ -242,8 +249,6 @@ extension ProductProfileController {
             return state
         }
         if written.failure == nil {
-            noteHighPasses(from: from.routing.value ?? nil, to: target.routing.value ?? nil, references: references,
-                           consent: intent == .restore ? .goingBack : lowersHighPass ? .confirmed : .ask)
             if target.roomCorrection != from.roomCorrection, let room = target.roomCorrection.value { noteCorrectionPut(room) }
         }
         return written
@@ -360,12 +365,12 @@ extension ProductProfileController {
 
     private func write(
         _ plan: SpeakerSetupPlan, engineState: PlaybackSystemState, content: ContentPresetState?,
-        stored: PlaybackSystemState, bestEffort: Bool, storing: (PlaybackSystemState) -> PlaybackSystemState
+        stored: PlaybackSystemState, bestEffort: Bool, noted: NotedHighPasses? = nil, storing: (PlaybackSystemState) -> PlaybackSystemState
     ) throws -> SpeakerSetupWrite {
         let earlier = SpeakerSetupWrite.Earlier(
             systemID: selectedSystemProfileID, engineState: captureSystemState(), stored: stored,
             selectedOutputUID: engine.routeConfiguration.selectedOutputUID, routing: engine.speakerRoutingConfiguration,
-            content: content == nil ? nil : captureContentState())
+            content: content == nil ? nil : captureContentState(), noted: noted ?? notedHighPasses)
         var write = SpeakerSetupWrite(earlier: earlier, bestEffort: bestEffort)
         write.unavailableDevices = plan.unavailableDevices
         write.wasHeldSilent = engine.processingOffHoldBuilt
@@ -396,13 +401,19 @@ extension ProductProfileController {
                 }
             }
             write.notRestored = refused
-            do { try storeSelectedSystemState(storing(captureSystemState()), keepOnFailure: bestEffort) } catch {
+            let state = storing(captureSystemState())
+            do {
+                try storeSelectedSystemState(
+                    state, keepOnFailure: bestEffort,
+                    highPassReferencesChanged: selectedSystemProfile?.highPassReferences != earlier.noted.stored)
+            } catch {
                 guard bestEffort else { throw error }
                 write.notRestored.append(SpeakerSetupWrite.fileStep)
             }
             clearError()
         } catch {
             write.failure = error
+            putBack(earlier.noted)
             // A failed publish or save comes here with the new setup in the engine; after an undo above this changes nothing.
             write.notRestored = (try? engine.batchingGraphPublishes { putBackEngine(earlier) }) ?? ["speaker setup"]
             putBackRouting(earlier.routing, &write)
@@ -479,6 +490,7 @@ extension ProductProfileController {
         write.notRestored = (try? engine.batchingGraphPublishes { putBackEngine(earlier) }) ?? ["speaker setup"]
         if !keepLoweredGain(gain, written: write.writtenGain) { write.notRestored.append("gain") }
         putBackRouting(earlier.routing, &write)
+        putBack(earlier.noted)
         // By id: another system must never get this one's setup. The changes that move the selection are refused meanwhile.
         do { try storeSystemState(keepingEdits(in: earlier.stored, since: write), for: earlier.systemID, keepOnFailure: true) } catch {
             write.notRestored.append(SpeakerSetupWrite.fileStep)

@@ -76,6 +76,9 @@ struct ProductionSystemSetupFlowView: View {
         .onChange(of: model.isLeaving) { dismissWhenLeft() }
         .alert(model.earlierSettingsAreBack ? "Your earlier settings are back" : "Your earlier settings were not put back", isPresented: Binding(
             get: { model.restoreFailure != nil }, set: { _ in })) {
+            if model.restoreRetry != nil, !model.earlierSettingsAreBack {
+                Button("Try again") { model.retryRestore() }
+            }
             Button("OK") { model.restoreFailure = nil; dismiss() }
         } message: {
             Text((model.restoreFailure ?? "")

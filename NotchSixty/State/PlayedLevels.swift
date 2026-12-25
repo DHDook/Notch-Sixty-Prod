@@ -11,8 +11,9 @@ import Foundation
 ///   now counts with its trim from before the run.
 ///
 /// The limiter and the power limit that protect a driver go the same way, the strictest one winning (E39 S6h, G110). A
-/// speaker with one output that stays where it is keeps that whole way: its filters, EQ and FIR as well. A device profile
-/// and a stereo pair hold no limiter, so a speaker or an output that would go on playing without its own is refused.
+/// speaker with one output that stays where it is keeps that whole way: its filters, EQ and FIR as well. One that moves
+/// takes its EQ, Linkwitz transform, linearisation, FIR and filters along (S6i, G110), when it has as many ways there. A
+/// device profile and a stereo pair hold none of these, so a speaker that would go on playing without its own is refused.
 ///
 /// Control plane only: values are copied and compared, nothing is computed from audio.
 struct PlayedLevels {
@@ -44,7 +45,9 @@ struct PlayedLevels {
         var level: Level
         /// The routing's way, for an output that a routing plays.
         var way: RoutedWay?
-        /// Whether `way` is its speaker's only one, and that speaker's phase compensation.
+        /// The way's speaker, its place in it, whether it is the only one, and the speaker's phase compensation.
+        var speaker: UUID?
+        var index = 0
         var isWholeSpeaker = false
         var phaseCompensation: CrossoverPhaseCompensation?
     }
@@ -59,9 +62,21 @@ struct PlayedLevels {
     private let before: [Output]
     private let deviceNames: [String: String]
 
-    init(now: SpeakerSetupState, before: SpeakerSetupState?, deviceNames: [String: String] = [:]) {
+    /// `played`: what this run played before, newest first. A speaker that was aligned in the run and switched off since
+    /// counts with its aligned level, not with the one from before the run (G110).
+    init(
+        now: SpeakerSetupState, before: SpeakerSetupState?, played: [SpeakerSetupState] = [],
+        deviceNames: [String: String] = [:]
+    ) {
         self.now = Self.outputs(of: now)
-        self.before = before.map(Self.outputs) ?? []
+        var earlier: [Output] = []
+        for setup in played + [before].compactMap({ $0 }) {
+            let older = Self.outputs(of: setup)
+            earlier += older.filter { output in
+                !earlier.contains { $0.source == output.source || $0.endpoint == output.endpoint }
+            }
+        }
+        self.before = earlier
         self.deviceNames = deviceNames
     }
 
@@ -80,10 +95,10 @@ struct PlayedLevels {
             let layout = layout(
                 of: routing, known: profile?.programLayout ?? (setup.arrangement.value ?? nil)?.layout ?? .stereo)
             return routing.speakers.flatMap { speaker in
-                speaker.ways.map { way in
+                speaker.ways.enumerated().map { index, way in
                     Output(source: Source(speaker.source, layout), endpoint: way.endpoint, level: Level(
                         trimDB: way.trimDB, delayMilliseconds: way.delayMilliseconds, polarityInverted: way.polarityInverted),
-                        way: way, isWholeSpeaker: speaker.ways.count == 1, phaseCompensation: speaker.phaseCompensation)
+                        way: way, speaker: speaker.id, index: index, isWholeSpeaker: speaker.ways.count == 1, phaseCompensation: speaker.phaseCompensation)
                 }
             }
         }
@@ -153,6 +168,38 @@ struct PlayedLevels {
         return (limiter, power, limiter == nil ? ways.contains { $0.limiterDeclined == true } ? true : way.limiterDeclined : nil)
     }
 
+    /// The ways the speaker `source` plays with now, or played with last when it is off; the one that has an output of
+    /// `endpoints` when several play the same source. Empty when no routing plays it.
+    private func ways(_ source: Source, near endpoints: [PhysicalOutputEndpoint]) -> [Output] {
+        let own = now.contains { $0.source == source } ? now : before
+        let outputs = own.filter { $0.source == source && $0.way != nil }
+        guard let speaker = (outputs.first { endpoints.contains($0.endpoint) } ?? outputs.first)?.speaker else { return [] }
+        return outputs.filter { $0.speaker == speaker }.sorted { $0.index < $1.index }
+    }
+
+    /// The settings that belong to a driver go with its speaker. Filters go along only for a speaker with one way, and only
+    /// where the new way has none: between the ways of a crossover they are the crossover's own.
+    private static func moveVoicing(of way: RoutedWay, to moved: inout RoutedWay, isWholeSpeaker: Bool) {
+        moved.eq = way.eq
+        moved.linkwitz = way.linkwitz
+        moved.linearisation = way.linearisation
+        moved.importedFIR = way.importedFIR
+        guard isWholeSpeaker, moved.highPass == nil, moved.lowPass == nil else { return }
+        moved.highPass = way.highPass
+        moved.lowPass = way.lowPass
+        moved.realisation = way.realisation
+        if moved.role == nil { (moved.role, moved.roleInferred, moved.lowestSafeHz) = (way.role, way.roleInferred, way.lowestSafeHz) }
+    }
+
+    /// What a way plays with that only a routing can hold, in words; nil for a plain way.
+    static func voicing(of way: RoutedWay) -> String? {
+        if !way.eq.isEmpty { return "driver EQ" }
+        if way.linkwitz != nil { return "Linkwitz transform" }
+        if way.linearisation != nil { return "driver linearisation" }
+        if way.importedFIR != nil { return "imported FIR filter" }
+        return nil
+    }
+
     // MARK: The three forms
 
     func keeping(in compiled: SpeakerRoutingConfiguration?, _ layout: OutputProgramLayout) throws -> SpeakerRoutingConfiguration? {
@@ -166,6 +213,9 @@ struct PlayedLevels {
                 routing.speakers[s].phaseCompensation = same.phaseCompensation
                 continue
             }
+            let own = ways(source, near: routing.speakers[s].ways.map(\.endpoint))
+            let moves = own.count == routing.speakers[s].ways.count
+            if moves, own.count == 1 { routing.speakers[s].phaseCompensation = own.first?.phaseCompensation }
             for w in routing.speakers[s].ways.indices {
                 var way = routing.speakers[s].ways[w]
                 let level = kept(source, at: way.endpoint, compiled: Level(
@@ -174,6 +224,9 @@ struct PlayedLevels {
                 way.delayMilliseconds = level.delayMilliseconds
                 way.polarityInverted = level.polarityInverted
                 (way.limiter, way.powerLimit, way.limiterDeclined) = protection(source, routing.speakers[s].ways[w])
+                if moves, let played = own[w].way {
+                    Self.moveVoicing(of: played, to: &way, isWholeSpeaker: own.count == 1)
+                }
                 routing.speakers[s].ways[w] = way
             }
         }
@@ -237,11 +290,19 @@ struct PlayedLevels {
     ) throws -> Level {
         var level = kept.level
         func protected(_ output: Output) -> Bool { output.way?.limiter != nil || output.way?.powerLimit != nil }
+        /// EQ and the rest go with the speaker, so what another speaker played on this output does not count (G110).
+        func voiced(_ output: Output) -> Bool {
+            output.source == source && output.isWholeSpeaker && output.way.flatMap(Self.voicing) != nil
+        }
         let others = compared(source, at: endpoint)
-        if let output = (others.now + others.before).first(where: protected) {
-            let held = "its own \(output.way?.limiter != nil ? "limiter" : "power limit"), which the chosen speakers cannot hold, "
+        let isPlaying = now.contains { $0.source == source }
+        if let output = (others.now + others.before).first(where: protected)
+            ?? (isPlaying ? others.now : others.before).first(where: voiced) {
+            let kind = output.way?.limiter != nil ? "limiter" : output.way?.powerLimit != nil ? "power limit"
+                : output.way.flatMap(Self.voicing) ?? "settings"
+            let held = "its own \(kind), which the chosen speakers cannot hold, "
                 + "so nothing was changed. "
-            throw SystemSetupFlowModel.SystemSetupApplyError(others.now.contains(where: protected)
+            throw SystemSetupFlowModel.SystemSetupApplyError(others.now.contains { protected($0) || voiced($0) }
                 ? "\(outputName(output.endpoint)) plays with \(held)If its driver does not need it, switch it off in the "
                     + "routing matrix on the Speakers page first."
                 : "\(outputName(output.endpoint)) played with \(held)Cancel the setup to get it back. If its driver does not "

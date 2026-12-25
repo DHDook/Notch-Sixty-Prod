@@ -421,7 +421,7 @@ final class OutputRoutingPageModel: ObservableObject {
             errorText = nil
             rebuildNotes = []
             stored = true
-        } catch SpeakerSetupRefusal.highPassLowered(let lowering) where confirmedStore != nil && !lowering.removesHighPass {
+        } catch SpeakerSetupRefusal.highPassLowered(let lowering) where confirmedStore != nil && !lowering.removesFilter {
             errorText = nil
             unconfirmed = (load(), next, whenStored)
             pendingLowering = lowering
