@@ -26,6 +26,27 @@ extension ProductProfileController {
         return (try? engine.measurementGroupProfile()) ?? nil
     }
 
+    /// What the Speaker Lab and the speaker optimizer measure (E39 S6c, G21): the output group's profile, derived from its
+    /// routing, else the enabled profile stored with the system; nil without one. Throws the reason a group is refused.
+    /// `activeDrivers` is for the Lab, which sweeps the drivers of an active speaker one by one.
+    func labProfile(activeDrivers: Bool) throws -> OutputDeviceProfileConfiguration? {
+        if engine.activeOutputGroup != nil {
+            return activeDrivers ? try engine.measurementLabGroupProfile() : try engine.measurementGroupProfile()
+        }
+        guard let profile = selectedSystemProfile?.state.outputDeviceProfile, profile.enabled else { return nil }
+        return profile
+    }
+
+    /// The routing whose drivers the Lab sweeps: what the group plays, else the one stored with the system.
+    var labSpeakerRouting: SpeakerRoutingConfiguration? {
+        engine.activeOutputGroup != nil ? engine.speakerRoutingConfiguration : selectedSystemProfile?.state.speakerRouting
+    }
+
+    /// Why the group cannot be measured by the Lab (or the optimizer), or nil.
+    func labGroupRefusal(activeDrivers: Bool) -> String? {
+        do { _ = try labProfile(activeDrivers: activeDrivers); return nil } catch { return error.localizedDescription }
+    }
+
     /// Every write of a group's calibration checks this first: while the selected system's crossover is not loaded, the
     /// group in the engine is not that system's. Nothing to check without a group.
     func requireGroupCrossoverLoaded() throws {

@@ -31,17 +31,22 @@ extension MultichannelCalibrationController {
         guard microphone.permissionStatus == .authorized else {
             throw MultichannelCalibrationCampaignError.microphonePermissionRequired
         }
-        guard let output = engine.selectedOutputDevice, let selectedOutputUID = engine.routeConfiguration.selectedOutputUID else {
+        // On a group its leader gives the rate and the clock, and the group must be complete (E39 S6c, G21).
+        _ = try engine.measurementLabRoutePlan(for: nil)
+        guard let output = engine.measurementOutputDevice, let referenceUID = engine.measurementReferenceUID else {
             throw MultichannelCalibrationCampaignError.outputRequired
         }
         guard let routing = engine.speakerRoutingConfiguration, routing.enabled else { throw WayMeasurerError.routingRequired }
-        setPlaybackNotice(try MeasurementPlaybackPolicy.stopPlaybackIfRunning(engine))
         let settings = microphone.sweepSettings(sampleRate: output.nominalSampleRate, levelDBFS: Self.wayPassLevelDBFS)
-        return try SpeakerMeasurementLabRoutedWayAcquisitionPlanner().prepare(
+        let acquisition = try SpeakerMeasurementLabRoutedWayAcquisitionPlanner().prepare(
             wayID: wayID, routing: routing,
             environment: SpeakerMeasurementLabRoutedWayEnvironment(
-                availableOutputs: engine.outputDevices, sampleRate: output.nominalSampleRate, selectedOutputUID: selectedOutputUID),
+                availableOutputs: engine.outputDevices, sampleRate: output.nominalSampleRate, selectedOutputUID: referenceUID,
+                isOutputGroup: measuresOutputGroup),
             sweep: settings)
+        // Last: a driver that must not be swept is refused while playback still runs.
+        setPlaybackNotice(try MeasurementPlaybackPolicy.stopPlaybackIfRunning(engine))
+        return acquisition
     }
 }
 
@@ -53,7 +58,7 @@ extension CalibrationSeatMeasurer {
         guard let routing = calibration.engine.speakerRoutingConfiguration else { return [] }
         return MultichannelWayCaptureTargets.missing(
             routing: routing, seatIDs: seatIDs, captures: calibration.wayCaptures, overrides: overrides, excluded: excluded,
-            sampleRate: calibration.engine.selectedOutputDevice?.nominalSampleRate ?? 0)
+            sampleRate: calibration.engine.measurementOutputDevice?.nominalSampleRate ?? 0)
     }
 
     /// Captures every missing in-band way at the given seats (one way at a time; seats together when each has its own
@@ -124,7 +129,10 @@ extension CalibrationSeatMeasurer {
             let take = try await MultiMicMeasurementRunner.captureTake(
                 plan: plan, timeoutSeconds: timeout, pollSeconds: pollSeconds,
                 dropouts: calibration.microphone.dropoutWatcher,
-                makeTransport: wayTransport(acquisition, calibration.engine.outputDevices))
+                makeTransport: calibration.offset(
+                    of: acquisition.binding.physicalOutputChannelIndex, routePlan: acquisition.binding.carrierRoutePlan,
+                    sampleRate: program.sampleRate
+                ).marking(wayTransport(acquisition, calibration.engine.outputDevices), sampleRate: program.sampleRate))
             captures = take.captures
             dropoutWarning = take.dropoutWarning
         } catch MultiMicError.missingMic(let seat) {

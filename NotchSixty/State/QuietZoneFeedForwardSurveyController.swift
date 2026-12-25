@@ -117,6 +117,9 @@ final class QuietZoneFeedForwardSurveyController: ObservableObject {
     private let multibusAnalysisOperation: MultichannelCalibrationAnalysisOperation
     private let settlingSecondsOverride: Double?
     private var multibusTransport: (any MultichannelCalibrationTransporting)?
+    /// E39 S6c: what a group measurement plays through, and each member's reported latency. Replaced in tests.
+    var groupTransportFactory = OutputGroupStereoMeasurementTransport.hardware
+    var groupLatencySeconds: (AudioOutputDevice) -> Double? = AudioIOEngine.reportedOutputLatencySeconds
     /// E26 S7c: the per-output leakage records of the last class A leakage measurement.
     @Published private(set) var leakageRecords: [CombinedAncPathRecord] = []
     /// E29 S7 part 3 (G20, behind `e29.room-model`): the one gate the sub-path and Quiet Zone designs pass their
@@ -297,7 +300,7 @@ final class QuietZoneFeedForwardSurveyController: ObservableObject {
                 audioLifecycle: quietZone.engine.lifecycleState
             ) else { throw QuietZoneFeedForwardSurveyError.playbackMustBeIdle }
             try quietZone.engine.requireStoredCrossover()  // E39 S6f (G60): the sweep never goes through Start
-            guard let output = calibration.selectedOutputDevice else {
+            guard let output = quietZone.engine.measurementOutputDevice else {
                 throw QuietZoneFeedForwardSurveyError.noOutputSelected
             }
             let seat = try seat()
@@ -336,7 +339,7 @@ final class QuietZoneFeedForwardSurveyController: ObservableObject {
             let plan = try RoomCorrectionMeasurementPlan(
                 program: program, settlingSeconds: calibration.interPassSettlingSeconds
             )
-            let transport = try transportFactory(output, seat.device, survey.referenceChannel, plan)
+            let transport = try stereoTransport(output, seat.device, survey.referenceChannel, plan)
             try transport.start()
             leakageTransport = transport
             activity = .measuringLeakage(progress: 0)
@@ -349,7 +352,7 @@ final class QuietZoneFeedForwardSurveyController: ObservableObject {
                     var current = transport
                     for index in 0..<Self.leakageRepeats {
                         if index > 0 {
-                            current = try self.transportFactory(output, seat.device, survey.referenceChannel, plan)
+                            current = try self.stereoTransport(output, seat.device, survey.referenceChannel, plan)
                             try current.start()
                             self.leakageTransport = current
                         }
@@ -398,7 +401,7 @@ final class QuietZoneFeedForwardSurveyController: ObservableObject {
                 audioLifecycle: quietZone.engine.lifecycleState
             ) else { throw QuietZoneFeedForwardSurveyError.playbackMustBeIdle }
             try quietZone.engine.requireStoredCrossover()  // E39 S6f (G60): the sweep never goes through Start
-            guard let output = calibration.selectedOutputDevice else {
+            guard let output = quietZone.engine.measurementOutputDevice else {
                 throw QuietZoneFeedForwardSurveyError.noOutputSelected
             }
             guard let arrangement = quietZone.arrangement else { throw QuietZoneFeedForwardSurveyError.subPathNotNeeded }
@@ -428,7 +431,7 @@ final class QuietZoneFeedForwardSurveyController: ObservableObject {
                 try RoomCorrectionSweepGenerator().makeProgram(settings: settings), bass: bass)
             let plan = try RoomCorrectionMeasurementPlan(
                 program: program, settlingSeconds: calibration.interPassSettlingSeconds)
-            let transport = try transportFactory(output, seat.device, seat.channel, plan)
+            let transport = try stereoTransport(output, seat.device, seat.channel, plan)
             try transport.start()
             leakageTransport = transport
             activity = .measuringLeakage(progress: 0)
@@ -515,6 +518,23 @@ final class QuietZoneFeedForwardSurveyController: ObservableObject {
         }
     }
 
+    /// Left and right through the output group's speakers when one is active (E39 S6c, G21), else today's stereo
+    /// transport. It measures only: nothing here designs, arms or permits a treatment.
+    private func stereoTransport(
+        _ output: AudioOutputDevice, _ input: AudioInputDevice, _ channel: Int, _ plan: RoomCorrectionMeasurementPlan
+    ) throws -> any RoomCorrectionCalibrationTransporting {
+        let engine = quietZone.engine
+        guard let route = try engine.measurementRoutePlan() else { return try transportFactory(output, input, channel, plan) }
+        return try OutputGroupStereoMeasurementTransport(
+            routePlan: route, outputs: engine.outputDevices, input: input, inputChannelIndex: channel, plan: plan,
+            offset: {
+                engine.measurementOffset(
+                    ofPhysicalChannel: $0, routePlan: route, sampleRate: plan.program.sampleRate,
+                    latencySeconds: self.groupLatencySeconds)
+            },
+            factory: groupTransportFactory)
+    }
+
     private func pollLeakage(
         _ transport: any RoomCorrectionCalibrationTransporting, repeatIndex: Int
     ) async throws -> RoomCorrectionCalibrationCapture {
@@ -531,7 +551,8 @@ final class QuietZoneFeedForwardSurveyController: ObservableObject {
         }
         let capture = try transport.finishAndMaterialize()
         leakageTransport = nil
-        return capture
+        guard capture.pendingOffsets != nil else { return capture }
+        return try await Task.detached(priority: .userInitiated) { try capture.offsetCorrected() }.value
     }
 
     private func recomputeDesign() {
@@ -584,6 +605,11 @@ extension QuietZoneFeedForwardSurveyController {
 
     private func classARoute(output: AudioOutputDevice) throws -> ClassARoute {
         let engine = quietZone.engine
+        // E39 S6c (G21): a group's own route; it refuses a speaker whose driver must not get a full sweep.
+        if let plan = try engine.measurementRoutePlan() {
+            return ClassARoute(
+                plan: plan, map: try SubPathMeasurement.outputMap(routePlan: plan), outputs: engine.outputDevices)
+        }
         guard let profile = quietZone.profiles.selectedSystemOutputDeviceProfile, profile.enabled,
               let uid = engine.routeConfiguration.selectedOutputUID
         else { throw QuietZoneFeedForwardSurveyError.outputProfileRequired }
@@ -599,8 +625,21 @@ extension QuietZoneFeedForwardSurveyController {
         route: ClassARoute, seat input: AudioInputDevice, channel: Int, program: RoomCorrectionSweepProgram,
         primary: SubActuatorOutputSignal, lanes: [MultichannelLaneProgram], progress: (Double) -> Activity
     ) async throws -> RoomCorrectionChannelMeasurement {
-        let transport = try multibusTransportFactory(
-            route.plan, route.outputs, input, channel, program, primary.outputChannel, primary.samples, lanes)
+        let engine = quietZone.engine
+        func offset(_ physical: UInt32) -> MeasurementOffsetCorrection {
+            engine.measurementOffset(
+                ofPhysicalChannel: physical, routePlan: route.plan, sampleRate: program.sampleRate,
+                latencySeconds: groupLatencySeconds)
+        }
+        let correction = offset(primary.outputChannel)
+        let laneOffsets = lanes.map { offset($0.outputChannelIndex) }
+        let aligned = laneOffsets.allSatisfy { $0 == correction } ? lanes : try await Task.detached(priority: .userInitiated) {
+            try zip(lanes, laneOffsets).map { try $0.aligned(from: $1, to: correction, sampleRate: program.sampleRate) }
+        }.value
+        let transport = OffsetMarkingCalibrationTransport.wrapping(
+            try multibusTransportFactory(
+                route.plan, route.outputs, input, channel, program, primary.outputChannel, primary.samples, aligned),
+            correction: correction, sampleRate: program.sampleRate)
         try transport.start()
         multibusTransport = transport
         while true {
@@ -611,9 +650,13 @@ extension QuietZoneFeedForwardSurveyController {
             }
             if snapshot.complete { break }
         }
-        let capture = try transport.finishAndMaterialize()
+        var capture = try transport.finishAndMaterialize()
         multibusTransport = nil
         activity = .analyzing
+        if capture.pendingOffset != nil {
+            let raw = capture
+            capture = try await Task.detached(priority: .userInitiated) { try raw.offsetCorrected() }.value
+        }
         return try await multibusAnalysisOperation(capture, program, nil)
     }
 

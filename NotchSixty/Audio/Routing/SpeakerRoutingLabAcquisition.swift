@@ -12,6 +12,9 @@ enum SpeakerMeasurementLabRoutedWayError: Error, Equatable, LocalizedError {
     case routingRequired
     case wayNotFound
     case wayNotProtected
+    /// E39 S6c (G22): the driver's protection is missing or not known; names it.
+    case driverUnprotected(String)
+    case driverNeedsHighPass(String)
     case noProtectedPassband
     case endpointUnresolvable(String)
     case insufficientCarrierRoutes
@@ -27,6 +30,10 @@ enum SpeakerMeasurementLabRoutedWayError: Error, Equatable, LocalizedError {
             return "The driver is not in the routing matrix."
         case .wayNotProtected:
             return "The driver needs a high-pass or low-pass filter and its limiter on before the lab may sweep it."
+        case .driverUnprotected(let driver):
+            return "\(driver) has no crossover filter and limiter, so a sweep could damage it. Add them on the Output Routing page, or confirm its driver type there if it plays full range."
+        case .driverNeedsHighPass(let driver):
+            return "\(driver) has no high-pass, and it is a tweeter or midrange driver or its type is not confirmed. A sweep could damage it, so add its high-pass or confirm its driver type on the Output Routing page first."
         case .noProtectedPassband:
             return "The driver's passband is too narrow at this sample rate for a protected sweep (it needs at least 1.7:1 between its guard corners)."
         case .endpointUnresolvable(let reason):
@@ -48,6 +55,8 @@ struct SpeakerMeasurementLabRoutedWayEnvironment: Equatable, Sendable {
     var availableOutputs: [AudioOutputDevice]
     var sampleRate: Double
     var selectedOutputUID: String
+    /// E39 S6c: the routing plays an output group, whose clock leader is `selectedOutputUID`.
+    var isOutputGroup = false
 }
 
 /// A way bound to its physical channel, and the exact state it was bound against.
@@ -84,7 +93,14 @@ struct SpeakerMeasurementLabRoutedWayRoutePlanner: Sendable {
               let way = owner.ways.first(where: { $0.id == wayID }) else {
             throw SpeakerMeasurementLabRoutedWayError.wayNotFound
         }
-        guard way.isProtectedMeasurementCandidate else { throw SpeakerMeasurementLabRoutedWayError.wayNotProtected }
+        guard way.isProtectedMeasurementCandidate else {
+            throw environment.isOutputGroup
+                ? SpeakerMeasurementLabRoutedWayError.driverUnprotected(SpeakerSetupPlanner.driverName(owner, way))
+                : .wayNotProtected
+        }
+        guard !way.sweepNeedsHighPass(onOutputGroup: environment.isOutputGroup) else {
+            throw SpeakerMeasurementLabRoutedWayError.driverNeedsHighPass(SpeakerSetupPlanner.driverName(owner, way))
+        }
         guard let passband = way.protectedPassband(sampleRate: environment.sampleRate) else {
             throw SpeakerMeasurementLabRoutedWayError.noProtectedPassband
         }

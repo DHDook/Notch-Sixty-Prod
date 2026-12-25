@@ -85,6 +85,9 @@ final class RoomCorrectionCalibrationController: ObservableObject {
     /// the dropouts of a take kept with a warning (stamped on its analysis).
     private var activeWatch: MeasurementTakeWatch?
     private var takeAttempt = 0
+    /// E39 S6c (G48): ends a take whose devices went away or stopped. `measurementClock` is replaced in tests.
+    private var progressWatch: MeasurementProgressWatch?
+    var measurementClock: () -> Double = MeasurementProgressWatch.uptime
     /// Makes the running measurement's transport again for a retake, on the route it started with.
     private var makeTake: (() throws -> any RoomCorrectionCalibrationTransporting)?
     private var keptTakeDropouts: UInt64 = 0
@@ -404,6 +407,8 @@ final class RoomCorrectionCalibrationController: ObservableObject {
             // E24 S13b (G7): the watch begins before the IOProc starts, so start-up dropouts count.
             activeWatch = dropoutWatcher.begin(ioDevice: transport.ioDeviceID)
             try transport.start()
+            progressWatch = .watching(
+                route: route, output: output, devices: engine.outputDevices, input: input, now: measurementClock())
 
             try stateMachine.transition(to: .measuring)
             publishState()
@@ -435,7 +440,13 @@ final class RoomCorrectionCalibrationController: ObservableObject {
     @discardableResult
     func finishMeasurementIfComplete() throws -> Bool {
         guard state == .measuring, let transport = activeTransport else { return false }
-        guard transport.snapshot()?.complete == true else { return false }
+        guard let snapshot = transport.snapshot(), snapshot.complete else {
+            if let interruption = interruption(cursor: UInt64(transport.snapshot()?.frameCursor ?? 0)) {
+                recordFailure(interruption)
+                throw interruption
+            }
+            return false
+        }
         let dropouts = activeWatch.map { dropoutWatcher.finish($0) } ?? 0
         activeWatch = nil
         switch dropoutWatcher.decide(attempt: takeAttempt, dropouts: dropouts) {
@@ -449,6 +460,13 @@ final class RoomCorrectionCalibrationController: ObservableObject {
         }
         _ = try finishMeasurement()
         return true
+    }
+
+    private func interruption(cursor: UInt64) -> MeasurementInterruption? {
+        progressWatch?.check(
+            cursor: cursor, at: measurementClock(), outputUIDs: Set(engine.outputDevices.map(\.uid)),
+            freshOutputUIDs: { (try? engine.refreshOutputDevices()).map { Set($0.map(\.uid)) } },
+            inputUIDs: { (try? inputCatalog.inputDevices()).map { Set($0.map(\.uid)) } })
     }
 
     /// Left and right through the output group's speakers when one is active (E39 S6b), else today's stereo transport.
@@ -484,6 +502,7 @@ final class RoomCorrectionCalibrationController: ObservableObject {
             // E24 S13b (G7): the watch begins before the IOProc starts, so start-up dropouts count.
             activeWatch = dropoutWatcher.begin(ioDevice: next.ioDeviceID)
             try next.start()
+            progressWatch?.restart(now: measurementClock())
         } catch {
             activeWatch = nil
             activeTransport?.cancel()

@@ -18,6 +18,7 @@ enum OutputGroupMeasurementIssue: Error, Equatable, LocalizedError {
     case customMatrix
     case missingSpeaker(OutputProgramRole)
     case writeBackMismatch
+    case offsetTooLarge
 
     var errorDescription: String? {
         switch self {
@@ -35,6 +36,8 @@ enum OutputGroupMeasurementIssue: Error, Equatable, LocalizedError {
             return "No output is assigned to \(role.displayName) in the output group."
         case .writeBackMismatch:
             return "The output group's speakers changed since they were measured. Measure again."
+        case .offsetTooLarge:
+            return "The offset between the output devices is too large to measure them together. Measure the offset again on the Output Routing page."
         }
     }
 }
@@ -57,21 +60,39 @@ enum OutputGroupMeasurement {
         return way
     }
 
-    private static func roles(_ layout: OutputProgramLayout) -> [OutputProgramRole] {
-        layout.roles.filter { $0 != .lowFrequencyEffects }
+    /// The routed speaker an ordinary (full-range) sweep of `source` would play through.
+    static func speaker(
+        for source: MultichannelCalibrationSource, in routing: SpeakerRoutingConfiguration, layout: OutputProgramLayout
+    ) -> RoutedSpeaker? {
+        routing.speakers.first { speaker in
+            switch source {
+            case .speaker(let role):
+                return speaker.source.kind == .program && layout.roles.indices.contains(speaker.source.index)
+                    && layout.roles[speaker.source.index] == role
+            case .subwoofer(let index):
+                return speaker.source.kind == .sub && speaker.source.index == Int(index)
+            }
+        }
     }
 
-    /// The profile the measurement path runs on. `layout` is the program layout the group plays.
+    /// The profile the measurement path runs on. `layout` is the program layout the group plays. With `namesOnly` (the
+    /// Speaker Lab, S6c G22) a speaker that no full-range sweep may play stands in with its lowest driver's output, so the
+    /// group has an identity and its drivers can be swept one by one; `AudioIOEngine.measurementLabRoutePlan(for:)` still
+    /// refuses a full-range sweep of that speaker by name.
     static func profile(
-        group: OutputGroup, routing: SpeakerRoutingConfiguration?, layout: OutputProgramLayout
+        group: OutputGroup, routing: SpeakerRoutingConfiguration?, layout: OutputProgramLayout, namesOnly: Bool = false
     ) throws -> OutputDeviceProfileConfiguration {
         guard let routing, routing.enabled, !routing.speakers.isEmpty else { throw OutputGroupMeasurementIssue.noRouting }
         guard routing.matrix.isEmpty else { throw OutputGroupMeasurementIssue.customMatrix }
-        let lanes = roles(layout)
+        let lanes = layout.roles  // the numbering of `makeLivePlan` and the graph (S6c, G23)
         var speakers: [SemanticSpeakerOutputAssignment] = []
         var subs: [PhysicalSubwooferOutputAssignment] = []
         for speaker in routing.speakers {
-            let way = try measuredWay(speaker)
+            let way: RoutedWay
+            do { way = try measuredWay(speaker) } catch {
+                guard namesOnly, let lowest = lowestWay(speaker) else { throw error }
+                way = lowest
+            }
             switch speaker.source.kind {
             case .program:
                 guard lanes.indices.contains(speaker.source.index),
@@ -86,7 +107,10 @@ enum OutputGroupMeasurement {
                     index: UInt32(speaker.source.index), destination: way.endpoint, calibration: subCalibration(way)))
             }
         }
-        if let missing = lanes.first(where: { role in !speakers.contains { $0.role == role } }) {
+        if let missing = lanes.first(where: { role in
+            // With subs the LFE plays through them, so it needs no output of its own.
+            !(role == .lowFrequencyEffects && !subs.isEmpty) && !speakers.contains { $0.role == role }
+        }) {
             throw OutputGroupMeasurementIssue.missingSpeaker(missing)
         }
         return OutputDeviceProfileConfiguration(
@@ -102,7 +126,7 @@ enum OutputGroupMeasurement {
     static func writing(
         _ applied: OutputDeviceProfileConfiguration, into routing: SpeakerRoutingConfiguration
     ) throws -> SpeakerRoutingConfiguration {
-        let lanes = roles(applied.programLayout)
+        let lanes = applied.programLayout.roles
         var next = routing
         for index in next.speakers.indices {
             let speaker = next.speakers[index]
@@ -155,6 +179,10 @@ enum OutputGroupMeasurement {
             }
         }
         return next
+    }
+
+    private static func lowestWay(_ speaker: RoutedSpeaker) -> RoutedWay? {
+        speaker.ways.min { ($0.effectiveHighPassHz ?? 0) < ($1.effectiveHighPassHz ?? 0) }
     }
 
     // MARK: Calibration of one way
@@ -232,6 +260,15 @@ struct MeasurementOffsetCorrection: Equatable, Sendable {
         return try MeasurementCore.shiftCapture(samples, advanceFrames: offsetSeconds * sampleRate)
     }
 
+    /// `factory` with every capture marked with this offset; `factory` itself when there is nothing to take out.
+    func marking(_ factory: @escaping MultiMicTransportFactory, sampleRate: Double) -> MultiMicTransportFactory {
+        guard offsetSeconds != 0 else { return factory }
+        return { primary, additional in
+            OffsetMarkingCalibrationTransport.wrapping(
+                try factory(primary, additional), correction: self, sampleRate: sampleRate)
+        }
+    }
+
     /// `deviceUID` against `referenceUID` at `sampleRate`: the measured record, else the reported latency difference.
     /// Never refuses: a missing reading counts as no difference and the result still says it is an estimate.
     static func resolve(
@@ -280,6 +317,33 @@ extension MultichannelCalibrationCapture {
         corrected.pendingOffset = nil
         return corrected
     }
+}
+
+extension MultichannelLaneProgram {
+    /// This lane moved so it leaves its device together with a sweep on another one: playback on satellites lines the two
+    /// up itself, a measurement aggregate does not. `own` and `reference` are the two devices' offsets; the capture then
+    /// carries `reference` alone. Whole frames move the start, the rest is a fractional shift in the core (worker thread).
+    func aligned(
+        from own: MeasurementOffsetCorrection, to reference: MeasurementOffsetCorrection, sampleRate: Double
+    ) throws -> MultichannelLaneProgram {
+        let delayFrames = (reference.offsetSeconds - own.offsetSeconds) * sampleRate
+        guard delayFrames != 0 else { return self }
+        let whole = delayFrames.rounded(.down)
+        guard whole.isFinite, abs(whole) < Double(Int32.max), startFrame + Int(whole) >= 0 else {
+            throw OutputGroupMeasurementIssue.offsetTooLarge
+        }
+        var moved = self
+        moved.startFrame += Int(whole)
+        let fraction = delayFrames - whole
+        if fraction > 0 {
+            let room = [Float](repeating: 0, count: Self.fractionalShiftRoom)
+            moved.samples = try MeasurementCore.shiftCapture(samples + room, advanceFrames: -fraction)
+        }
+        return moved
+    }
+
+    /// Silence after the lane, so a fraction of a frame of delay cuts nothing off.
+    private static let fractionalShiftRoom = 64
 }
 
 /// Wraps a measurement transport on a group member and marks its capture with the member's offset. The capture is

@@ -90,16 +90,13 @@ extension AudioIOEngine {
                 uid: sat.uid, name: names[sat.uid] ?? sat.uid, rate: sat.rate, estimate: byUID[sat.uid],
                 expectedSeconds: (sat.halLatencySeconds ?? 0) - (master.halLatencySeconds ?? 0) + sat.addedLatencySeconds)
         }
-        let table = outputDeviceProfileConfiguration?.deviceOffsets
+        let table = storedDeviceOffsets
         let evaluation = OutputGroupOffsetPolicy.evaluate(leaderUID: master.uid, leaderRate: master.rate, members: members, table: table)
         output.offsetStatuses = Dictionary(evaluation.statuses.map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
         if !evaluation.newBaselines.isEmpty {
-            var profile = outputDeviceProfileConfiguration ?? OutputDeviceProfileConfiguration()
-            var updated = profile.deviceOffsets ?? DeviceOffsetTable()
+            var updated = table ?? DeviceOffsetTable()
             evaluation.newBaselines.forEach { updated.storeStartBaseline($0) }
-            profile.deviceOffsets = updated
-            commitOutputDeviceProfileConfiguration(
-                profile, after: publishingNothing(because: "start baselines do not reach the graph"))
+            commitDeviceOffsets(updated, because: "start baselines do not reach the graph")
         }
         if let message = evaluation.stopMessage {
             let exposed = crossoverExposureWarning  // E39 S6h (G95): read while the crossover is still in use

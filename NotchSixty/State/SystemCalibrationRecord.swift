@@ -32,6 +32,9 @@ struct SystemCalibrationStamp: Codable, Equatable, Sendable {
     var crossover: UInt64
     /// Manual trim, delay and polarity: per-way trim, delay and polarity, sub gain and sub polarity.
     var trims: UInt64
+    /// E39 S6c (G49): how the devices of an output group were kept in time. nil for one device, with `e39.multi-dac` off and
+    /// in a stamp from before S6c, so those encode as they did.
+    var clockPath: OutputGroupClockPath?
 
     init(
         outputUID: String?, arrangement: SystemArrangement?, outputRouting: MultiOutputRoutingConfiguration?,
@@ -39,6 +42,7 @@ struct SystemCalibrationStamp: Codable, Equatable, Sendable {
     ) {
         self.outputUID = outputUID
         self.arrangement = SystemCalibrationFingerprint.of(arrangement)
+        self.clockPath = OutputGroupClockPath.current(arrangement: arrangement, routing: speakerRouting)
 
         var neutralRouting = speakerRouting
         var trimValues: [Double] = []
@@ -73,12 +77,14 @@ struct SystemCalibrationStamp: Codable, Equatable, Sendable {
         if routing != recorded.routing { result.append(.routing) }
         if crossover != recorded.crossover { result.append(.crossover) }
         if trims != recorded.trims { result.append(.trims) }
+        // The offset between the devices is measured for one path only; a stamp that does not name one says nothing.
+        if let now = clockPath, let then = recorded.clockPath, now != then { result.append(.clockPath) }
         return result
     }
 }
 
 enum SystemCalibrationChange: String, Equatable, Sendable {
-    case output, arrangement, routing, crossover, trims, moved
+    case output, arrangement, routing, crossover, trims, clockPath, moved
 
     /// The reason in plain words, as shown on the row and on the Dashboard.
     var reason: String {
@@ -88,6 +94,7 @@ enum SystemCalibrationChange: String, Equatable, Sendable {
         case .routing: return "the output routing changed"
         case .crossover: return "the crossover changed"
         case .trims: return "a trim, delay or polarity changed"
+        case .clockPath: return "the output devices are now kept in time in a different way"
         case .moved: return "you said something moved"
         }
     }

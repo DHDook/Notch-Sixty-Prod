@@ -145,7 +145,7 @@ extension AudioIOEngine {
         if headphone?.enabled == true { return nil }
         let plan: LiveNChannelOutputRoutePlan?
         if let routing, routing.enabled {
-            let layout = profile?.enabled == true ? (profile?.programLayout ?? .stereo) : .stereo
+            let layout = routedProgramLayout(profile: profile, routing: routing)
             plan = try? routing.makeLivePlan(
                 programLayout: layout, availableDevices: outputDevices, sampleRate: output.nominalSampleRate,
                 selectedOutputUID: output.uid, bassManagementEnabled: routing.subwooferSourceCount > 0)

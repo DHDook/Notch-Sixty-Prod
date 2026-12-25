@@ -89,6 +89,8 @@ final class SpeakerMeasurementLabController: ObservableObject {
     private var activeLevelSeriesExcitation: SpeakerMeasurementLabLevelSeriesExcitation?
     private let levelSeriesEvaluator = SpeakerMeasurementLabLevelSeriesEvaluator()
     private var analysisGeneration: UInt64 = 0
+    /// Reads a group member's reported latency when no aggregate offset is stored. Replaced in tests.
+    var groupLatencySeconds: (AudioOutputDevice) -> Double? = AudioIOEngine.reportedOutputLatencySeconds
 
     @Published private(set) var state:
         SpeakerOptimizerMeasurementControllerState = .idle
@@ -189,11 +191,11 @@ final class SpeakerMeasurementLabController: ObservableObject {
         MeasurementReadiness.evaluate(.init(
             permission: microphone.permissionStatus,
             hasInputDevice: microphone.selectedInputDevice != nil,
-            hasOutputDevice: engine.selectedOutputDevice != nil,
+            hasOutputDevice: engine.measurementOutputDevice != nil,
             outputIsWireless: WirelessOutputPolicy.applies(engine.selectedOutputDevice?.transport, flagOn: FeatureFlags().isEnabled(.followOutput)),
             requiresProfile: true,
-            hasProfile: profiles.selectedSystemProfile?.state.outputDeviceProfile?.enabled == true,
-            profileReason: SystemCapabilityText.profileRequiredReason(
+            hasProfile: (try? profiles.labProfile(activeDrivers: true)) != nil,
+            profileReason: profiles.labGroupRefusal(activeDrivers: true) ?? SystemCapabilityText.profileRequiredReason(
                 profile: profiles.selectedSystemProfile,
                 deviceChannelCount: Int(engine.selectedOutputDevice?.outputChannelCount ?? 0)),
             requiresWork: true,
@@ -226,14 +228,11 @@ final class SpeakerMeasurementLabController: ObservableObject {
             throw SpeakerMeasurementLabControllerError
                 .playbackSystemRequired
         }
-        guard let systemProfile = profiles.selectedSystemProfile,
-              let profile =
-                systemProfile.state.outputDeviceProfile,
-              profile.enabled else {
+        guard let profile = try profiles.labProfile(activeDrivers: true) else {
             throw SpeakerMeasurementLabControllerError
                 .outputDeviceProfileRequired
         }
-        guard let output = engine.selectedOutputDevice else {
+        guard let output = engine.measurementOutputDevice else {
             throw SpeakerMeasurementLabControllerError.outputRequired
         }
         guard microphone.permissionStatus == .authorized else {
@@ -303,15 +302,12 @@ final class SpeakerMeasurementLabController: ObservableObject {
             throw SpeakerMeasurementLabControllerError
                 .measurementInputRequired
         }
-        guard let output = engine.selectedOutputDevice,
-              let selectedOutputUID =
-                engine.routeConfiguration.selectedOutputUID else {
+        guard let output = engine.measurementOutputDevice,
+              let selectedOutputUID = engine.measurementReferenceUID else {
             throw SpeakerMeasurementLabControllerError.outputRequired
         }
         guard let systemProfile = profiles.selectedSystemProfile,
-              let profile =
-                systemProfile.state.outputDeviceProfile,
-              profile.enabled else {
+              let profile = try profiles.labProfile(activeDrivers: true) else {
             throw SpeakerMeasurementLabControllerError
                 .outputDeviceProfileRequired
         }
@@ -324,7 +320,10 @@ final class SpeakerMeasurementLabController: ObservableObject {
         try validateCurrentEnvironment(for: session)
         try refuseLevelSeriesStepAboveProtection(step, in: session)
 
-        let routePlan = try profile.makeLivePlan(
+        // A group's plan refuses a full-range sweep of a speaker whose driver must not get one (E39 S6c, G21, G22).
+        let sweptSource = step.labProtocol.sweptWayID == nil ? step.labProtocol.captureSource : nil
+        let onGroup = engine.activeOutputGroup != nil
+        let routePlan = try engine.measurementLabRoutePlan(for: sweptSource) ?? profile.makeLivePlan(
             availableDevices: engine.outputDevices,
             sampleRate: output.nominalSampleRate,
             selectedOutputUID: selectedOutputUID,
@@ -337,11 +336,12 @@ final class SpeakerMeasurementLabController: ObservableObject {
             multiOutputRouting: systemProfile.state.outputRouting,
             speakerDriverProcessing:
                 systemProfile.state.speakerDriverProcessing,
-            speakerRouting: systemProfile.state.speakerRouting,
+            speakerRouting: profiles.labSpeakerRouting,
             routedWayEnvironment: SpeakerMeasurementLabRoutedWayEnvironment(
                 availableOutputs: engine.outputDevices,
                 sampleRate: output.nominalSampleRate,
-                selectedOutputUID: selectedOutputUID),
+                selectedOutputUID: selectedOutputUID,
+                isOutputGroup: onGroup),
             coherentLeg: step.labProtocol.coherentLeg,
             sharedClockReferenceAvailable:
                 session.sharedClockReferenceConfiguration != nil
@@ -408,7 +408,7 @@ final class SpeakerMeasurementLabController: ObservableObject {
                 includeTwoTone: FeatureFlags().isEnabled(.imd))
         }
 
-        let transport: any MultichannelCalibrationTransporting
+        var transport: any MultichannelCalibrationTransporting
         let analysisProgram: RoomCorrectionSweepProgram
         var routedProvenance:
             SpeakerMeasurementLabRoutedWayCaptureProvenance? = nil
@@ -419,11 +419,12 @@ final class SpeakerMeasurementLabController: ObservableObject {
             let wayEnvironment = SpeakerMeasurementLabRoutedWayEnvironment(
                 availableOutputs: engine.outputDevices,
                 sampleRate: output.nominalSampleRate,
-                selectedOutputUID: selectedOutputUID)
+                selectedOutputUID: selectedOutputUID,
+                isOutputGroup: onGroup)
             let acquisition: SpeakerMeasurementLabRoutedWayAcquisition
             if step.labProtocol.levelSeriesID != nil {
                 let prepared = try routedWayAcquisitionPlanner.prepareSeries(
-                    wayID: wayID, routing: systemProfile.state.speakerRouting, environment: wayEnvironment,
+                    wayID: wayID, routing: profiles.labSpeakerRouting, environment: wayEnvironment,
                     sweep: settings,
                     repeatIndex: session.sharedClockReferenceConfiguration == nil ? step.repeatIndex : -1,
                     includeTwoTone: FeatureFlags().isEnabled(.imd))
@@ -431,7 +432,7 @@ final class SpeakerMeasurementLabController: ObservableObject {
                 levelSeriesExcitation = prepared.series
             } else {
                 acquisition = try routedWayAcquisitionPlanner.prepare(
-                    wayID: wayID, routing: systemProfile.state.speakerRouting, environment: wayEnvironment,
+                    wayID: wayID, routing: profiles.labSpeakerRouting, environment: wayEnvironment,
                     sweep: settings)
             }
             routedProvenance = acquisition.provenance
@@ -453,13 +454,13 @@ final class SpeakerMeasurementLabController: ObservableObject {
             // outputs or the selected device after compilation cancels rather than plays a stale waveform.
             guard profiles.selectedSystemProfileID == session.playbackSystemID,
                   acquisition.binding.matchesCurrentState(
-                      routing: profiles.selectedSystemProfile?.state.speakerRouting),
-                  engine.routeConfiguration.selectedOutputUID
+                      routing: profiles.labSpeakerRouting),
+                  engine.measurementReferenceUID
                     == acquisition.binding.carrierRoutePlan.referenceDeviceUID else {
                 throw SpeakerMeasurementLabRoutedWayError.wayChanged
             }
         } else {
-            guard capability.delegatedTransportPlans.count == 1,
+            guard capability.delegatedTransportPlans.count == 1, !onGroup || sweptSource != nil,
                   let physicalOutput =
                     capability.delegatedTransportPlans[0]
                         .physicalOutputChannelIndex else {
@@ -510,6 +511,15 @@ final class SpeakerMeasurementLabController: ObservableObject {
             }
         }
 
+        if routedProvenance == nil, let channel = capability.delegatedTransportPlans.first?.physicalOutputChannelIndex {
+            // A speaker on another device of the group carries that device's offset; `finishMeasurementIfComplete` takes it out.
+            transport = OffsetMarkingCalibrationTransport.wrapping(
+                transport,
+                correction: engine.measurementOffset(
+                    ofPhysicalChannel: channel, routePlan: routePlan, sampleRate: program.sampleRate,
+                    latencySeconds: groupLatencySeconds),
+                sampleRate: program.sampleRate)
+        }
         analysisGeneration &+= 1
         activeTransport = transport
         activeProgram = analysisProgram
@@ -560,11 +570,13 @@ final class SpeakerMeasurementLabController: ObservableObject {
         activeProgram = nil
         let levelSeriesExcitation = activeLevelSeriesExcitation
         activeLevelSeriesExcitation = nil
-        let analysisCapture = levelSeriesExcitation?.sweepCapture(materialized) ?? materialized
+        let rawCapture = levelSeriesExcitation?.sweepCapture(materialized) ?? materialized
         state = .analyzing
         let generation = analysisGeneration
 
         do {
+            let analysisCapture = rawCapture.pendingOffset == nil ? rawCapture
+                : try await Task.detached(priority: .userInitiated) { try rawCapture.offsetCorrected() }.value
             let analyzed = try await analysisOperation(
                 analysisCapture,
                 program,
@@ -690,13 +702,10 @@ final class SpeakerMeasurementLabController: ObservableObject {
     ) throws {
         guard profiles.selectedSystemProfileID
                 == session.playbackSystemID,
-              let systemProfile = profiles.selectedSystemProfile,
-              let profile =
-                systemProfile.state.outputDeviceProfile,
-              profile.enabled,
+              let profile = try profiles.labProfile(activeDrivers: true),
               profile.multichannelCalibrationRoutingSignature
                 == session.routingSignature,
-              let output = engine.selectedOutputDevice,
+              let output = engine.measurementOutputDevice,
               abs(output.nominalSampleRate - session.sampleRate)
                 < 0.5,
               let input = microphone.selectedInputDevice else {

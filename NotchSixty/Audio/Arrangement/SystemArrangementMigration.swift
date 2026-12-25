@@ -66,11 +66,15 @@ enum SystemArrangementMigration {
               let subs = routing.subEndpoints,
               !routing.speakers.contains(where: { $0.ways.count != 1 && $0.source.kind == .program }) else { return nil }
         let mains = routing.speakers.filter { $0.source.kind == .program }.sorted { $0.source.index < $1.source.index }
+        // Program lanes count every role (E39 S6c, G23); a routing stored before that counted them without the LFE.
         let layoutRoles: [(OutputProgramLayout, [OutputProgramRole])] = [
             .stereo, .threeOne, .fiveOne, .sevenOne, .fiveOneTwo, .fiveOneFour, .sevenOneFour, .nineOneSix,
         ].map { ($0, $0.roles.filter { $0 != .lowFrequencyEffects }) }
-        guard let (layout, roles) = layoutRoles.first(where: { $0.1.count == mains.count }),
-              mains.map(\.source.index) == Array(0..<mains.count) else { return nil }
+        guard let (layout, roles) = layoutRoles.first(where: { $0.1.count == mains.count }) else { return nil }
+        let lanes = mains.map(\.source.index)
+        guard lanes == Array(0..<mains.count) || lanes == roles.compactMap({ layout.roles.firstIndex(of: $0) }) else {
+            return nil
+        }
         let endpoints = mains.compactMap { $0.ways.first?.endpoint }
         guard endpoints.count == mains.count,
               let uid = endpoints.first?.deviceUID,

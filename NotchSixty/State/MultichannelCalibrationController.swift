@@ -137,12 +137,7 @@ struct MultichannelSeatPass {
 
     /// `factory` with every capture marked with this pass's offset, for captures that no timing chirp aligns.
     func markingOffset(_ factory: @escaping MultiMicTransportFactory) -> MultiMicTransportFactory {
-        guard offset.offsetSeconds != 0 else { return factory }
-        let offset = offset, rate = sampleRate
-        return { primary, additional in
-            OffsetMarkingCalibrationTransport.wrapping(
-                try factory(primary, additional), correction: offset, sampleRate: rate)
-        }
+        offset.marking(factory, sampleRate: sampleRate)
     }
 }
 
@@ -670,7 +665,7 @@ final class MultichannelCalibrationController: ObservableObject {
             selectedOutputUID: output.uid, bassManagementEnabled: planBassEnabled)
     }
 
-    private func offset(
+    func offset(
         of channel: UInt32, routePlan: LiveNChannelOutputRoutePlan, sampleRate: Double
     ) -> MeasurementOffsetCorrection {
         engine.measurementOffset(

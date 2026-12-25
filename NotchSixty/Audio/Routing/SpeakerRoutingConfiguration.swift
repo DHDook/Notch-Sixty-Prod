@@ -190,6 +190,10 @@ struct SpeakerRoutingConfiguration: Codable, Equatable, Sendable {
     /// the group is implied by the wired endpoints with the selected output as leader. Additive: a profile saved without
     /// it decodes unchanged, and an arrangement keeps its group in `SystemOutputs`. Never read by the compiler.
     var outputGroup: OutputGroup?
+    /// E39 S6c (G23): the program layout an output group's arrangement was compiled for, because a group has no output device
+    /// profile to name it. `RoutingSource.index` of a program source counts every role of the layout, the LFE included,
+    /// as the graph does. nil for one device and for a routing-only group (stereo). Additive, as the fields above.
+    var programLayout: OutputProgramLayout?
 
     init(
         schemaVersion: Int = SpeakerRoutingConfiguration.currentSchemaVersion,
@@ -218,9 +222,13 @@ struct SpeakerRoutingConfiguration: Codable, Equatable, Sendable {
         matrix = try c.decodeIfPresent([RoutingMatrixEntry].self, forKey: .matrix) ?? []
         acknowledgedClockKeys = try c.decodeIfPresent([String].self, forKey: .acknowledgedClockKeys) ?? []
         outputGroup = try c.decodeIfPresent(OutputGroup.self, forKey: .outputGroup)
+        programLayout = try c.decodeIfPresent(OutputProgramLayout.self, forKey: .programLayout)
     }
 
     var wayCount: Int { speakers.reduce(0) { $0 + $1.ways.count } }
+
+    /// Made for an output group: compiled from its arrangement, or carrying the group itself.
+    var belongsToGroup: Bool { programLayout != nil || (outputGroup.map { !$0.isSingleDevice } ?? false) }
 }
 
 /// The common cases. Each builds a configuration from physical endpoints; none reuses a legacy mode type.
@@ -371,7 +379,9 @@ extension SpeakerRoutingConfiguration {
         guard sampleRate.isFinite, sampleRate > 0 else { throw OutputDeviceProfileError.invalidSampleRate(sampleRate) }
         var orderedUIDs = [selectedOutputUID]
         for endpoint in endpoints where !orderedUIDs.contains(endpoint.deviceUID) { orderedUIDs.append(endpoint.deviceUID) }
-        guard endpoints.contains(where: { $0.deviceUID == selectedOutputUID }) else {
+        // E39 S6c (G26): the clock leader of a group may drive no speaker; it then plays silence and gives the clock.
+        guard endpoints.contains(where: { $0.deviceUID == selectedOutputUID })
+                || (belongsToGroup && FeatureFlags.isEnabledProcessWide(.multiDAC)) else {
             throw OutputDeviceProfileError.selectedOutputNotRouted(selectedOutputUID)
         }
         let byUID = Dictionary(availableDevices.map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
