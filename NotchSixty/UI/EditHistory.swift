@@ -231,6 +231,17 @@ final class EditHistory<State: Equatable & Sendable> {
         undoManager?.removeAllActions(withTarget: self)
     }
 
+    /// `clear` for a page that goes away while something it started may still finish (Detect): nothing is recorded until
+    /// `configure` is called again.
+    func detach() {
+        clear()
+        undoManager = nil
+        live = nil
+        apply = nil
+        applyAsync = nil
+        expected = nil
+    }
+
     // MARK: Undo manager plumbing
 
     private func registerUndo(_ entry: Entry) {

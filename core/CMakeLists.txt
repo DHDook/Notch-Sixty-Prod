@@ -1066,6 +1066,12 @@ target_compile_options(n60core_shed_test PRIVATE -Wno-unknown-warning-option)
 target_include_directories(n60core_shed_test PRIVATE src)
 target_link_libraries(n60core_shed_test PRIVATE n60core_graph_profile n60core Threads::Threads)
 add_test(NAME n60core_shed COMMAND n60core_shed_test)
+# E38 S50: collect and read at the moment a graph retires (hook of the same graph.cpp copy).
+add_executable(n60core_retire_order_test tests/test_retire_order.cpp)
+target_compile_definitions(n60core_retire_order_test PRIVATE N60_GRAPH_PROFILE)
+target_include_directories(n60core_retire_order_test PRIVATE src)
+target_link_libraries(n60core_retire_order_test PRIVATE n60core_graph_profile n60core Threads::Threads)
+add_test(NAME n60core_retire_order COMMAND n60core_retire_order_test)
 
 # E31 S1: n60_graph_describe_latency, the per-stage latency rule, against impulses through built graphs at the eight rates.
 add_executable(n60core_stage_latency_test tests/test_stage_latency.cpp)

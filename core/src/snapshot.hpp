@@ -186,31 +186,95 @@ uint32_t carryUpstreamState(SnapHeader *from, SnapHeader *to, uint32_t i, uint64
 
 // Control thread (immutable fields only).
 const StageRec *findStage(const SnapHeader *snap, uint32_t stageId);
-bool readMeter(SnapHeader *snap, uint32_t stageId, uint32_t lane, float *peak, float *rms);
+// `live` (may be null or the same graph) is the one being heard: while another replaces it, its unread peaks and counts belong
+// to the reading too, and it is read first, because readings only ever move from it to its successor.
+bool readMeter(SnapHeader *live, SnapHeader *snap, uint32_t stageId, uint32_t lane, float *peak, float *rms);
 // ABI v8 (E6 S8c). Control thread: over-range count of a meter stage lane (reset by the read), and the
 // dynamics readback of a compressor, expander or protection stage lane (grMaxDb, peaks reset by the read).
-bool readOverRange(SnapHeader *snap, uint32_t stageId, uint32_t lane, uint64_t *count);
-bool readDynamics(SnapHeader *snap, uint32_t stageId, uint32_t lane, n60_dynamics_readback *out);
+bool readOverRange(SnapHeader *live, SnapHeader *snap, uint32_t stageId, uint32_t lane, uint64_t *count);
+bool readDynamics(SnapHeader *live, SnapHeader *snap, uint32_t stageId, uint32_t lane, n60_dynamics_readback *out);
 // ABI v44 (E33 S10). Control thread: monotonic input-over count of a METER_IN lane (paramCount 2; never reset by the read).
 bool readInputOvers(SnapHeader *snap, uint32_t stageId, uint32_t lane, uint64_t *count);
 // Realtime thread, at adopt: the totals continue across a rebuild. Returns the bytes copied.
 uint64_t carryInputOvers(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING;
 
-// Realtime thread (E38 S49, G192): what an outgoing snapshot gathered between the publish that replaced it and the end of its
-// fade is handed to the snapshot that takes over, where the next read finds it: the peaks of the level meters and the maxima of
-// the protection stages as a maximum, over-range samples and hard-limit events as a count. `markReadings` runs when a rebuild
-// starts, `foldReadings` just before the outgoing snapshot retires (a refused or cancelled rebuild hands nothing on: the live
-// one goes on being read). Same stage id, kind and lane only. Bounded, no allocation, no lock, sound untouched, any rate; the
-// control thread may read `to` meanwhile. Returns the bytes moved.
-void markReadings(SnapHeader *live) N60_RT_NONBLOCKING;
+// Realtime thread (E38 S49 G192, S50 G196): readings across a rebuild. The level meters keep peaks and over-range samples since
+// the last read, the protection stages their true peaks, deepest reductions and hard-limit events. While two graphs render, each
+// such reading is kept in one place only, so a read, a cancel and the hand-over can neither repeat nor lose one:
+//  - `beginReadings` (a rebuild starts): both graphs hold back what they measure, block by block;
+//  - `commitReadings` (after both rendered a block): what was heard goes to the live graph's readings. While the new one only
+//    warms up that is the live one's own; during the fade it is the larger peak and the larger of the two counts (both count the
+//    same programme). A stage or lane that only one of them has keeps its own;
+//  - `hearReadings` (the fade starts): with the same latency at that stage both counts start here. A later new graph still has to
+//    play what the live one already counted; an earlier one is ahead by what the live one still has to play (HeldCount::miss);
+//  - `foldReadings` (just before the outgoing graph retires, also without a fade): what is still unread moves to its successor;
+//  - `settleReadings`: for as many frames as the two latencies differ, the graph that stays plays again what was already counted
+//    in the other, so after each block only what goes beyond that is new;
+//  - `releaseReadings`: the graph that stays measures for itself again.
+// Same stage id, kind and lane only. Peaks are not settled: with different latencies a peak that both play is read again when it
+// is heard again, which a peak-hold meter does not show. Limit of the counts: with different latencies a new graph that also
+// sounds different (louder) can bring in what it counted in its unheard warm-up, and one that goes over at other moments than the
+// live one can have some of that taken for the same event. And after two changes of the latency in quick succession (12, 30, 12 ms),
+// with clipping bursts 4 to 29 ms apart, the counts can be up to one burst too low. All only while the graphs change over.
+// `beginReadings` returns the largest latency difference at such a stage, in frames; `played` counts the frames of the rebuild,
+// with the block just rendered of `frames`.
+// All bounded, no allocation, no lock, sound untouched, any rate and channel count, no latency; the control thread may read either
+// graph meanwhile. A new snapshot starts with nothing held. `foldReadings` returns the bytes moved.
+uint32_t beginReadings(SnapHeader *live, SnapHeader *next) N60_RT_NONBLOCKING;
+void commitReadings(SnapHeader *live, SnapHeader *next, bool nextHeard, uint64_t played, uint32_t frames) N60_RT_NONBLOCKING;
+void hearReadings(SnapHeader *live, SnapHeader *next) N60_RT_NONBLOCKING;
+void settleReadings(SnapHeader *h) N60_RT_NONBLOCKING;
+void releaseReadings(SnapHeader *h) N60_RT_NONBLOCKING;
 uint64_t foldReadings(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING;
-// The count to hand on. While a rebuild runs both snapshots count the same programme, so of what the outgoing one counted then
-// (`since`) only what the incoming one (`counted`) did not is added; what it counted before that, only it can know.
-// `unread` is all it still holds.
-inline uint64_t countToHandOn(uint64_t unread, uint64_t since, uint64_t counted) {
-    const uint64_t shared = std::min(unread, since);
-    return (unread - shared) + (shared > counted ? shared - counted : 0);
-}
+
+// Realtime thread. One event count of a stage across a rebuild: everything counted, where that stood when the rebuild began, and
+// how much since then has been handed to the readers. `given` is ahead of `since()` while the graph still has to play what was counted
+// in the other one; a new rebuild keeps that much.
+struct HeldCount {
+    uint64_t all, base, given;
+    uint64_t missed;  // new graph: what the live one counted from before this one began, part of since()
+    uint64_t opening; // new graph: what it counted in its first block
+    int64_t lead;     // new graph: how many frames it is ahead of the live one (negative: behind)
+    uint64_t since() const { return all - base + missed; }
+    void clear() { *this = HeldCount{all, all, 0, 0, 0, 0}; }
+    void begin() {
+        given -= std::min(given, since());
+        base = all;
+        missed = opening = 0;
+        lead = 0;
+    }
+    // The new graph's count begins, `ahead` frames ahead of `live`, which has begun: it never plays what `live` still has to replay.
+    void begin(const HeldCount &live, int64_t ahead) {
+        *this = HeldCount{all, all, ahead > 0 ? live.given : 0, 0, 0, ahead};
+    }
+    // Nor what `live` plays in the first `lead` frames; the rest of the block in which those end is what this one played first.
+    // `played` frames so far, `frames` of them in the block just rendered. Being ahead, its count is never below the live one's:
+    // what is lacking later it could not play either (its own delay lines were empty).
+    void miss(const HeldCount &live, uint64_t played, uint32_t frames) {
+        if (lead <= 0) return;
+        if (played == frames) opening = since();
+        const uint64_t was = live.since();
+        if (played < static_cast<uint64_t>(lead) + frames) {
+            const uint64_t both = played > static_cast<uint64_t>(lead) ? opening : 0;
+            if (was > both) missed = std::max(missed, was - both);
+        }
+        if (was > since()) missed += was - since();
+    }
+    // What is new since the last call, of this count and (when the other graph is heard too) the other's.
+    uint64_t take(const HeldCount *other) {
+        const uint64_t total = other != nullptr ? std::max(since(), other->since()) : since();
+        const uint64_t fresh = total > given ? total - given : 0;
+        given += fresh;
+        return fresh;
+    }
+    void hear(HeldCount &live) {
+        if (lead > 0) return;
+        if (lead == 0) live.begin();
+        base = all - std::min(since(), live.since());
+    }
+    // `was` retires and this count goes on.
+    void follow(const HeldCount &was) { given = was.given; }
+};
 
 // Non-negative floats order like their bit patterns, so a peak-hold is an atomic max on the bits. The realtime
 // thread raises it; the control thread resets it with exchange(0). Wait-free on the realtime side apart from
