@@ -25,6 +25,8 @@ struct SpeakerSetupFacts: Equatable, Sendable {
     /// G87: the user confirmed that a tweeter's high-pass goes down by more than an octave.
     var highPassLoweringConfirmed = false
     var highPassReferences: HighPassReferences = [:]
+    /// E38 S52 (G201): a single-device layout plays, so a change of its speakers' trims alone is taken live.
+    var takesLiveSpeakerTrims = false
 }
 
 /// Why a change was refused. Each case reads as one sentence the user can act on, and names what it is about.
@@ -151,7 +153,7 @@ enum SpeakerSetupPlanner {
             }
         }
 
-        let reasons = stopReasons(from: from, target: target)
+        let reasons = stopReasons(from: from, target: target, liveTrims: facts.takesLiveSpeakerTrims)
         let stops = !reasons.isEmpty && facts.playback != .idle
         return SpeakerSetupPlan(
             target: target, playback: stops ? .stopFirst : .keepPlaying, stopReasons: reasons,
@@ -380,13 +382,17 @@ enum SpeakerSetupPlanner {
 
     // MARK: Stop
 
-    private static func stopReasons(from: SpeakerSetupState, target: SpeakerSetupState) -> [SpeakerSetupStopReason] {
+    private static func stopReasons(
+        from: SpeakerSetupState, target: SpeakerSetupState, liveTrims: Bool
+    ) -> [SpeakerSetupStopReason] {
         var reasons: [SpeakerSetupStopReason] = []
         if Set(devicesInUse(from)) != Set(devicesInUse(target)) { reasons.append(.devicesChanged) }
         let oldLeader = devicesInUse(from).first, newLeader = devicesInUse(target).first
         if let oldLeader, let newLeader, oldLeader != newLeader { reasons.append(.leaderChanged) }
         if (from.bass.value?.enabled ?? false) != (target.bass.value?.enabled ?? false) { reasons.append(.bassSwitchChanged) }
-        if (from.outputDeviceProfile.value ?? nil) != (target.outputDeviceProfile.value ?? nil) { reasons.append(.profileChanged) }
+        let oldProfile = from.outputDeviceProfile.value ?? nil, newProfile = target.outputDeviceProfile.value ?? nil
+        let trimsOnly = liveTrims && newProfile.map { oldProfile?.differsOnlyInSpeakerTrims(from: $0) == true } == true
+        if oldProfile != newProfile, !trimsOnly { reasons.append(.profileChanged) }
         if SpeakerSetupState.subLaneCount(enabledRouting(from)) != SpeakerSetupState.subLaneCount(enabledRouting(target)) {
             reasons.append(.subLanesChanged)
         }

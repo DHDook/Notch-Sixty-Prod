@@ -51,6 +51,78 @@ extension SystemSetupFlowModel {
         } catch { message = error.localizedDescription }
     }
 
+    /// The pair's trim is in the arrangement; this notes what was set by ear, so that putting the speakers back after
+    /// a Close (which restored the earlier levels) sets it again (G199).
+    func noteByEarPairTrim(_ side: SpeakerFeedRow.Side, _ trimDB: Double) {
+        guard let uid = arrangement?.outputs.deviceUID else { return }
+        let role: OutputProgramRole = side == .left ? .frontLeft : .frontRight
+        var kept = flow.choices.byEarTrims ?? []
+        kept.removeAll { $0.role == role }
+        kept.append(.init(role: role, destination: .init(deviceUID: uid, channelIndex: side == .left ? 0 : 1), trimDB: trimDB))
+        flow.choices.byEarTrims = kept
+        persistSession()
+    }
+
+    /// `arrangement` with the run's by-ear trims on its two-channel pair; nil when nothing changes.
+    func puttingBackByEarPairTrims(_ arrangement: SystemArrangement) -> SystemArrangement? {
+        guard !flow.choices.alignmentApplied, arrangement.outputs.group.isSingleDevice,
+              arrangement.outputs.channelsInUse == 2, let trims = flow.choices.byEarTrims else { return nil }
+        var alignment = arrangement.stereoAlignment ?? StereoBassAlignment()
+        let range = SpeakerFeedCalibration.trimRangeDB  // narrower than a wide layout's, whose front pair can carry over
+        for trim in trims where trim.destination.deviceUID == arrangement.outputs.deviceUID {
+            let wanted = min(max(trim.trimDB, range.lowerBound), range.upperBound)
+            if trim.role == .frontLeft, trim.destination.channelIndex == 0 { alignment.left.trimDB = wanted }
+            if trim.role == .frontRight, trim.destination.channelIndex == 1 { alignment.right.trimDB = wanted }
+        }
+        guard alignment != arrangement.stereoAlignment ?? StereoBassAlignment() else { return nil }
+        var updated = arrangement
+        updated.stereoAlignment = alignment
+        return updated
+    }
+
+    /// On resume: a trim changed on another page since Close (it is no longer what `snapshot`, which Close put back, had)
+    /// is newer than the run's by-ear one, which follows it. So resuming never undoes a later turn down.
+    func yieldByEarTrimsToLaterEdits(since snapshot: PlaybackSystemState?) {
+        guard preset == .simple, step.index > SystemSetupStep.topology.index, let snapshot else { return }
+        let before = Self.storedTrims(snapshot)
+        var trims = flow.choices.byEarTrims ?? []
+        for live in Self.storedTrims(profiles.captureSystemState()) {
+            let earlier = before.first { $0.role == live.role && $0.destination == live.destination }
+            guard live.trimDB != earlier?.trimDB ?? 0 else { continue }
+            trims.removeAll { $0.role == live.role && $0.destination == live.destination }
+            trims.append(live)
+        }
+        guard trims != flow.choices.byEarTrims ?? [] else { return }
+        flow.choices.byEarTrims = trims
+        if let arrangement, let updated = puttingBackByEarPairTrims(arrangement) { flow.choices.arrangement = updated }
+    }
+
+    private static func storedTrims(_ state: PlaybackSystemState) -> [SystemSetupByEarTrim] {
+        if let profile = state.outputDeviceProfile, profile.enabled {
+            return profile.speakerAssignments.map {
+                SystemSetupByEarTrim(role: $0.role, destination: $0.destination, trimDB: $0.calibration?.trimDB ?? 0)
+            }
+        }
+        guard let arrangement = state.systemArrangement, arrangement.outputs.channelsInUse == 2,
+              let feeds = arrangement.stereoAlignment else { return [] }
+        return [(OutputProgramRole.frontLeft, 0, feeds.left.trimDB), (.frontRight, 1, feeds.right.trimDB)].map {
+            SystemSetupByEarTrim(
+                role: $0.0, destination: .init(deviceUID: arrangement.outputs.deviceUID, channelIndex: $0.1), trimDB: $0.2)
+        }
+    }
+
+    private static func untrimmed(_ state: PlaybackSystemState)
+        -> (OutputDeviceProfileConfiguration?, SystemArrangement?, BassManagementConfiguration) {
+        var profile = state.outputDeviceProfile
+        for index in profile.map({ Array($0.speakerAssignments.indices) }) ?? [] {
+            profile?.speakerAssignments[index].calibration?.trimDB = 0
+        }
+        var arrangement = state.systemArrangement
+        arrangement?.stereoAlignment?.left.trimDB = 0
+        arrangement?.stereoAlignment?.right.trimDB = 0
+        return (profile, arrangement, state.bassManagement)
+    }
+
     /// What the by-ear tone is lowered by. In a wide layout the graph adds the tone after the speaker's trim, so without
     /// this a nudge would change the music and not the tone. A two-channel pair trims after the tone.
     var byEarToneTrimDB: Double {
@@ -73,11 +145,17 @@ extension SystemSetupFlowModel {
         return updated == profile ? nil : updated
     }
 
-    /// A simple run of a wide layout, closed after Speakers, took its speakers off. Resuming puts them back with their
-    /// trims, unless they are in use already; when that fails the run goes on at Speakers with the reason.
+    /// A simple run closed after Speakers took its speakers off. Resuming puts them back with their trims (a two-channel
+    /// pair's too, G199), unless they are in use already; when that fails, or another output is selected now, the run goes
+    /// on at Speakers with the reason.
     func putBackSimpleSpeakers() {
-        guard preset == .simple, !simpleCanTrim, step.index > SystemSetupStep.topology.index,
+        guard preset == .simple, step.index > SystemSetupStep.topology.index,
               let arrangement, let base = flow.snapshot else { return }
+        if arrangement.outputs.group.isSingleDevice, arrangement.outputs.deviceUID != engine.selectedOutputDevice?.uid {
+            flow.resumeAtSpeakers(note: "Your speakers were set up on another output. Check them and press Next.")
+            rebuildArrangement()
+            return
+        }
         do {
             let compiled = try SystemArrangementApplier.target(
                 for: arrangement, base: base, topologyPreset: topologyPreset, allowsOutputGroups: outputGroupsEnabled)
@@ -85,6 +163,13 @@ extension SystemSetupFlowModel {
             let now = profiles.captureSystemState()
             if now.outputDeviceProfile == profile, now.bassManagement == compiled.state.bassManagement,
                now.systemArrangement == arrangement { return }
+            // Close left `base` in place. Anything but a trim that differs from it was changed on another page, and is not
+            // overwritten without a press of Next.
+            if Self.untrimmed(now) != Self.untrimmed(base) {
+                flow.resumeAtSpeakers(note: "Your setup was changed on another page. Check your speakers and press Next.")
+                rebuildArrangement()
+                return
+            }
             try applyArrangement()
         } catch {
             flow.resumeAtSpeakers(note: "Your speakers could not be put back: \(error.localizedDescription) Press Next to try again.")

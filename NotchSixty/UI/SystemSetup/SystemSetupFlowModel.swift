@@ -307,6 +307,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         saved.outputConfigurationChanged(outputUID: device?.uid, sampleRate: device?.nominalSampleRate)
         resumeSpeakerChoices(&saved, device: device)
         flow = saved
+        yieldByEarTrimsToLaterEdits(since: session.flow.snapshot)
         if flow.choices.keptMeasurements == true { restoreKeptMeasurements() } else { putBackSimpleSpeakers() }
         finishResume()
         return true
@@ -325,9 +326,8 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     /// The rest of a resume, once the speakers of the run are in use again.
     func finishResume() {
         calibration.prepareForUse()
-        // E38 S51: a simple run of a wide layout has no Measure step to go back to.
-        let measuresNothing = preset == .simple && !simpleCanTrim
-        flow.resumed(measurementsAvailable: !calibration.measurements.isEmpty || measuresNothing)
+        // E38 S51: a simple run has no Measure step to go back to (G199: a two-channel pair neither).
+        flow.resumed(measurementsAvailable: !calibration.measurements.isEmpty || preset == .simple)
         if flow.choices.measurementIDs.isEmpty { flow.choices.trialToReapply = nil }
         if flow.choices.trialToReapply != nil {
             // The app ended halfway through putting a trial back, without Close: the stages that were back are due again too.
@@ -2277,11 +2277,16 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         if let startingSystem, profiles.selectedSystemProfileID != startingSystem.id {
             return storeEarlierSettings(snapshot, for: startingSystem)
         }
+        // E38 S52 (G201): by-ear trims go back while the layout plays. Another layout needs playback stopped, with its
+        // fade; it stays stopped, so nothing starts on speakers the user did not start.
+        earlierSettingsAreBack = false
+        let live = engine.takesLiveSpeakerTrims(from: snapshot.outputDeviceProfile)
+        // Processing off holds the output silent: it stays held (the profile write rebuilds the hold), never stopped.
+        let stops = !live && engine.transportActive && !engine.processingOffHoldBuilt
+            && engine.outputDeviceProfileConfiguration != snapshot.outputDeviceProfile
+        if stops { engine.switchProcessingOff() }  // with silence-when-off the output stays muted and held
         do {
-            // E38 S51: by-ear trims go back while the layout plays; any other change of layout needs it stopped.
-            if !engine.takesLiveSpeakerTrims(from: snapshot.outputDeviceProfile) {
-                try profiles.replaceSelectedSystemOutputDeviceProfile(nil)
-            }
+            if !live { try profiles.replaceSelectedSystemOutputDeviceProfile(nil) }
             try profiles.replaceSelectedSystemBassManagement(snapshot.bassManagement)
             try profiles.replaceSelectedSystemOutputDeviceProfile(snapshot.outputDeviceProfile)
             try profiles.replaceSelectedSystemArrangement(snapshot.systemArrangement)
@@ -2289,7 +2294,9 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             try profiles.replaceSelectedSystemRoomCorrection(
                 snapshot.roomCorrection, calibrationSummary: snapshot.roomCorrectionCalibration)
             try profiles.putBackSetupRecords(from: snapshot)
-            return nil
+            guard stops else { return nil }
+            earlierSettingsAreBack = true
+            return "Playback was stopped so that your earlier speakers could be put back. Press Start to play."
         } catch {
             return "Restoring the previous settings failed: \(error.localizedDescription)"
         }
@@ -2321,7 +2328,8 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
 
     private func restoreOrOfferRetry(_ snapshot: PlaybackSystemState) {
         restoreFailure = restore(snapshot)
-        restoreRetry = restoreFailure == nil ? nil : { [weak self] in self?.restoreOrOfferRetry(snapshot) }
+        restoreRetry = restoreFailure == nil || earlierSettingsAreBack
+            ? nil : { [weak self] in self?.restoreOrOfferRetry(snapshot) }
     }
 
     /// What a resumed run needs beside its choices: the trial, the sound and the measurements.
