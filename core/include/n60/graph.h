@@ -35,7 +35,7 @@ extern "C" {
 #endif
 
 /* Bumped on any incompatible change to a struct or function below. */
-#define N60_GRAPH_ABI_VERSION 69u
+#define N60_GRAPH_ABI_VERSION 70u
 
 typedef struct n60_graph n60_graph; /* opaque */
 
@@ -750,8 +750,8 @@ typedef int (*n60_external_process_fn)(void *context, const float *const *in, fl
  *  limiter; the rider (active only with the limiter on) scales each frame by the sustained limiter reduction
  *  before oversampling. Its state is carried across a rebuild.
  *  Switched off ([14] = 0 in a block that still carries it) the rider lets go over its own speed [17], also when the limiter
- *  is switched off at a factor above 1; a rebuild to a block without the v12 values, or to the
- *  bypass, drops what it held. The graph does not idle until less than 1e-6 dB is held (from 6 dB about 16 times the speed).
+ *  is switched off, at every factor (since ABI v70 at factor 1 too: the stage becomes a bypass once the rider has let go); a
+ *  rebuild to a block without the v12 values, or to a graph without the stage, drops what it held. The graph does not idle until less than 1e-6 dB is held (from 6 dB about 16 times the speed).
  * MUTE. params: [0] muted (0/1, live); 10 ms ramp.
  * ANC_GUARD (laneA = anti-noise lane, modified in place; the error and reference lanes are read-only).
  *  params: [0] error lane (-1 none), [1] reference lane (-1 none), [2] growth dB per 20 ms (0.5..40),
@@ -1406,6 +1406,36 @@ typedef struct n60_mains_readback {
     uint32_t reserved;
 } n60_mains_readback;
 n60_status n60_graph_read_mains(n60_graph *graph, uint32_t stageId, n60_mains_readback *out);
+
+/* ABI v70 (E38 S48): what a DENOISER stage does now. Control thread, newest published snapshot, relaxed reads; nothing is
+ * reset by a read. The profile values are as of the last block, the levels and suppression as of the last spectral frame.
+ * A rebuild that keeps the FFT size goes on from the readings of the graph it replaces. meanSuppressionDb is weighted by the
+ * power in each bin, maxSuppressionDb is the bin reduced most; both are 0 while the stage is shed. BAD_ARGUMENT for another
+ * kind of stage; ABI_MISMATCH on structSize. */
+typedef struct n60_denoiser_readback {
+    uint32_t structSize;            /* sizeof(n60_denoiser_readback) as seen by the caller */
+    uint32_t fftSize;
+    uint32_t hopSize;
+    uint32_t latencyFrames;
+    uint32_t profileReady;          /* 0/1: learned or captured, so the stage reduces noise */
+    uint32_t capturedProfile;       /* 0/1 */
+    uint32_t captureActive;         /* 0/1 */
+    float captureProgress;          /* 0..1; 1 with a captured profile */
+    float estimatedNoiseDbfs;       /* of the profile; -120 until one is ready */
+    float meanSuppressionDb;        /* positive = reduction */
+    float maxSuppressionDb;
+    uint32_t framesProcessed;       /* spectral frames, wraps */
+} n60_denoiser_readback;
+n60_status n60_graph_read_denoiser(n60_graph *graph, uint32_t stageId, n60_denoiser_readback *out);
+
+/* ABI v70 (E38 S48): the state of a PAUSE_GATE stage at the end of the last block. Same rules. */
+typedef struct n60_gate_readback {
+    uint32_t structSize;            /* sizeof(n60_gate_readback) as seen by the caller */
+    float gain;                     /* linear, 1 = fully open */
+    uint32_t open;                  /* 0/1: the gate's decision; the gain follows over the fade times */
+    uint32_t reserved;
+} n60_gate_readback;
+n60_status n60_graph_read_gate(n60_graph *graph, uint32_t stageId, n60_gate_readback *out);
 
 /* ABI v24 (E6 S12c): the telemetry of a LOUDNESS stage as of the last block. Control thread, newest published snapshot,
  * relaxed reads. BAD_ARGUMENT for another kind of stage; ABI_MISMATCH on structSize. */

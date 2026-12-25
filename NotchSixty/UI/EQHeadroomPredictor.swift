@@ -172,9 +172,11 @@ struct EQClipMonitor: Equatable, Sendable {
 
     private var lastOverRange: UInt64?
     private var lastEventTime: Double?
+    private var lastDeltaTime: Double?
 
     /// - Parameter overRangeIsDelta: the unified graph reports over-range samples since the
-    ///   previous read; the frozen legacy kernel reports a running total.
+    ///   previous read; the frozen legacy kernel reports a running total. A graph reading only counts when the previous one
+    ///   was within `holdSeconds`: the first after a pause covers an unknown time (E38 S48).
     mutating func ingest(
         peakLinear: Float,
         overRangeSamples: UInt64,
@@ -191,6 +193,10 @@ struct EQClipMonitor: Equatable, Sendable {
             ? overRangeSamples > 0
             : overRangeSamples > (lastOverRange ?? overRangeSamples)
         lastOverRange = overRangeSamples
+        if overRangeIsDelta {
+            defer { lastDeltaTime = time }
+            guard let lastDeltaTime, time - lastDeltaTime <= Self.holdSeconds else { return }
+        }
         if overRangeRose || peakDB >= Self.peakThresholdDB {
             lastEventTime = time
         }
@@ -204,6 +210,7 @@ struct EQClipMonitor: Equatable, Sendable {
     mutating func reset() {
         lastOverRange = nil
         lastEventTime = nil
+        lastDeltaTime = nil
     }
 }
 

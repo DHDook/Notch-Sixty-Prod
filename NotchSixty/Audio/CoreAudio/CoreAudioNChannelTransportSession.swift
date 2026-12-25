@@ -1046,10 +1046,10 @@ final class CoreAudioNChannelTransportSession {
         return HostDeadlineReading(N60LiveNChannelBridgeGetSnapshot(bridge).hostStats)
     }
 
-    func bridgeSnapshot() -> N60LiveNChannelBridgeSnapshot? {
+    func bridgeSnapshot(for reader: DynamicsReadingShares.Reader = .snapshots) -> N60LiveNChannelBridgeSnapshot? {
         guard let bridge else { return nil }
         var snapshot = N60LiveNChannelBridgeGetSnapshot(bridge)
-        unifiedGraphHost?.overlayProgramMeters(&snapshot.meter)
+        unifiedGraphHost?.overlayProgramMeters(&snapshot.meter, for: reader)
         return snapshot
     }
 

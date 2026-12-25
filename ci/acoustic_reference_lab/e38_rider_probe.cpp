@@ -5,6 +5,10 @@
 // the rider is switched every 90 ms over the loud tone. Everything is measured on the output, never through a readback:
 //   gain <rate> <speed> <ms> <dB>    output over input of the 20 ms window that begins <ms> after the switch
 //   peak <rate> <speed> <dBFS>       largest output sample of the whole run
+// E38 S48 (G189): the same again, with the limiter switched off (the rider's own switch stays on) instead of the rider:
+//   limoff <rate> <speed> <ms> <dB>  as gain, after the limiter is switched off
+//   limin <rate> <speed> <dBFS>      largest output sample while the limiter is in, 40 ms after every quick switch and on
+//   limout <rate> <speed> <dBFS>     the same with the limiter out
 // Speeds 0, 1, 2 = 3, 10, 30 s. The Python driver holds the independent model and the limits.
 #include <algorithm>
 #include <cmath>
@@ -44,13 +48,15 @@ struct Player {
         desc.stages = &stage;
         desc.stageCount = 1;
     }
-    bool rider(bool on) {
-        params[14] = on ? 1.0f : 0.0f;
+    bool rider(bool on) { return set(14, on); }
+    bool limiter(bool on) { return set(0, on); }
+    bool set(int index, bool on) {
+        params[index] = on ? 1.0f : 0.0f;
         n60_rebuild_options o;
         std::memset(&o, 0, sizeof o);
         o.structSize = sizeof o;
         o.fadeMs = 20;
-        o.cpuBudgetPercent = 25;
+        o.cpuBudgetPercent = 0;  // as the app: a busy machine must not refuse the change
         o.reserved = 2;
         return n60_graph_set_rebuild_options(g, &o) == N60_STATUS_OK && n60_graph_publish(g, &desc) == N60_STATUS_OK;
     }
@@ -95,6 +101,28 @@ int main() {
             }
             std::printf("peak %.0f %d %.9g\n", rate, speed, 20 * std::log10((double)p.peak));
             n60_graph_retire(p.g);
+
+            Player q(rate, speed);
+            if (n60_graph_build(&q.desc, &q.g) != N60_STATUS_OK) return 5;
+            q.play(8, loud);
+            if (!q.limiter(false)) return 6;
+            for (int window = 0; window < 200; ++window) {
+                const double rms = q.play(0.02, quiet);
+                if (window % 5 == 0 && window >= 5)
+                    std::printf("limoff %.0f %d %d %.9g\n", rate, speed, window * 20, 20 * std::log10(rms * std::sqrt(2.0) / quiet));
+            }
+            float most[2] = {0, 0};
+            for (int k = 0; k < 20; ++k) {
+                const bool on = k % 2 == 0;
+                if (!q.limiter(on)) return 7;
+                q.play(0.04, loud);
+                q.peak = 0;
+                q.play(0.05, loud);
+                most[on ? 1 : 0] = std::fmax(most[on ? 1 : 0], q.peak);
+            }
+            std::printf("limin %.0f %d %.9g\n", rate, speed, 20 * std::log10((double)most[1]));
+            std::printf("limout %.0f %d %.9g\n", rate, speed, 20 * std::log10((double)most[0]));
+            n60_graph_retire(q.g);
         }
     }
     return 0;

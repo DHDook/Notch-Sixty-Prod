@@ -248,6 +248,42 @@ final class MIMOTreatmentProbeTests: XCTestCase {
         XCTAssertEqual(r.treatment.stage?.trip, false)
     }
 
+    /// E38 S48 (G187), with the readings of a real graph: an event from before arming that nobody read, carried over the rebuild that
+    /// arming brings, never ends the check; one from the armed period that a rebuild follows before anyone read it does.
+    func testAHardLimitEventUnreadAtARebuildEndsTheProbeOnlyWhenItIsFromTheArmedPeriod() async throws {
+        for rate in rates {
+            var configuration = UnifiedGraphConfiguration(sampleRate: rate, lanes: [UnifiedGraphLane(), UnifiedGraphLane()])
+            configuration.outputProtection = UnifiedGraphOutputProtection()
+            let plain = try configuration.makeSpec(), other = plain.insertingExternalRackStage(latencyFrames: 0)
+            let host = try UnifiedGraphHost(spec: plain)
+            defer { host.release() }
+            func play(_ amplitude: Double, seconds: Double) throws {
+                for index in 0..<Int((rate * seconds / 512).rounded(.up)) {
+                    let tone = (0..<512).map { Float(amplitude * sin(2 * .pi * 997 * Double(index * 512 + $0) / rate)) }
+                    _ = try host.processOffline(input: [tone, tone], frames: 512)
+                }
+            }
+            func observe(_ r: Rig) {
+                let reduction = host.outputProtectionReadings(lanes: 2, for: .probe).map { Double($0.hardLimitGainReductionDB) }.max()
+                r.treatment.observe(context: context(rate: rate), readback: readback(), hardLimitGainReductionDB: reduction)
+            }
+            try play(2, seconds: 0.1)
+            let r = try await armed(rate: rate)
+            XCTAssertEqual(try host.apply(other), .published)
+            for _ in 0..<4 {
+                try play(0.05, seconds: 0.1)
+                observe(r)
+                XCTAssertTrue(r.treatment.isArmed, "the event is from before arming, at \(rate)")
+            }
+            try play(2, seconds: 0.1)
+            XCTAssertEqual(try host.apply(plain), .published)
+            try play(0.05, seconds: 0.1)
+            observe(r)
+            XCTAssertEqual(r.treatment.probeSession?.end, .hardLimitActed, "\(rate)")
+            XCTAssertFalse(r.treatment.isArmed, "\(rate)")
+        }
+    }
+
     func testFaultHardLimitAndChangeEndTheProbe() async throws {
         var r = try await armed(rate: 96_000)
         r.treatment.observe(context: context(rate: 96_000), readback: readback(fault: true), hardLimitGainReductionDB: 0)
