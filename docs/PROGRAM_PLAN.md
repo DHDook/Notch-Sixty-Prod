@@ -837,7 +837,8 @@ ANC and MIMO only on shared clocks. Flag `e39.multi-dac`, graduated in S8, remov
 - [x] S5 `e39/group-transport` (needs-owner): common rate and buffer on every member; whole-group recovery
 - [~] S6a `e39/group-offset-estimate` (needs-owner): core clock ABI v5 stamp windows and `n60_clock_offset_estimate`; the start estimate feeds DeviceLatencyCompensation; startBaselines with 0.1 ms warn and 1 ms stop; OutputGroupOffsetStatus; Devices delay column. Built (PR pending); wiring slice: S8 (Dashboard warning, end-to-end test)
 - [~] S6b `e39/group-measurement-core` (needs-owner): measurement and correction through the group (G11, G29); built dark behind `e39.multi-dac`, S8 graduates it
-- [ ] S6c `e39/group-measurement-callers` (needs-owner; before S8): Lab, optimizer, Quiet Zone survey and way measurer on a group; active speakers; LFE lane numbering; G21 to G27, G46 to G52, G55, G58 (`docs/epics/E39.md`)
+- [~] S6c part 1 `e39/group-measurement-callers` (needs-owner): Lab, optimizer, Quiet Zone survey and way measurer on a group; active speakers; G21, G22, G24 to G26, G47 to G49, G51; behind `e39.multi-dac`, S8 graduates it
+- [ ] S6c part 2 `e39/group-measurement-rest` (needs-owner; after S6i, before S8): LFE lane numbering, alignment and bass revert, group undo; G23, G27, G46, G50, G52, G55, G58, G119, G121 to G126 (`docs/epics/E39.md`)
 - [x] S6d `e39/stored-crossover` (needs-owner, outside the flag; Q14): the active crossover is saved with the Playback System and restored at launch and on a switch (G44, single DAC too)
 - [x] S6e `e39/setup-change-model` (low-risk): one value for a DAC setup and one pure check of a change
 - [~] S6f `e39/setup-change-commit` (needs-owner): one commit and one restore; launch, system switch and snapshots for groups (G35, G36, G40, G41). All three parts built; wiring slices: S6g and S6h (page callers)
