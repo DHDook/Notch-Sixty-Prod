@@ -123,6 +123,7 @@ extension SystemSetupFlowModel {
             if case .captured(let uid) = before.setup.associatedOutputUID { state.associatedOutputUID = uid }
             if let own = before.stored { state.takeSetup(from: own) }
         }
+        state.takeSetupRecords(from: snapshot)  // G109
         do {
             try profiles.storeSystemState(state, for: id, keepOnFailure: false)
             return nil

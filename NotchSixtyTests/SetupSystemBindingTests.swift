@@ -713,6 +713,50 @@ final class SetupSystemBindingTests: XCTestCase {
         XCTAssertEqual(c.stored(c.own), between, label)
     }
 
+    /// E39 S6i, G108: a device is off at the resume. The measurements wait for it, also over another Close.
+    func testARunWhoseDeviceIsOffKeepsItsMeasurementsForTheNextResume() async throws {
+        for closesAgain in [false, true] {
+            let label = "closes again \(closesAgain)"
+            let c = try make(.group)
+            defer { c.rig.tearDown() }
+            await driveToMeasured(c, label)
+            let step = c.model.step
+            XCTAssertGreaterThan(step.index, SystemSetupStep.measure.index, label)
+            c.model.closeForLater()
+            c.rig.unplugged.uids = [Self.second]
+            _ = try c.rig.engine.refreshOutputDevices()
+
+            var resumed = reopened(c)
+            resumed.begin()
+            XCTAssertLessThanOrEqual(resumed.step.index, SystemSetupStep.topology.index, label)
+            XCTAssertTrue(resumed.message?.contains("Your measurements are kept") == true, resumed.message ?? "")
+            if closesAgain {
+                resumed.closeForLater()
+                resumed = reopened(c)
+                resumed.begin()
+                XCTAssertTrue(resumed.message?.contains("Your measurements are kept") == true, resumed.message ?? "")
+                resumed.closeForLater()
+                resumed = reopened(c)
+            }
+            c.rig.unplugged.uids = []
+            _ = try c.rig.engine.refreshOutputDevices()
+            if closesAgain { resumed.begin() } else {
+                resumed.next()
+                if resumed.step == .topology { resumed.next() }
+            }
+            await wait(label) { !resumed.isChangingSetup }
+            XCTAssertEqual(resumed.step, step, "\(label): \(resumed.message ?? "")")
+            XCTAssertNil(resumed.measureProgress.next, "\(label): everything is measured")
+            XCTAssertFalse(resumed.choices.measurementIDs.isEmpty, label)
+            await resumed.computeAlignment()
+            XCTAssertNotNil(resumed.alignment, "\(label): \(resumed.message ?? "")")
+            resumed.cancel()
+            await wait(label) { !resumed.isChangingSetup }
+            XCTAssertNil(resumed.restoreFailure, label)
+            XCTAssertEqual(c.stored(c.own), c.before, label)
+        }
+    }
+
     /// The app ends, without Close, while another system is selected and part of the trial is back: the next resume puts all
     /// of it back, not only the stages that were still waiting.
     func testAResumedTrialInterruptedByAQuitIsWholeAtTheNextResume() async throws {

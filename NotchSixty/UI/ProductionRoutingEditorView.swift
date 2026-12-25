@@ -129,11 +129,11 @@ struct ProductionRoutingEditorView: View {
             Text(change.message)
         }
         .confirmationDialog(
-            "Lower the tweeter's high-pass?", isPresented: Binding(
+            pendingLowering?.lowering.title ?? "", isPresented: Binding(
                 get: { pendingLowering != nil }, set: { if !$0 { pendingLowering = nil } }),
             presenting: pendingLowering
         ) { change in
-            Button("Lower it", role: .destructive) {
+            Button(change.lowering.confirmTitle, role: .destructive) {
                 pendingLowering = nil
                 commit(change.configuration, lowerHighPass: .confirmed)
             }

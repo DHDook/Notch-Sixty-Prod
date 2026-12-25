@@ -96,6 +96,9 @@ struct SystemSetupChoices: Codable, Equatable, Sendable {
     var crossoverSlope: CrossoverTopology?
     /// E38 S10 (G45): the Speakers step's crossover phase choice, so a resumed setup offers it again (nil before S10).
     var crossoverPhase: CrossoverPhaseChoice?
+    /// E39 S6i: the question the user confirmed for the speakers in use, so a resumed setup puts them back without asking
+    /// again. Another question by then goes back to the Speakers step.
+    var confirmedLowering: HighPassLowering?
 }
 
 // MARK: - Refusals
@@ -481,9 +484,14 @@ struct SystemSetupSession: Codable, Equatable, Sendable {
     /// E39 S6g: the speaker setup from before the run. Absent with `e39.multi-dac` off and in sessions saved before S6g,
     /// which have only the flow's own snapshot; such a session does not know its earlier wiring (G43).
     var before: SystemSetupEarlierSetup?
+    /// E39 S6i (G108): the run as it was, while it waits on the Speakers step for a device that is not connected. Its
+    /// measurements are kept beside the session. It goes on once the same speakers are in use. nil in older sessions.
+    var parked: SystemSetupFlow?
 
-    init(playbackSystemKey: String, updatedAt: Date, flow: SystemSetupFlow, before: SystemSetupEarlierSetup? = nil) {
+    init(playbackSystemKey: String, updatedAt: Date, flow: SystemSetupFlow, before: SystemSetupEarlierSetup? = nil,
+         parked: SystemSetupFlow? = nil) {
         self.before = before
+        self.parked = parked
         self.playbackSystemKey = playbackSystemKey
         self.updatedAt = updatedAt
         self.flow = flow
@@ -498,6 +506,27 @@ struct SystemSetupEarlierSetup: Codable, Equatable, Sendable {
     /// The system has this setup now: the run has written nothing yet, or has put it back. Then there is nothing to put
     /// back, and what the user has changed since stays. Saved as false before the first write.
     var inEffect: Bool
+    /// E39 S6i (G110): the wiring and levels this run played and then changed, newest first, so a speaker that was aligned
+    /// and switched off comes back at its aligned level. nil in a session saved before S6i.
+    var played: [SpeakerSetupState]?
+
+    static let maximumPlayed = 4
+
+    /// Adds what plays now, before the run changes it. The last setup on each device, and on each
+    /// set of devices, always stays, so a run that comes back to it never takes an older one for it.
+    mutating func notePlayed(_ setup: SpeakerSetupState) {
+        var kept = SpeakerSetupState()
+        kept.arrangement = setup.arrangement
+        kept.routing = setup.routing
+        kept.outputDeviceProfile = setup.outputDeviceProfile
+        kept.stereoAlignment = setup.stereoAlignment
+        kept.selectedOutputUID = setup.selectedOutputUID
+        var seen = Set<Set<String>>()
+        played = ([kept] + (played ?? []).filter { $0 != kept }).enumerated().filter { index, one in
+            let isLast = seen.insert(one.playedDeviceUIDs).inserted
+            return isLast || index < Self.maximumPlayed
+        }.map(\.element)
+    }
 }
 
 struct SystemSetupSessionStore: Sendable {

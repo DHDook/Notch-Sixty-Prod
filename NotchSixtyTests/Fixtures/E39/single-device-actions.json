@@ -463,6 +463,24 @@
       "storesCrossovers" : true,
       "systemProfiles" : [
         {
+          "highPassReferences" : [
+            {
+              "lastLowPassHz" : 3000,
+              "lowPassHz" : 2000,
+              "output" : {
+                "channelIndex" : 0,
+                "deviceUID" : "dac"
+              }
+            },
+            {
+              "lastLowPassHz" : 3000,
+              "lowPassHz" : 2000,
+              "output" : {
+                "channelIndex" : 2,
+                "deviceUID" : "dac"
+              }
+            }
+          ],
           "id" : "id-2",
           "name" : "Default System",
           "schemaVersion" : 1,
@@ -803,6 +821,24 @@
       "storesCrossovers" : true,
       "systemProfiles" : [
         {
+          "highPassReferences" : [
+            {
+              "lastLowPassHz" : 3000,
+              "lowPassHz" : 2000,
+              "output" : {
+                "channelIndex" : 0,
+                "deviceUID" : "dac"
+              }
+            },
+            {
+              "lastLowPassHz" : 3000,
+              "lowPassHz" : 2000,
+              "output" : {
+                "channelIndex" : 2,
+                "deviceUID" : "dac"
+              }
+            }
+          ],
           "id" : "id-2",
           "name" : "Default System",
           "schemaVersion" : 1,
@@ -955,6 +991,24 @@
           }
         },
         {
+          "highPassReferences" : [
+            {
+              "lastLowPassHz" : 3000,
+              "lowPassHz" : 2000,
+              "output" : {
+                "channelIndex" : 0,
+                "deviceUID" : "dac"
+              }
+            },
+            {
+              "lastLowPassHz" : 3000,
+              "lowPassHz" : 2000,
+              "output" : {
+                "channelIndex" : 2,
+                "deviceUID" : "dac"
+              }
+            }
+          ],
           "id" : "id-15",
           "name" : "Copy",
           "schemaVersion" : 1,
@@ -1295,6 +1349,24 @@
       "storesCrossovers" : true,
       "systemProfiles" : [
         {
+          "highPassReferences" : [
+            {
+              "lastLowPassHz" : 3000,
+              "lowPassHz" : 2000,
+              "output" : {
+                "channelIndex" : 0,
+                "deviceUID" : "dac"
+              }
+            },
+            {
+              "lastLowPassHz" : 3000,
+              "lowPassHz" : 2000,
+              "output" : {
+                "channelIndex" : 2,
+                "deviceUID" : "dac"
+              }
+            }
+          ],
           "id" : "id-2",
           "name" : "Default System",
           "schemaVersion" : 1,
@@ -1447,6 +1519,24 @@
           }
         },
         {
+          "highPassReferences" : [
+            {
+              "lastLowPassHz" : 3000,
+              "lowPassHz" : 2000,
+              "output" : {
+                "channelIndex" : 0,
+                "deviceUID" : "dac"
+              }
+            },
+            {
+              "lastLowPassHz" : 3000,
+              "lowPassHz" : 2000,
+              "output" : {
+                "channelIndex" : 2,
+                "deviceUID" : "dac"
+              }
+            }
+          ],
           "id" : "id-15",
           "name" : "Copy",
           "schemaVersion" : 1,
@@ -1787,6 +1877,24 @@
       "storesCrossovers" : true,
       "systemProfiles" : [
         {
+          "highPassReferences" : [
+            {
+              "lastLowPassHz" : 3000,
+              "lowPassHz" : 2000,
+              "output" : {
+                "channelIndex" : 0,
+                "deviceUID" : "dac"
+              }
+            },
+            {
+              "lastLowPassHz" : 3000,
+              "lowPassHz" : 2000,
+              "output" : {
+                "channelIndex" : 2,
+                "deviceUID" : "dac"
+              }
+            }
+          ],
           "id" : "id-2",
           "name" : "Default System",
           "schemaVersion" : 1,
@@ -1939,6 +2047,24 @@
           }
         },
         {
+          "highPassReferences" : [
+            {
+              "lastLowPassHz" : 3000,
+              "lowPassHz" : 2000,
+              "output" : {
+                "channelIndex" : 0,
+                "deviceUID" : "dac"
+              }
+            },
+            {
+              "lastLowPassHz" : 3000,
+              "lowPassHz" : 2000,
+              "output" : {
+                "channelIndex" : 2,
+                "deviceUID" : "dac"
+              }
+            }
+          ],
           "id" : "id-15",
           "name" : "Copy",
           "schemaVersion" : 1,
@@ -2279,6 +2405,24 @@
       "storesCrossovers" : true,
       "systemProfiles" : [
         {
+          "highPassReferences" : [
+            {
+              "lastLowPassHz" : 3000,
+              "lowPassHz" : 2000,
+              "output" : {
+                "channelIndex" : 0,
+                "deviceUID" : "dac"
+              }
+            },
+            {
+              "lastLowPassHz" : 3000,
+              "lowPassHz" : 2000,
+              "output" : {
+                "channelIndex" : 2,
+                "deviceUID" : "dac"
+              }
+            }
+          ],
           "id" : "id-2",
           "name" : "Default System",
           "schemaVersion" : 1,
@@ -2431,6 +2575,24 @@
           }
         },
         {
+          "highPassReferences" : [
+            {
+              "lastLowPassHz" : 3000,
+              "lowPassHz" : 2000,
+              "output" : {
+                "channelIndex" : 0,
+                "deviceUID" : "dac"
+              }
+            },
+            {
+              "lastLowPassHz" : 3000,
+              "lowPassHz" : 2000,
+              "output" : {
+                "channelIndex" : 2,
+                "deviceUID" : "dac"
+              }
+            }
+          ],
           "id" : "id-15",
           "name" : "Copy",
           "schemaVersion" : 1,
@@ -2771,6 +2933,24 @@
       "storesCrossovers" : true,
       "systemProfiles" : [
         {
+          "highPassReferences" : [
+            {
+              "lastLowPassHz" : 3000,
+              "lowPassHz" : 2000,
+              "output" : {
+                "channelIndex" : 0,
+                "deviceUID" : "dac"
+              }
+            },
+            {
+              "lastLowPassHz" : 3000,
+              "lowPassHz" : 2000,
+              "output" : {
+                "channelIndex" : 2,
+                "deviceUID" : "dac"
+              }
+            }
+          ],
           "id" : "id-2",
           "name" : "Default System",
           "schemaVersion" : 1,
@@ -2923,6 +3103,36 @@
           }
         },
         {
+          "highPassReferences" : [
+            {
+              "lowPassHz" : 2000,
+              "output" : {
+                "channelIndex" : 0,
+                "deviceUID" : "dac"
+              }
+            },
+            {
+              "output" : {
+                "channelIndex" : 1,
+                "deviceUID" : "dac"
+              },
+              "peakHz" : 3000
+            },
+            {
+              "lowPassHz" : 2000,
+              "output" : {
+                "channelIndex" : 2,
+                "deviceUID" : "dac"
+              }
+            },
+            {
+              "output" : {
+                "channelIndex" : 3,
+                "deviceUID" : "dac"
+              },
+              "peakHz" : 3000
+            }
+          ],
           "id" : "id-15",
           "name" : "Copy",
           "schemaVersion" : 1,
@@ -3032,6 +3242,24 @@
       "storesCrossovers" : true,
       "systemProfiles" : [
         {
+          "highPassReferences" : [
+            {
+              "lastLowPassHz" : 3000,
+              "lowPassHz" : 2000,
+              "output" : {
+                "channelIndex" : 0,
+                "deviceUID" : "dac"
+              }
+            },
+            {
+              "lastLowPassHz" : 3000,
+              "lowPassHz" : 2000,
+              "output" : {
+                "channelIndex" : 2,
+                "deviceUID" : "dac"
+              }
+            }
+          ],
           "id" : "id-2",
           "name" : "Default System",
           "schemaVersion" : 1,
@@ -3184,6 +3412,36 @@
           }
         },
         {
+          "highPassReferences" : [
+            {
+              "lowPassHz" : 2000,
+              "output" : {
+                "channelIndex" : 0,
+                "deviceUID" : "dac"
+              }
+            },
+            {
+              "output" : {
+                "channelIndex" : 1,
+                "deviceUID" : "dac"
+              },
+              "peakHz" : 3000
+            },
+            {
+              "lowPassHz" : 2000,
+              "output" : {
+                "channelIndex" : 2,
+                "deviceUID" : "dac"
+              }
+            },
+            {
+              "output" : {
+                "channelIndex" : 3,
+                "deviceUID" : "dac"
+              },
+              "peakHz" : 3000
+            }
+          ],
           "id" : "id-15",
           "name" : "Copy",
           "schemaVersion" : 1,

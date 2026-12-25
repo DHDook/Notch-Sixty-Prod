@@ -32,7 +32,10 @@ enum SpeakerSetupRefusal: Error, Equatable, Sendable, LocalizedError {
     case changeRunning
     /// A driver behind a crossover or high-pass would play without it. `speaker` reads like "Left tweeter".
     case crossoverLost(speaker: String)
-    /// A tweeter's high-pass goes down by more than an octave and the user has not confirmed it (G87).
+    /// Full setup comes back to `device`, whose driver had a crossover earlier in the run, and it would not have it now.
+    case earlierCrossoverLost(speaker: String, device: String)
+    /// A tweeter's high-pass goes down or another driver's low-pass goes up by more than an octave, a driver loses its
+    /// low-pass or Full setup leaves a crossover behind, and the user has not confirmed it (G87, G113, G114, G116).
     case highPassLowered(HighPassLowering)
     case deviceNotConnected(String)
     case tooFewChannels(device: String, needed: Int, available: Int)
@@ -51,8 +54,11 @@ enum SpeakerSetupRefusal: Error, Equatable, Sendable, LocalizedError {
             return "Another change to the speaker setup is still running. Wait for it to finish."
         case .crossoverLost(let speaker):
             return "\(speaker) would play without its crossover. Change that speaker's wiring first."
+        case .earlierCrossoverLost(let speaker, let device):
+            return "\(speaker) played through a crossover on \(device) before and would play without its crossover here."
+                + " Choose other devices, or cancel the setup to get your earlier speakers back. Nothing was changed."
         case .highPassLowered(let lowering):
-            return lowering.message + " It was not changed: confirm it in the routing editor on the Speakers & Room page."
+            return lowering.refusal
         case .deviceNotConnected(let device):
             return "\(device) is not connected, so the setup cannot use it. Connect it or remove it from the setup."
         case .tooFewChannels(let device, let needed, let available):
@@ -341,7 +347,7 @@ enum SpeakerSetupPlanner {
     /// owning way is plain when a matrix entry feeds it, when a device profile assignment names it, or, with no
     /// routing, when it is the first or second channel of the selected output. A matrix entry on an owned output is
     /// summed into the lane before the owner's filters (`SpeakerRoutingCompiler`), so it is filtered with it.
-    private static func checkCrossoverKept(from: SpeakerSetupState, target: SpeakerSetupState) throws {
+    static func checkCrossoverKept(from: SpeakerSetupState, target: SpeakerSetupState) throws {
         guard let old = enabledRouting(from) else { return }
         let new = enabledRouting(target)
         let newOwners = new.map(owners) ?? [:]

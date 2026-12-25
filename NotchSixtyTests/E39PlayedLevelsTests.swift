@@ -209,4 +209,61 @@ final class E39PlayedLevelsTests: XCTestCase {
             try kept(now, nil, (0..<5).map { speaker(.program, $0, [(ep("b", UInt32($0)), 0, 0)]) }, .fiveOne),
             (0..<5).map { [-Double($0) - 1, 0] })
     }
+
+    // MARK: S6i, G110: EQ and the rest, and what the run played before
+
+    private func voiced(_ speaker: RoutedSpeaker) -> RoutedSpeaker {
+        var speaker = speaker
+        speaker.ways[0].linkwitz = Self.linkwitz
+        return speaker
+    }
+
+    private static let linkwitz = RoutingLinkwitz()
+
+    func testDriverSettingsMoveWithTheirSpeaker() throws {
+        let now = setup([voiced(speaker(.program, 0, [(ep("a", 0), -4, 1)])), speaker(.program, 1, [(ep("a", 1), 0, 0)])])
+        let moved = try ways(now, nil, [speaker(.program, 0, [(ep("b", 0), 0, 0)]), speaker(.program, 1, [(ep("a", 0), 0, 0)])])
+        XCTAssertEqual(moved[0].linkwitz, Self.linkwitz)
+        XCTAssertEqual(moved[0].endpoint, ep("b", 0))
+        XCTAssertEqual(moved[0].trimDB, -4)
+        XCTAssertNil(moved[1].linkwitz, "they are the speaker's, not the output's")
+        // A crossover's ways keep their settings way by way.
+        var two = speaker(.program, 0, [(ep("a", 0), 0, 0), (ep("a", 1), 0, 0)])
+        two.ways[1].linkwitz = Self.linkwitz
+        let both = try ways(setup([two]), nil, [speaker(.program, 0, [(ep("b", 0), 0, 0), (ep("b", 1), 0, 0)])])
+        XCTAssertEqual(both.map { $0.linkwitz != nil }, [false, true])
+    }
+
+    func testAFormWithoutDriverSettingsRefusesASpeakerThatHasThem() throws {
+        let plain = speaker(.program, 1, [(ep("a", 1), 0, 0)])
+        let now = setup([voiced(speaker(.program, 0, [(ep("a", 0), 0, 0)])), plain])
+        for uid in ["a", "b"] {
+            XCTAssertThrowsError(try PlayedLevels(now: now, before: nil, deviceNames: ["a": "DAC"]).keeping(in: nil, on: uid)) {
+                XCTAssertTrue($0.localizedDescription.contains("Output 1 of DAC plays with its own Linkwitz transform"),
+                              $0.localizedDescription)
+            }
+        }
+        // Another speaker that takes over the output has nothing to lose.
+        let other = PlayedLevels(now: setup([speaker(.program, 0, [(ep("a", 0), 0, 0)]), plain]), before: now)
+        XCTAssertNoThrow(try other.keeping(in: nil, on: "a"), "the speaker plays without them now")
+    }
+
+    func testASpeakerAlignedInTheRunAndSwitchedOffKeepsTheAlignedLevel() throws {
+        let before = setup([speaker(.sub, 0, [(ep("a", 2), -7, 1)])])
+        let aligned = setup([speaker(.sub, 0, [(ep("a", 2), -14, 3)])])
+        let now = setup([speaker(.program, 0, [(ep("a", 0), 0, 0)])])
+        for output in [ep("a", 2), ep("b", 0)] {
+            let back = try XCTUnwrap(try PlayedLevels(now: now, before: before, played: [aligned]).keeping(
+                in: routing([speaker(.sub, 0, [(output, 0, 0)])]), .stereo))
+            XCTAssertEqual(back.speakers[0].ways[0].trimDB, -14, "\(output)")
+        }
+    }
+
+    func testTheRunRemembersOnlyTheNewestSetups() {
+        var earlier = SystemSetupEarlierSetup(setup: SpeakerSetupState(), stored: nil, inEffect: true)
+        let setups = (0..<7).map { setup([speaker(.sub, 0, [(ep("a", 2), -Double($0), 0)])]) }
+        for one in setups + [setups[6]] { earlier.notePlayed(one) }
+        XCTAssertEqual(earlier.played?.count, SystemSetupEarlierSetup.maximumPlayed)
+        XCTAssertEqual(earlier.played?.first?.routing, setups[6].routing)
+    }
 }
