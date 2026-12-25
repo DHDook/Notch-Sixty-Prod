@@ -8,10 +8,8 @@ extension AudioIOEngine {
     /// when this is not such an edit (the caller goes on as before). Throws, with the earlier trims still playing and
     /// stored, when the graph refuses.
     func applyLiveSpeakerTrims(_ configuration: OutputDeviceProfileConfiguration) throws -> Bool {
-        guard lifecycle.state == .running, liveGraphEditsAvailable,
-              let session = nChannelTransportSession, !session.routePlan.isRouted,
-              let current = outputDeviceProfileConfiguration, current != configuration,
-              current.enabled, current.differsOnlyInSpeakerTrims(from: configuration) else { return false }
+        guard outputDeviceProfileConfiguration != configuration, takesLiveSpeakerTrims(from: configuration),
+              let session = nChannelTransportSession else { return false }
         try configuration.validateSpeakerTrims()
         let earlier = session.routePlan.speakerCalibrations
         let receipt = try publishing {
@@ -25,6 +23,14 @@ extension AudioIOEngine {
         refreshSeatLevelContour()  // the speaker trims move the level at the seat
         clearLastErrorUnlessHeld()
         return true
+    }
+
+    /// True while a single-device layout plays and `configuration` is that layout, apart from its speakers' trims.
+    func takesLiveSpeakerTrims(from configuration: OutputDeviceProfileConfiguration?) -> Bool {
+        guard lifecycle.state == .running, liveGraphEditsAvailable,
+              let session = nChannelTransportSession, !session.routePlan.isRouted,
+              let current = outputDeviceProfileConfiguration, current.enabled, let configuration else { return false }
+        return current == configuration || current.differsOnlyInSpeakerTrims(from: configuration)
     }
 }
 

@@ -45,6 +45,7 @@ extension SystemSetupFlowModel {
             kept.removeAll { $0.role == role }
             kept.append(.init(role: role, destination: profile.speakerAssignments[index].destination, trimDB: wanted))
             flow.choices.byEarTrims = kept
+            persistSession()  // a run resumed after a crash puts these trims back
             message = nil
             if level.target == .lane(speaker.lane) { republishNoise() }
         } catch { message = error.localizedDescription }

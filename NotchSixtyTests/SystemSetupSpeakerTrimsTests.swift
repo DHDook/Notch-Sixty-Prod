@@ -258,6 +258,47 @@ final class SystemSetupSpeakerTrimsTests: XCTestCase {
         XCTAssertEqual(rig.engine.outputDeviceProfileConfiguration, earlier)
     }
 
+    func testCancelAndCloseWhilePlayingPutTheEarlierTrimsBack() throws {
+        for closes in [false, true] {
+            let rig = try OfflineSetupRig(rate: 48_000, seats: 1, outputChannels: 6)
+            defer { rig.engine.removeTestingNChannelSession(); rig.tearDown() }
+            let model = rig.model
+            atLevels(rig)
+            model.nudgeSpeakerTrim(.frontLeft, byDB: -3)
+            model.next()
+            model.save()
+            let session = try startPlaying(rig)
+            let earlier = rig.engine.outputDeviceProfileConfiguration
+            atLevels(rig)  // the same speakers while they play
+            model.nudgeSpeakerTrim(.frontLeft, byDB: -5)
+            model.nudgeSpeakerTrim(.frontRight, byDB: -2)
+            XCTAssertEqual(trim(rig, .frontLeft), -8)
+            model.back()
+            model.next()
+            XCTAssertEqual(trim(rig, .frontLeft), -8, "Speakers again, while they play: \(model.message ?? "")")
+            if closes { model.closeForLater() } else { model.cancel() }
+            XCTAssertNil(model.restoreFailure)
+            XCTAssertEqual(rig.engine.outputDeviceProfileConfiguration, earlier)
+            XCTAssertEqual(rig.profiles.selectedSystemProfile?.state.outputDeviceProfile, earlier)
+            XCTAssertEqual(session.routePlan.speakerCalibrations[.frontLeft]?.trimDB, -3)
+            XCTAssertTrue(rig.engine.nChannelTransportSession === session)
+            guard closes else { continue }
+            model.begin(preset: .simple)
+            XCTAssertEqual(model.step, .levels, model.message ?? "")
+            XCTAssertEqual(trim(rig, .frontLeft), -8)
+            XCTAssertEqual(session.routePlan.speakerCalibrations[.frontRight]?.trimDB, -2, "and plays")
+        }
+    }
+
+    func testATrimIsKeptWhenTheAppEndsWithoutClosing() throws {
+        let rig = try OfflineSetupRig(rate: 48_000, seats: 1, outputChannels: 6)
+        defer { rig.tearDown() }
+        atLevels(rig)
+        rig.model.nudgeSpeakerTrim(.frontRight, byDB: -4)
+        let session = try XCTUnwrap(rig.model.sessions.load(key: rig.model.sessionKey))
+        XCTAssertEqual(session.flow.choices.byEarTrims?.map(\.trimDB), [-4])
+    }
+
     func testSavedTrimsAreShownWhenTheSetupIsOpenedAgain() throws {
         let rig = try OfflineSetupRig(rate: 48_000, seats: 1, outputChannels: 6)
         defer { rig.tearDown() }

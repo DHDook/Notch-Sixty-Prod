@@ -91,7 +91,8 @@ struct SystemSetupLevelPlan: Equatable, Sendable {
     }
 
     /// Switches the noise to another lane (or all lanes) and drops back to that target's starting level, or the level
-    /// already recorded for that lane. Never carries a raised level onto a new channel.
+    /// already recorded for that lane. Never carries a raised level onto a new channel (`selectByEarTarget` does, on
+    /// purpose: speakers can only be compared at one level).
     mutating func selectTarget(_ newTarget: SignalGeneratorLaneSelection, isLFE: Bool) {
         target = newTarget
         targetIsLFE = isLFE

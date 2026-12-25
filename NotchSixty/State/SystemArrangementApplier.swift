@@ -22,7 +22,10 @@ enum SystemArrangementApplier {
         if groups, case .captured(let routing) = routing { try profiles.requireHighPassKept(by: routing, consent: .ask) }
         // Clearing the profile first keeps each validation true whichever way the bass switch moves. It also refuses before
         // anything is stored while the system's crossover is not loaded (E39 S6d, G68).
-        try profiles.replaceSelectedSystemOutputDeviceProfile(nil)
+        // E38 S51: the layout that plays stays in place; at most its speakers' trims change, live.
+        if !engine.takesLiveSpeakerTrims(from: compiled.outputDeviceProfile) {
+            try profiles.replaceSelectedSystemOutputDeviceProfile(nil)
+        }
         try profiles.replaceSelectedSystemBassManagement(target.bassManagement)
         if let profile = compiled.outputDeviceProfile {
             try profiles.replaceSelectedSystemOutputDeviceProfile(profile)

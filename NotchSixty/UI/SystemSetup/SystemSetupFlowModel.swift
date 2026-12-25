@@ -655,7 +655,9 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     /// session's mono-bass and feed calibration. Throws a user-readable reason when the arrangement cannot be used.
     func applyArrangement() throws {
         try requireOwnSystem()
-        guard let arrangement = flow.choices.arrangement, let base = flow.snapshot else { return }
+        guard let arrangement = flow.choices.arrangement, var base = flow.snapshot else { return }
+        // E38 S51: compiled with the by-ear trims, so they do not go off and on again while the layout plays.
+        if let trimmed = base.outputDeviceProfile.flatMap(puttingBackByEarTrims) { base.outputDeviceProfile = trimmed }
         let before = trialDevices ?? groupDeviceUIDs
         trialDevices = before
         try SystemArrangementApplier.apply(
@@ -2274,7 +2276,10 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             return storeEarlierSettings(snapshot, for: startingSystem)
         }
         do {
-            try profiles.replaceSelectedSystemOutputDeviceProfile(nil)
+            // E38 S51: by-ear trims go back while the layout plays; any other change of layout needs it stopped.
+            if !engine.takesLiveSpeakerTrims(from: snapshot.outputDeviceProfile) {
+                try profiles.replaceSelectedSystemOutputDeviceProfile(nil)
+            }
             try profiles.replaceSelectedSystemBassManagement(snapshot.bassManagement)
             try profiles.replaceSelectedSystemOutputDeviceProfile(snapshot.outputDeviceProfile)
             try profiles.replaceSelectedSystemArrangement(snapshot.systemArrangement)
