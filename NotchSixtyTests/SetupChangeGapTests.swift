@@ -2298,31 +2298,44 @@ final class SetupChangeGapTests: XCTestCase {
         }
     }
 
-    /// A file from before S6i has no references, and a damaged one may hold values that are none.
+    /// A file from before S6i has no references, and a damaged one may hold values that are none: then the corners of the
+    /// routing itself count.
     func testAFileWithoutReferencesOrWithBadOnesLoads() throws {
-        for damaged in [false, true] {
+        func apart(_ high: Double, _ low: Double) -> SpeakerRoutingConfiguration {
+            var routing = Self.corners(high)
+            for s in routing.speakers.indices {
+                for w in routing.speakers[s].ways.indices { routing.speakers[s].ways[w].lowPass?.cornerHz = low }
+            }
+            return routing
+        }
+        for bad in [nil, -5, 0, 1e300] as [Double?] {
             try? FileManager.default.removeItem(at: store)
             var app = try launch()
-            try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(4_000))
+            for routing in [Self.corners(4_000), Self.corners(2_500), apart(2_500, 4_000)] {
+                try app.profiles.replaceSelectedSystemSpeakerRouting(routing)
+            }
+            var damaged = 0
             try editArchive { archive in
                 var systems = archive["systemProfiles"] as! [[String: Any]]
                 for i in systems.indices where systems[i]["highPassReferences"] != nil {
-                    if damaged {
-                        var stored = systems[i]["highPassReferences"] as! [[String: Any]]
-                        for j in stored.indices { for key in ["peakHz", "lowPassHz"] where stored[j][key] != nil { stored[j][key] = -5 } }
-                        systems[i]["highPassReferences"] = stored
-                    } else {
-                        systems[i]["highPassReferences"] = nil
+                    var stored = systems[i]["highPassReferences"] as! [[String: Any]]
+                    for j in stored.indices {
+                        for key in ["peakHz", "lastHz", "lowPassHz", "lastLowPassHz"] where stored[j][key] != nil {
+                            stored[j][key] = key.hasPrefix("last") ? stored[j][key] : bad
+                            damaged += 1
+                        }
                     }
+                    systems[i]["highPassReferences"] = bad == nil ? nil : stored
                 }
                 archive["systemProfiles"] = systems
             }
+            XCTAssertGreaterThanOrEqual(damaged, 8, "two tweeters and two woofers had a reference")
             app = try launch()
-            XCTAssertEqual(app.engine.speakerRoutingConfiguration, Self.corners(4_000))
-            XCTAssertThrowsError(try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(1_900))) {
-                assertAsks($0, "4000 Hz", "1900 Hz")
+            XCTAssertEqual(app.engine.speakerRoutingConfiguration, apart(2_500, 4_000))
+            XCTAssertThrowsError(try app.profiles.replaceSelectedSystemSpeakerRouting(apart(1_200, 4_000))) {
+                assertAsks($0, "2500 Hz", "1200 Hz")
             }
-            XCTAssertThrowsError(try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(8_001))) {
+            XCTAssertThrowsError(try app.profiles.replaceSelectedSystemSpeakerRouting(apart(2_500, 8_001))) {
                 assertRaise($0, "4000 Hz", "8001 Hz")
             }
         }
@@ -2606,5 +2619,68 @@ final class SetupChangeGapTests: XCTestCase {
         XCTAssertNil(HighPassLoweringCheck.lowered(from: open, to: Self.lowPasses(9_000), references: references), "a new filter is no raise")
         references = HighPassLoweringCheck.updated(references, from: open, to: Self.lowPasses(3_500), consent: .goingBack)
         XCTAssertEqual(HighPassLoweringCheck.lowered(from: Self.lowPasses(3_500), to: Self.lowPasses(5_000), references: references)?.fromHz, 2_000)
+    }
+
+    /// The high-pass reference goes with a tweeter to another output, as the low-pass one does.
+    func testTheHighPassReferenceFollowsTheTweeter() throws {
+        let t = try XCTUnwrap(Self.active.speakers[0].ways.firstIndex { $0.highPass != nil })
+        func at(_ channel: UInt32?, _ hz: Double) -> SpeakerRoutingConfiguration {
+            var routing = Self.corners(4_000)
+            if let channel { routing.speakers[0].ways[t].endpoint = Self.ep("dac", channel) }
+            routing.speakers[0].ways[t].highPass?.cornerHz = hz
+            return routing
+        }
+        func ask(_ old: SpeakerRoutingConfiguration, _ new: SpeakerRoutingConfiguration, _ references: HighPassReferences) -> HighPassLowering? {
+            HighPassLoweringCheck.lowered(from: old, to: new, references: references)
+        }
+        let steps = [at(nil, 4_000), at(nil, 2_100), at(6, 2_100)]
+        var references = HighPassLoweringCheck.updated([:], from: nil, to: steps[0], consent: .ask)
+        for (old, new) in zip(steps, steps.dropFirst()) {
+            XCTAssertNil(ask(old, new, references))
+            references = HighPassLoweringCheck.updated(references, from: old, to: new, consent: .ask)
+        }
+        let asked = ask(steps[2], at(6, 1_100), references)
+        XCTAssertEqual(asked?.fromHz, 4_000)
+        XCTAssertEqual(asked?.toHz, 1_100)
+        // Over a relaunch as well, and on to a third output.
+        let stored = StoredHighPassReference.references(StoredHighPassReference.stored(references, with: steps[2]))
+        XCTAssertEqual(ask(steps[2], at(7, 1_100), stored)?.fromHz, 4_000)
+        // The answer counts at the output the tweeter has then.
+        references = HighPassLoweringCheck.updated(references, from: steps[2], to: at(7, 1_100), consent: .confirmed)
+        XCTAssertNil(ask(at(7, 1_100), at(7, 600), references))
+        XCTAssertEqual(ask(at(7, 1_100), at(7, 500), references)?.fromHz, 1_100)
+        // A move and a drop, or a removal, in one change.
+        XCTAssertEqual(ask(steps[0], at(6, 1_900), [:])?.toHz, 1_900)
+        var bare = at(6, 4_000)
+        bare.speakers[0].ways[t].highPass = nil
+        XCTAssertEqual(ask(steps[0], bare, [:])?.removesFilter, true)
+    }
+
+    /// Woofer, then another role, then its low-pass away, then a woofer again: the last step asks.
+    func testALowPassRemovedUnderAnotherRoleIsAsked() throws {
+        func woofer(as role: DriverRole?, low: Double?) -> SpeakerRoutingConfiguration {
+            var routing = Self.active
+            for s in routing.speakers.indices {
+                for w in routing.speakers[s].ways.indices where Self.active.speakers[s].ways[w].lowPass != nil {
+                    if let role { routing.speakers[s].ways[w].role = role }
+                    if let low { routing.speakers[s].ways[w].lowPass?.cornerHz = low } else { routing.speakers[s].ways[w].lowPass = nil }
+                }
+            }
+            return routing
+        }
+        for role in [DriverRole.tweeter, .subwoofer] {
+            let steps = [Self.active, woofer(as: role, low: 2_000), woofer(as: role, low: nil)]
+            var references = HighPassLoweringCheck.updated([:], from: nil, to: steps[0], consent: .ask)
+            for (old, new) in zip(steps, steps.dropFirst()) {
+                references = HighPassLoweringCheck.updated(references, from: old, to: new, consent: .ask)
+            }
+            let back = woofer(as: .woofer, low: nil)
+            let asked = HighPassLoweringCheck.lowered(from: steps[2], to: back, references: references)
+            XCTAssertEqual(asked?.kind, .lowPass, "\(role)")
+            XCTAssertEqual(asked?.fromHz, 2_000, "\(role)")
+            XCTAssertNil(asked?.toHz, "\(role)")
+            references = HighPassLoweringCheck.updated(references, from: steps[2], to: back, consent: .confirmed)
+            XCTAssertNil(HighPassLoweringCheck.lowered(from: back, to: back, references: references), "asked once")
+        }
     }
 }

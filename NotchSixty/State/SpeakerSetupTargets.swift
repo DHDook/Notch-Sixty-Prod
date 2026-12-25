@@ -144,11 +144,12 @@ enum SpeakerSetupTargets {
         let new = routing?.enabled == true ? endpoints(of: routing!).map(\.deviceUID) : [device]
         return HighPassLowering(
             kind: .crossover(from: text(filtered.keys.map(\.deviceUID)), to: text(new)), driver: driver,
-            fromHz: way?.effectiveHighPassHz ?? way?.lowPass?.cornerHz ?? 0)
+            fromHz: way?.effectiveHighPassHz ?? way?.lowPass?.cornerHz ?? 0, toUIDs: Set(new).sorted())
     }
 
     /// The routing one device keeps: the one that plays, or, when a group is left, the one from before it, or, when the run
-    /// comes back to a device, the last one it had there, if that has a crossover (`before`, newest first). A routing with an
+    /// comes back to a device, the last one it had there, if that has a crossover (`before`, newest first). A routing that is
+    /// still in place for the device, after the output was picked elsewhere in the app, is newer than those. One with an
     /// output on another device cannot stay. The setup change then refuses when an output that plays on would lose its filters
     /// (G37); leaving a group for one without its crossover is refused on any device (Q15).
     private static func keptRouting(
@@ -161,7 +162,8 @@ enum SpeakerSetupTargets {
         // Without a crossover the group's own routing is only how a group plays; one device does not need it.
         let hasCrossover = live?.speakers.contains { $0.ways.count > 1 } == true
         var candidates = leavesGroup ? [earlier] : [live]
-        if !leavesGroup, let last = lastSetup(on: uid, before)?.routing.value ?? nil, last.enabled, fits(last),
+        let isInPlace = live.map { $0.enabled && fits($0) } ?? false
+        if !leavesGroup, !isInPlace, let last = lastSetup(on: uid, before)?.routing.value ?? nil, last.enabled, fits(last),
            SpeakerSetupPlanner.filteredDriver(in: last) != nil {
             candidates.insert(last, at: 0)
         }

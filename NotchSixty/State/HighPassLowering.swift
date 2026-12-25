@@ -26,6 +26,8 @@ struct HighPassLowering: Codable, Equatable, Sendable {
     var fromHz: Double
     /// nil: it would have no such filter at all.
     var toHz: Double?
+    /// The devices a crossover does not follow to: two of one model have one name, and an answer is for one of them only.
+    var toUIDs: [String]?
     /// The other drivers the same change touches: one answer covers them all, so all are named.
     var others: [HighPassLowering] = []
 
@@ -150,10 +152,11 @@ struct StoredHighPassReference: Codable, Equatable, Sendable {
         .sorted { ($0.output.deviceUID, $0.output.channelIndex) < ($1.output.deviceUID, $1.output.channelIndex) }
     }
 
-    /// Values a damaged file could hold are left out: they would make every later step ask, or none.
+    /// Values a damaged file could hold are left out: they would make every later step ask, or none. No filter corner is
+    /// anywhere near 1 MHz.
     static func references(_ stored: [StoredHighPassReference]) -> HighPassReferences {
         func corner(_ hz: Double?, _ last: Double?) -> CornerReference {
-            guard let hz, hz.isFinite, hz > 0 else { return CornerReference() }
+            guard let hz, hz.isFinite, hz > 0, hz <= 1_000_000 else { return CornerReference() }
             return CornerReference(safestHz: hz, lastHz: last)
         }
         var result: HighPassReferences = [:]
@@ -211,34 +214,46 @@ enum HighPassLoweringCheck {
     }
 
     /// The outputs `new` lowers by more than an octave, each with the corner it is compared with: one that was a tweeter
-    /// before, or becomes one again. An output nothing feeds afterwards is not judged. With the routing off the outputs
-    /// play the full range, so every tweeter counts.
+    /// before, or becomes one again. The tweeter is followed to another output. An output nothing feeds afterwards is not
+    /// judged. With the routing off the outputs play the full range, so every tweeter counts.
     private static func asked(
         _ before: [PhysicalOutputEndpoint: Driver], _ after: [PhysicalOutputEndpoint: Driver],
         _ new: SpeakerRoutingConfiguration?, _ references: HighPassReferences
-    ) -> [PhysicalOutputEndpoint: Double] {
+    ) -> [PhysicalOutputEndpoint: (name: String, from: Double, to: Double?)] {
         let on = new?.enabled == true, fed = Set(on ? new?.matrix.map(\.output) ?? [] : [])
-        var asked: [PhysicalOutputEndpoint: Double] = [:]
+        var asked: [PhysicalOutputEndpoint: (name: String, from: Double, to: Double?)] = [:]
         for output in Set(before.keys).union(references.keys) {
             let was = before[output], owner = after[output]
-            guard let from = peak(was, references[output]), was?.isTweeter == true || owner?.isTweeter == true,
-                  owner != nil || !on || fed.contains(output), (owner?.hz ?? 0) < from / 2 else { continue }
-            asked[output] = from
+            guard let from = peak(was, references[output]) else { continue }
+            let moved = was.flatMap { was in after.first { $0.key != output && $0.value.way == was.way }?.value }
+            var now: [Double] = []
+            if was?.isTweeter == true || owner?.isTweeter == true, owner != nil || !on || fed.contains(output) {
+                now.append(owner?.hz ?? 0)
+            }
+            if let moved, was?.isTweeter == true || moved.isTweeter { now.append(moved.hz ?? 0) }
+            guard let to = now.min(), to < from / 2 else { continue }
+            let name = was?.isTweeter == true ? was?.name : (owner ?? moved)?.name
+            asked[output] = (name ?? "The tweeter", from, to > 0 ? to : nil)
         }
         return asked
     }
 
     /// G113: the drivers that are no tweeter and no subwoofer and would play on without their low-pass, wherever their way
-    /// goes. An output that a high-passed driver takes over is not judged: that one is no woofer.
+    /// goes. An output that a high-passed driver takes over is not judged: that one is no woofer. A low-pass that was taken
+    /// away while the way had another role counts when the way is a woofer or midrange again.
     private static func withoutLowPass(
         _ before: [PhysicalOutputEndpoint: Driver], _ after: [PhysicalOutputEndpoint: Driver],
-        _ new: SpeakerRoutingConfiguration?
+        _ new: SpeakerRoutingConfiguration?, _ references: HighPassReferences
     ) -> [(output: PhysicalOutputEndpoint, lowering: HighPassLowering)] {
         let on = new?.enabled == true, fed = Set(on ? new?.matrix.map(\.output) ?? [] : [])
         return before.sorted { ($0.key.deviceUID, $0.key.channelIndex) < ($1.key.deviceUID, $1.key.channelIndex) }
             .compactMap { output, was in
-                guard let from = was.lowPassHz, !was.isTweeter, !was.isSubwoofer else { return nil }
                 let same = after.values.first { $0.way == was.way }, owner = after[output]
+                if !was.countsLowPass, let from = floor(was, references[output]), let same, same.countsLowPass,
+                   same.lowPassHz == nil {
+                    return (output, HighPassLowering(kind: .lowPass, driver: same.name, fromHz: from))
+                }
+                guard let from = was.lowPassHz, was.countsLowPass else { return nil }
                 let losesOwn = same.map { $0.lowPassHz == nil } ?? false
                 let opensOutput = owner.map { $0.way != was.way && $0.lowPassHz == nil && $0.hz == nil }
                     ?? (!on || fed.contains(output))
@@ -279,14 +294,12 @@ enum HighPassLoweringCheck {
     ) -> HighPassLowering? {
         let before = drivers(old), after = drivers(new)
         var found: [(ratio: Double, lowering: HighPassLowering)] = []
-        for (output, from) in asked(before, after, new, references)
+        for (_, one) in asked(before, after, new, references)
             .sorted(by: { ($0.key.deviceUID, $0.key.channelIndex) < ($1.key.deviceUID, $1.key.channelIndex) }) {
-            let was = before[output], owner = after[output], to = owner?.hz
-            let ratio = to.map { from / $0 } ?? .infinity
-            let name = was?.isTweeter == true ? was?.name : owner?.name
-            found.append((ratio, HighPassLowering(driver: name ?? "The tweeter", fromHz: from, toHz: to)))
+            let ratio = one.to.map { one.from / $0 } ?? .infinity
+            found.append((ratio, HighPassLowering(driver: one.name, fromHz: one.from, toHz: one.to)))
         }
-        let without = withoutLowPass(before, after, new), opened = Set(without.map(\.output))
+        let without = withoutLowPass(before, after, new, references), opened = Set(without.map(\.output))
         let higher = raised(before, after, references).filter { !opened.contains($0.key) }
             .sorted { ($0.key.deviceUID, $0.key.channelIndex) < ($1.key.deviceUID, $1.key.channelIndex) }
         var open = without.map(\.lowering) + higher.map {
@@ -313,17 +326,19 @@ enum HighPassLoweringCheck {
         let confirms = consent == .confirmed
         let lowered = confirms ? Set(asked(before, after, new, references).keys) : []
         let raised = confirms ? Set(raised(before, after, references).keys) : []
-        let opened = confirms ? Set(withoutLowPass(before, after, new).map(\.output)) : []
+        let opened = confirms ? Set(withoutLowPass(before, after, new, references).map(\.output)) : []
         var result: HighPassReferences = [:]
         for output in Set(before.keys).union(after.keys).union(references.keys) {
             let was = before[output], owner = after[output], reference = references[output]
             var next = HighPassReference()
-            next.highPass = moved(
-                reference?.highPass, was: was?.hz, earlier: peak(was, reference), now: owner?.hz,
-                own: owner?.isTweeter == true ? owner?.hz : nil, confirmed: lowered.contains(output), consent) { max($0, $1) }
-
-            // The low-pass reference goes along with a way that moves to another output.
+            // Both references go along with a way that moves to another output.
             let old = owner.flatMap { way in before.first { $0.key != output && $0.value.way == way.way } }
+            let broughtPeak = old.flatMap { peak($0.value, references[$0.key]) }
+            next.highPass = moved(
+                reference?.highPass, was: was?.hz, earlier: [peak(was, reference), broughtPeak].compactMap { $0 }.max(),
+                now: owner?.hz, own: owner?.isTweeter == true ? owner?.hz : nil,
+                confirmed: [output, old?.key].compactMap { $0 }.contains { lowered.contains($0) }, consent) { max($0, $1) }
+
             let brought = old.flatMap { floor($0.value, references[$0.key]) }
             let stays = owner.map { !isAnotherKind(was, $0) } ?? true
             let here = stays ? floor(was, reference) : nil

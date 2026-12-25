@@ -1796,6 +1796,38 @@ final class E39SetupChangeFlowTests: XCTestCase {
         }
     }
 
+    /// The output is picked elsewhere in the app during the run: the crossover that is still in place is the newest one.
+    func testACrossoverStillInPlaceIsNotReplacedByAnOlderOneOfTheRun() async throws {
+        let app = try launch()
+        _ = try await movedToOther(app, "picker")
+        await go(to: "dac", app, "picker")
+        let newer = Self.twoWay(crossover: 3_000)
+        try app.profiles.replaceSelectedSystemSpeakerRouting(newer, lowerHighPass: .confirmed)
+        try app.engine.selectOutput(uid: "other")
+        XCTAssertEqual(app.engine.speakerRoutingConfiguration, newer)
+        await go(to: "dac", app, "picker")
+        XCTAssertEqual(app.engine.selectedOutputDevice?.uid, "dac", app.model.message ?? "")
+        XCTAssertEqual(Self.wiring(app.engine.speakerRoutingConfiguration), Self.wiring(newer))
+        app.model.cancel()
+        await settled(app, "picker")
+    }
+
+    /// The last setup on one device alone stays, also when a newer group has the device in it.
+    func testTheLastSetupOfADeviceAloneOutlastsAGroupWithIt() {
+        var earlier = SystemSetupEarlierSetup(setup: SpeakerSetupState(), inEffect: true)
+        func setup(_ uids: [String]) -> SpeakerSetupState {
+            var state = SpeakerSetupState()
+            var routing = Self.twoWay()
+            for s in routing.speakers.indices {
+                for w in routing.speakers[s].ways.indices { routing.speakers[s].ways[w].endpoint.deviceUID = uids[w % uids.count] }
+            }
+            state.routing = .captured(routing)
+            return state
+        }
+        for uids in [["a"], ["a", "b"], ["c"], ["d"], ["e"], ["b", "c"]] { earlier.notePlayed(setup(uids)) }
+        XCTAssertEqual(earlier.played?.contains { $0.playedDeviceUIDs == ["a"] }, true)
+    }
+
     /// Coming back fails at each write: the other device plays on as it did, and never the first one without its crossover.
     func testComingBackThatFailsAnywhereLeavesNoTweeterWithoutItsCrossover() async throws {
         var index = 0, count = 1
