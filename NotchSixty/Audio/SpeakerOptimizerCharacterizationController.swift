@@ -163,6 +163,9 @@ final class SpeakerOptimizerCharacterizationController: ObservableObject {
         SpeakerOptimizerCharacterizationEvidenceReport?
     @Published private(set) var lastErrorDescription: String?
 
+    /// E39 S6c: each group member's reported latency. Replaced in tests.
+    var groupLatencySeconds: (AudioOutputDevice) -> Double? = AudioIOEngine.reportedOutputLatencySeconds
+
     init(
         engine: AudioIOEngine,
         profiles: ProductProfileController,
@@ -254,7 +257,7 @@ final class SpeakerOptimizerCharacterizationController: ObservableObject {
         return engine.lifecycleState == .idle
             && microphone.permissionStatus == .authorized
             && microphone.selectedInputDevice != nil
-            && engine.selectedOutputDevice != nil
+            && engine.measurementOutputDevice != nil
             && activeTransport == nil
     }
 
@@ -281,13 +284,12 @@ final class SpeakerOptimizerCharacterizationController: ObservableObject {
             throw SpeakerOptimizerCharacterizationControllerError
                 .playbackSystemRequired
         }
-        guard let systemProfile = profiles.selectedSystemProfile,
-              let profile = systemProfile.state.outputDeviceProfile,
-              profile.enabled else {
+        // E39 S6c (G21): an output group's own profile, which refuses a driver that must not get a full sweep.
+        guard let profile = try profiles.labProfile(activeDrivers: false) else {
             throw SpeakerOptimizerCharacterizationControllerError
                 .outputDeviceProfileRequired
         }
-        guard let output = engine.selectedOutputDevice else {
+        guard let output = engine.measurementOutputDevice else {
             throw SpeakerOptimizerCharacterizationControllerError.outputRequired
         }
         guard microphone.permissionStatus == .authorized else {
@@ -374,14 +376,13 @@ final class SpeakerOptimizerCharacterizationController: ObservableObject {
             throw SpeakerOptimizerCharacterizationControllerError
                 .measurementInputRequired
         }
-        guard let output = engine.selectedOutputDevice,
+        guard let output = engine.measurementOutputDevice,
               let selectedOutputUID =
-                engine.routeConfiguration.selectedOutputUID else {
+                engine.measurementReferenceUID else {
             throw SpeakerOptimizerCharacterizationControllerError.outputRequired
         }
         guard let systemProfile = profiles.selectedSystemProfile,
-              let profile = systemProfile.state.outputDeviceProfile,
-              profile.enabled else {
+              let profile = try profiles.labProfile(activeDrivers: false) else {
             throw SpeakerOptimizerCharacterizationControllerError
                 .outputDeviceProfileRequired
         }
@@ -390,7 +391,7 @@ final class SpeakerOptimizerCharacterizationController: ObservableObject {
             throw SpeakerOptimizerCharacterizationControllerError.sessionRequired
         }
 
-        let routePlan = try profile.makeLivePlan(
+        let routePlan = try engine.measurementRoutePlan() ?? profile.makeLivePlan(
             availableDevices: engine.outputDevices,
             sampleRate: output.nominalSampleRate,
             selectedOutputUID: selectedOutputUID,
@@ -427,14 +428,19 @@ final class SpeakerOptimizerCharacterizationController: ObservableObject {
             fadeSeconds: microphone.sweepFadeSeconds
         )
         let program = try sweepGenerator.makeProgram(settings: settings)
-        let transport = try transportFactory(
-            routePlan,
-            engine.outputDevices,
-            input,
-            microphone.selectedInputChannelIndex,
-            program,
-            physicalOutput
-        )
+        let transport = OffsetMarkingCalibrationTransport.wrapping(
+            try transportFactory(
+                routePlan,
+                engine.outputDevices,
+                input,
+                microphone.selectedInputChannelIndex,
+                program,
+                physicalOutput
+            ),
+            correction: engine.measurementOffset(
+                ofPhysicalChannel: physicalOutput, routePlan: routePlan, sampleRate: program.sampleRate,
+                latencySeconds: groupLatencySeconds),
+            sampleRate: program.sampleRate)
 
         analysisGeneration &+= 1
         activeTransport = transport
@@ -487,8 +493,10 @@ final class SpeakerOptimizerCharacterizationController: ObservableObject {
         let generation = analysisGeneration
 
         do {
+            let corrected = capture.pendingOffset == nil ? capture
+                : try await Task.detached(priority: .userInitiated) { try capture.offsetCorrected() }.value
             let analyzed = try await analysisOperation(
-                capture,
+                corrected,
                 program,
                 microphone.microphoneCalibration
             )

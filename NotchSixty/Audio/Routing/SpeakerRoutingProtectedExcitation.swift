@@ -30,6 +30,51 @@ extension RoutedWay {
     var isProtectedMeasurementCandidate: Bool {
         (highPass != nil || lowPass != nil || effectiveHighPassHz != nil) && limiter != nil
     }
+
+    /// The user or the setup named the driver type; a guessed one does not count.
+    var isDriverTypeKnown: Bool { role != nil && roleInferred != true }
+
+    /// Why a sweep must not reach this driver although it has a filter and a limiter (E39 S6c, G22): a tweeter with no
+    /// high-pass would get a sweep from 30 Hz. On an output group the high-pass must also be at or above the driver's lowest
+    /// safe frequency, for a midrange driver too; one device keeps its earlier rule for those.
+    func sweepNeedsHighPass(onOutputGroup: Bool) -> Bool {
+        guard let corner = effectiveHighPassHz else {
+            return role == .tweeter || (onOutputGroup && (role == .midrange || effectiveLowestSafeHz != nil))
+        }
+        return onOutputGroup && corner < effectiveLowestSafeHz ?? 0
+    }
+}
+
+extension RoutedWay {
+    /// `samples` through this way alone, in the engine's own graph stages (crossover, EQ, trim, polarity, delay, limiter):
+    /// one mono program lane feeding it, then `flushFrames` of silence. Allocates; for a worker or design task only.
+    func renderedOffline(_ samples: [Float], sampleRate: Double, flushFrames: Int) throws -> [Float] {
+        var isolated = self
+        isolated.endpoint = PhysicalOutputEndpoint(deviceUID: "measurement", channelIndex: 0)
+        let single = SpeakerRoutingConfiguration(
+            enabled: true,
+            speakers: [RoutedSpeaker(id: id, name: "Measurement", source: .program(0), ways: [isolated])])
+        let base = UnifiedGraphConfiguration(sampleRate: sampleRate, lanes: [UnifiedGraphLane()])
+        let config = try SpeakerRoutingCompiler.compile(single, onto: base)
+        let host = try UnifiedGraphHost(spec: try config.makeSpec())
+        defer { host.release() }
+        let total = samples.count + flushFrames
+        let block = 512
+        var output: [Float] = []
+        output.reserveCapacity(total)
+        var position = 0
+        while position < total {
+            let end = min(position + block, total)
+            var chunk = [Float](repeating: 0, count: block)
+            for index in position..<max(position, min(end, samples.count)) { chunk[index - position] = samples[index] }
+            var planar = [[Float]](repeating: [Float](repeating: 0, count: block), count: Int(host.inputChannels))
+            planar[0] = chunk
+            let result = try host.processOffline(input: planar, frames: block)
+            output += result[Int(host.outputChannels) - 1][0..<(end - position)]
+            position = end
+        }
+        return output
+    }
 }
 
 extension RoutedSpeaker {
@@ -97,35 +142,11 @@ struct SpeakerRoutingProtectedExcitationCompiler: Sendable {
             throw SpeakerRoutingProtectedExcitationError.excitationTooHot(peakDBFS)
         }
 
-        // One mono program lane feeding only the target way; its crossover, EQ, trim, polarity, delay and limiter stay.
-        var isolated = way
-        isolated.endpoint = PhysicalOutputEndpoint(deviceUID: "measurement", channelIndex: 0)
-        let single = SpeakerRoutingConfiguration(
-            enabled: true,
-            speakers: [RoutedSpeaker(id: wayID, name: "Measurement", source: .program(0), ways: [isolated])])
-        let base = UnifiedGraphConfiguration(sampleRate: sampleRate, lanes: [UnifiedGraphLane()])
         let rendered: [Float]
         do {
-            let config = try SpeakerRoutingCompiler.compile(single, onto: base)
-            let host = try UnifiedGraphHost(spec: try config.makeSpec())
-            defer { host.release() }
-            let flush = max(1, Int((options.flushSeconds * sampleRate).rounded(.up)))
-            let total = monoSamples.count + flush
-            let block = 512
-            var output: [Float] = []
-            output.reserveCapacity(total)
-            var position = 0
-            while position < total {
-                let end = min(position + block, total)
-                var chunk = [Float](repeating: 0, count: block)
-                for index in position..<max(position, min(end, monoSamples.count)) { chunk[index - position] = monoSamples[index] }
-                var planar = [[Float]](repeating: [Float](repeating: 0, count: block), count: Int(host.inputChannels))
-                planar[0] = chunk
-                let result = try host.processOffline(input: planar, frames: block)
-                output += result[Int(host.outputChannels) - 1][0..<(end - position)]
-                position = end
-            }
-            rendered = output
+            rendered = try way.renderedOffline(
+                monoSamples, sampleRate: sampleRate,
+                flushFrames: max(1, Int((options.flushSeconds * sampleRate).rounded(.up))))
         } catch is SpeakerRoutingCompileError {
             throw SpeakerRoutingProtectedExcitationError.invalidRouting
         } catch {

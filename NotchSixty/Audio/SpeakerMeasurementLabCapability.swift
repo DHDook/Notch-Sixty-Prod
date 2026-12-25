@@ -405,7 +405,8 @@ extension SpeakerMeasurementLabCapabilityPlanner {
     ) -> SpeakerMeasurementLabPlan {
         var blockers: [SpeakerMeasurementLabBlockReason] = []
         var readyWay: UUID?
-        if !Self.protectedWayReady(routing: routing, wayID: wayID) {
+        // On an output group the route planner refuses and names the driver (E39 S6c, G22).
+        if environment?.isOutputGroup != true, !Self.protectedWayReady(routing: routing, wayID: wayID) {
             blockers = [.routedWayAcquisitionUnavailable(wayID)]
         } else if let environment {
             do {

@@ -27,4 +27,15 @@ enum ThroughFeedSweepPlanner {
         settings.leadInSeconds = max(base.leadInSeconds, minimumLeadInSeconds)
         return settings
     }
+
+    /// The settings for a sweep that plays through the bass split: a subwoofer level above 0 dB would play the sub louder
+    /// than the agreed sweep, so the whole sweep starts lower by that much. Every output keeps its level against the others.
+    static func keepingAgreedLevel(
+        _ settings: RoomCorrectionSweepSettings, through bass: BassManagementConfiguration
+    ) -> RoomCorrectionSweepSettings {
+        guard bass.enabled else { return settings }
+        var settings = settings
+        settings.levelDBFS -= max(0, bass.subGainDB)
+        return settings
+    }
 }

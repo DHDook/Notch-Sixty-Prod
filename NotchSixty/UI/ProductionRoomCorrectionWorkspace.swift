@@ -57,6 +57,8 @@ struct ProductionRoomCorrectionWorkspace: View {
                 if mode == .designOnly, let navigation { positionsOffer(navigation) }
                 if mode.showsCapture {
                     setupCard
+                    ProductionMeasurementDriverTypeCard(
+                        profiles: profiles, measuring: calibration.state == .measuring || calibration.state == .analyzing)
                     measurementCard
 
                     if calibration.state == .reviewing, let analysis = calibration.latestAnalysis {

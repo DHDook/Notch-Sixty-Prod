@@ -12,6 +12,10 @@ enum SpeakerMeasurementLabRoutedWayError: Error, Equatable, LocalizedError {
     case routingRequired
     case wayNotFound
     case wayNotProtected
+    /// E39 S6c (G22): the driver's protection is missing or not known; names it.
+    case driverUnprotected(String)
+    case driverNeedsHighPass(String)
+    case driverTypeUnknown(String)
     case noProtectedPassband
     case endpointUnresolvable(String)
     case insufficientCarrierRoutes
@@ -27,6 +31,12 @@ enum SpeakerMeasurementLabRoutedWayError: Error, Equatable, LocalizedError {
             return "The driver is not in the routing matrix."
         case .wayNotProtected:
             return "The driver needs a high-pass or low-pass filter and its limiter on before the lab may sweep it."
+        case .driverUnprotected(let driver):
+            return "\(driver) has no crossover filter and limiter, so a sweep could damage it. Add them on the Output Routing page, or confirm its driver type there if it plays full range."
+        case .driverTypeUnknown(let driver):
+            return "The driver type of \(driver) is not confirmed, so the app cannot tell which sweep is safe for it. Choose its driver type first."
+        case .driverNeedsHighPass(let driver):
+            return "\(driver) is a tweeter or midrange driver whose high-pass is missing or below its lowest safe frequency. A sweep could damage it, so set its high-pass on the Output Routing page first."
         case .noProtectedPassband:
             return "The driver's passband is too narrow at this sample rate for a protected sweep (it needs at least 1.7:1 between its guard corners)."
         case .endpointUnresolvable(let reason):
@@ -48,6 +58,8 @@ struct SpeakerMeasurementLabRoutedWayEnvironment: Equatable, Sendable {
     var availableOutputs: [AudioOutputDevice]
     var sampleRate: Double
     var selectedOutputUID: String
+    /// E39 S6c: the routing plays an output group, whose clock leader is `selectedOutputUID`.
+    var isOutputGroup = false
 }
 
 /// A way bound to its physical channel, and the exact state it was bound against.
@@ -84,7 +96,18 @@ struct SpeakerMeasurementLabRoutedWayRoutePlanner: Sendable {
               let way = owner.ways.first(where: { $0.id == wayID }) else {
             throw SpeakerMeasurementLabRoutedWayError.wayNotFound
         }
-        guard way.isProtectedMeasurementCandidate else { throw SpeakerMeasurementLabRoutedWayError.wayNotProtected }
+        guard way.isProtectedMeasurementCandidate else {
+            throw environment.isOutputGroup
+                ? SpeakerMeasurementLabRoutedWayError.driverUnprotected(SpeakerSetupPlanner.driverName(owner, way))
+                : .wayNotProtected
+        }
+        // On a group a filter alone says nothing about a driver nobody named: a 20 Hz high-pass does not protect a tweeter.
+        guard !environment.isOutputGroup || way.isDriverTypeKnown else {
+            throw SpeakerMeasurementLabRoutedWayError.driverTypeUnknown(SpeakerSetupPlanner.driverName(owner, way))
+        }
+        guard !way.sweepNeedsHighPass(onOutputGroup: environment.isOutputGroup) else {
+            throw SpeakerMeasurementLabRoutedWayError.driverNeedsHighPass(SpeakerSetupPlanner.driverName(owner, way))
+        }
         guard let passband = way.protectedPassband(sampleRate: environment.sampleRate) else {
             throw SpeakerMeasurementLabRoutedWayError.noProtectedPassband
         }
@@ -99,7 +122,8 @@ struct SpeakerMeasurementLabRoutedWayRoutePlanner: Sendable {
                 availableDevices: environment.availableOutputs,
                 sampleRate: environment.sampleRate,
                 selectedOutputUID: environment.selectedOutputUID,
-                bassManagementEnabled: routing.subwooferSourceCount > 0)
+                bassManagementEnabled: routing.subwooferSourceCount > 0,
+                allowsSilentReference: environment.isOutputGroup)
         } catch {
             throw SpeakerMeasurementLabRoutedWayError.endpointUnresolvable(
                 (error as? LocalizedError)?.errorDescription ?? "\(error)")

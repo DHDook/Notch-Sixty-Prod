@@ -21,6 +21,18 @@ extension AudioIOEngine {
             group: group, routing: speakerRoutingConfiguration, layout: routedProgramLayout)
     }
 
+    /// `measurementGroupProfile()` for the Speaker Lab, which also sweeps the drivers of an active speaker one by one (S6c,
+    /// G22). It names the group's outputs only; a route to sweep through comes from `measurementLabRoutePlan(for:)`.
+    func measurementLabGroupProfile() throws -> OutputDeviceProfileConfiguration? {
+        guard let group = activeOutputGroup else { return nil }
+        if let block = transport.storedCrossoverBlock?() { throw block }
+        return try OutputGroupMeasurement.profile(
+            group: group, routing: speakerRoutingConfiguration, layout: routedProgramLayout, namesOnly: true)
+    }
+
+    /// The device uid a measurement's route is planned on: the group's leader, else the selected output.
+    var measurementReferenceUID: String? { outputGroupReferenceUID ?? routeConfiguration.selectedOutputUID }
+
     /// The device whose clock and rate a measurement uses: the group's leader, else the selected output.
     var measurementOutputDevice: AudioOutputDevice? {
         guard let uid = outputGroupReferenceUID else { return selectedOutputDevice }
@@ -44,6 +56,26 @@ extension AudioIOEngine {
     /// The group's route plan with real program and sub channels, at the leader's current rate; nil without a group.
     func measurementRoutePlan() throws -> LiveNChannelOutputRoutePlan? {
         guard let profile = try measurementGroupProfile() else { return nil }
+        return try groupRoutePlan(profile)
+    }
+
+    /// The Speaker Lab's route plan on a group; nil without a group. `source` is what an ordinary full-range sweep is about
+    /// to play, and it throws the named reason when that speaker's driver must not get one. nil is for a driver's own
+    /// protected sweep, which plays only that driver's output through its filters.
+    func measurementLabRoutePlan(for source: MultichannelCalibrationSource?) throws -> LiveNChannelOutputRoutePlan? {
+        guard let profile = try measurementLabGroupProfile() else { return nil }
+        if let source {
+            let layout = routedProgramLayout
+            guard let routing = speakerRoutingConfiguration,
+                  let speaker = OutputGroupMeasurement.speaker(for: source, in: routing, layout: layout) else {
+                throw OutputGroupMeasurementIssue.unsupportedSpeaker(source.displayName)
+            }
+            _ = try OutputGroupMeasurement.measuredWay(speaker)
+        }
+        return try groupRoutePlan(profile)
+    }
+
+    private func groupRoutePlan(_ profile: OutputDeviceProfileConfiguration) throws -> LiveNChannelOutputRoutePlan {
         try requireNoSetupChange()  // E39 S6f: playback is about to start again on these outputs
         try requireOutputGroupPresent()
         guard let leader = measurementOutputDevice else {
@@ -51,18 +83,48 @@ extension AudioIOEngine {
         }
         return try profile.makeLivePlan(
             availableDevices: outputDevices, sampleRate: leader.nominalSampleRate, selectedOutputUID: leader.uid,
-            bassManagementEnabled: profile.physicalSubwooferCount > 0)
+            bassManagementEnabled: profile.physicalSubwooferCount > 0, allowsSilentReference: true)
     }
 
     /// The offset a capture of `channel` carries, for a group plan: the stored aggregate record, else the reported latency
-    /// difference marked as an estimate. `.none` for a plan with one device, and when playback uses an aggregate (the same
-    /// switch as the transport and `deviceLatencyEntries`): that playback has the offset too, so it must stay measured.
+    /// difference marked as an estimate. `.none` for a plan with one device, and when playback uses an aggregate
+    /// (`playsOnSatellites`, the session's own rule; S6c, G49): that playback has the offset too, so it must stay measured.
+    /// With `forDesign` it also carries the speaker's kept EQ (S6c, G24), which every path plays and no raw sweep does; a
+    /// capture of one driver through its own filters already has it.
     func measurementOffset(
         ofPhysicalChannel channel: UInt32, routePlan: LiveNChannelOutputRoutePlan, sampleRate: Double,
-        latencySeconds: (AudioOutputDevice) -> Double? = AudioIOEngine.reportedOutputLatencySeconds
+        latencySeconds: (AudioOutputDevice) -> Double? = AudioIOEngine.reportedOutputLatencySeconds, forDesign: Bool = false
+    ) -> MeasurementOffsetCorrection {
+        guard activeOutputGroup != nil else { return .none }
+        var correction = deviceOffset(
+            ofPhysicalChannel: channel, routePlan: routePlan, sampleRate: sampleRate, latencySeconds: latencySeconds)
+        if forDesign { correction.keptEQ = keptEQ(ofPhysicalChannel: channel, routePlan: routePlan) }
+        return correction
+    }
+
+    private func keptEQ(ofPhysicalChannel channel: UInt32, routePlan: LiveNChannelOutputRoutePlan) -> KeptWayEQ? {
+        let source: MultichannelCalibrationSource
+        // Subs first: an LFE lane that has no output of its own can name a sub's channel.
+        if let sub = routePlan.subwooferPhysicalChannels.firstIndex(of: channel) {
+            source = .subwoofer(UInt32(sub))
+        } else if let lane = routePlan.programPhysicalChannels.firstIndex(of: channel),
+                  routePlan.programLayout.roles.indices.contains(lane) {
+            source = .speaker(routePlan.programLayout.roles[lane])
+        } else {
+            return nil
+        }
+        guard let routing = speakerRoutingConfiguration,
+              let speaker = OutputGroupMeasurement.speaker(for: source, in: routing, layout: routePlan.programLayout)
+        else { return nil }
+        return OutputGroupMeasurement.keptEQ(of: speaker)
+    }
+
+    private func deviceOffset(
+        ofPhysicalChannel channel: UInt32, routePlan: LiveNChannelOutputRoutePlan, sampleRate: Double,
+        latencySeconds: (AudioOutputDevice) -> Double?
     ) -> MeasurementOffsetCorrection {
         let outputs = outputDevices
-        guard activeOutputGroup != nil, FeatureFlags().isEnabled(.clockSync), routePlan.orderedDeviceUIDs.count > 1,
+        guard playsOnSatellites(routePlan),
               let uid = routePlan.deviceUID(ofPhysicalChannel: channel, outputs: outputs) else { return .none }
         return .resolve(
             deviceUID: uid, referenceUID: routePlan.referenceDeviceUID, sampleRate: sampleRate,

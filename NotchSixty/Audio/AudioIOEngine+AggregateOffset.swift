@@ -8,11 +8,13 @@ extension AudioIOEngine {
     /// behaves exactly as before.
     func aggregateOffsetTableForAlignment() -> DeviceOffsetTable? {
         guard FeatureFlags().isEnabled(.clockSync) else { return nil }
-        return outputDeviceProfileConfiguration?.deviceOffsets ?? DeviceOffsetTable()
+        // E39 S6c (G49): a group too large for satellites plays through an aggregate, which keeps the offsets.
+        if let group = activeOutputGroup, group.deviceUIDs.count - 1 > Int(N60_SATELLITE_MAX_SLOTS) { return nil }
+        return storedDeviceOffsets ?? DeviceOffsetTable()
     }
 
     /// Measures how much later `satelliteUID` plays than the master through the measurement aggregate, with the cables in
-    /// `setup`, and stores it in the output device profile. Needs the running satellite path (its route plan names both
+    /// `setup`, and stores it (`commitDeviceOffsets`). Needs the running satellite path (its route plan names both
     /// devices and its live plan answers the Q13 cable check); playback stops for the pass, like any Lab measurement.
     /// `makeTransport` replaces the Core Audio transport in tests.
     @MainActor
@@ -59,13 +61,10 @@ extension AudioIOEngine {
         let record = AggregateOffsetRecord(
             referenceUID: masterUID, deviceUID: satelliteUID, sampleRate: rate, offsetSeconds: result.offsetSeconds,
             spreadFrames: result.spreadFrames, measuredAt: Date())
-        var profile = outputDeviceProfileConfiguration ?? OutputDeviceProfileConfiguration()
-        var table = profile.deviceOffsets ?? DeviceOffsetTable()
+        var table = storedDeviceOffsets ?? DeviceOffsetTable()
         table.storeAggregate(record)
         table.loopback = setup
-        profile.deviceOffsets = table
-        commitOutputDeviceProfileConfiguration(
-            profile, after: publishingNothing(because: "the aggregate offset only corrects Lab captures; the live graph is unchanged"))
+        commitDeviceOffsets(table, because: "the aggregate offset only corrects Lab captures; the live graph is unchanged")
         return record
     }
 }

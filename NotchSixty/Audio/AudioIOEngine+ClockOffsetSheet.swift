@@ -38,15 +38,15 @@ extension AudioIOEngine {
         let name = { (uid: String) in self.outputDevices.first { $0.uid == uid }?.name ?? uid }
         return ClockOffsetSheetModel(
             masterUID: masterUID, masterName: name(masterUID), satelliteUID: satelliteUID, satelliteName: name(satelliteUID),
-            masterRate: selectedOutputDevice?.nominalSampleRate ?? 48_000,
+            masterRate: measurementOutputDevice?.nominalSampleRate ?? 48_000,
             inputs: (try? CoreAudioInputDeviceCatalog().inputDevices()) ?? [],
             choices: [masterUID: offsetCableChoices(deviceUID: masterUID), satelliteUID: offsetCableChoices(deviceUID: satelliteUID)],
-            stored: outputDeviceProfileConfiguration?.deviceOffsets?.loopback,
+            stored: storedDeviceOffsets?.loopback,
             perform: { [weak self] setup, confirmed in
                 guard let self else { throw ClockOffsetMeasurementError.noProbe }
                 let outcome = try await self.measureDeviceOffsetOutcome(
                     satelliteUID: satelliteUID, setup: setup, amplifierOffConfirmed: confirmed)
-                if let table = self.outputDeviceProfileConfiguration?.deviceOffsets { store?(table) }
+                if let table = self.storedDeviceOffsets { store?(table) }
                 return outcome
             },
             performAggregate: { [weak self] setup, confirmed in
@@ -54,7 +54,7 @@ extension AudioIOEngine {
                 guard let self else { throw ClockOffsetMeasurementError.noProbe }
                 let record = try await self.measureAggregateOffset(
                     satelliteUID: satelliteUID, setup: setup, amplifierOffConfirmed: confirmed)
-                if let table = self.outputDeviceProfileConfiguration?.deviceOffsets { store?(table) }
+                if let table = self.storedDeviceOffsets { store?(table) }
                 return record
             })
     }
