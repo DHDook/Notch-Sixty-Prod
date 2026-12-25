@@ -74,6 +74,10 @@ struct ProductionMultichannelCalibrationWorkspace: View {
             VStack(alignment: .leading, spacing: DesignSpacing.xl.pt) {
                 if mode != .tuningCapture { header }
                 systemCard
+                if mode.showsCapture || mode.showsTuning {
+                    ProductionMeasurementDriverTypeCard(
+                        profiles: profiles, measuring: calibration.state == .measuring || calibration.state == .analyzing)
+                }
                 if mode == .designOnly, let navigation { alignmentOffer(navigation) }
                 if mode.showsCapture {
                     microphoneCard
@@ -124,7 +128,7 @@ struct ProductionMultichannelCalibrationWorkspace: View {
             calibration.cancelMeasurement()
             calibration.prepareForUse()
         }
-        .task(id: engine.selectedOutputDevice?.uid) {
+        .task(id: engine.measurementOutputDevice?.uid) {
             calibration.cancelMeasurement()
             calibration.prepareForUse()
         }
@@ -235,18 +239,25 @@ struct ProductionMultichannelCalibrationWorkspace: View {
                         status("Sources", "\(calibration.sources.count)")
                     }
                     HStack(spacing: DesignSpacing.xl.pt) {
-                        status("Output", engine.selectedOutputDevice?.name ?? "Not selected")
+                        status("Output", engine.measurementOutputDevice?.name ?? "Not selected")
                         status(
                             "Native Rate",
-                            engine.selectedOutputDevice.map {
+                            engine.measurementOutputDevice.map {
                                 String(format: "%.1f kHz", $0.nominalSampleRate / 1_000)
                             } ?? "—"
                         )
                         status("DSP", engine.lifecycleState.rawValue.capitalized)
                     }
+                    if let summary = engine.groupCalibrationSummary {
+                        Text(OutputGroupCalibrationText.line(summary))
+                            .font(DesignType.caption.font)
+                            .accessibilityIdentifier("treatment.groupCalibration")
+                    }
                     Text("Native LFE is program content, not a physical calibration source. Speaker Calibration measures each non-LFE semantic speaker and each explicit Sub N output independently.")
                         .font(DesignType.caption.font)
                         .foregroundStyle(.secondary)
+                } else if let refusal = profiles.labGroupRefusal(activeDrivers: false) {
+                    Label(refusal, systemImage: "speaker.slash").foregroundStyle(.secondary)
                 } else {
                     Label(
                         "Enable and fully map an Output Device Profile for this Playback System before calibrating speakers.",

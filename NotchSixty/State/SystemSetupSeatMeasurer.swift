@@ -230,7 +230,7 @@ final class CalibrationSeatMeasurer: SystemSetupSeatMeasuring {
             dropoutWarning = take.dropoutWarning
             if let timing {
                 captures = try timing.align(captures).captures
-                if pass.offset.offsetSeconds != 0 {
+                if pass.offset.changesCapture {
                     let offset = pass.offset, rate = pass.sampleRate, aligned = captures
                     captures = try await Task.detached(priority: .userInitiated) {
                         try aligned.map { try offset.applying(to: $0, sampleRate: rate) }

@@ -37,7 +37,7 @@ struct ProductionClockDoctorCard: View {
     private func reports() -> [SatelliteReport] { reportSource?() ?? engine.clockDoctorReports() }
 
     private func refresh() {
-        let table = engine.outputDeviceProfileConfiguration?.deviceOffsets
+        let table = engine.storedDeviceOffsets
         // Only a stored loopback needs the input list (to know the cabled interface is connected).
         let inputUIDs: Set<String> = table?.loopback == nil
             ? [] : Set(((try? CoreAudioInputDeviceCatalog().inputDevices()) ?? []).map(\.uid))
@@ -61,14 +61,14 @@ struct ProductionClockDoctorCard: View {
     /// A permanent (spare) loopback re-checks a stale offset by itself once the satellite is locked: inaudible, no prompt.
     private func runAutomaticRechecks() {
         guard !autoRechecking, let uid = model.recheckUIDs.first,
-              let setup = engine.outputDeviceProfileConfiguration?.deviceOffsets?.loopback else { return }
+              let setup = engine.storedDeviceOffsets?.loopback else { return }
         autoRechecking = true
         model.markRecheckAttempted(uid: uid)
         Task { @MainActor in
             defer { autoRechecking = false }
             do {
                 _ = try await engine.measureDeviceOffsetOutcome(satelliteUID: uid, setup: setup, amplifierOffConfirmed: false)
-                if let table = engine.outputDeviceProfileConfiguration?.deviceOffsets { storeOffsets?(table) }
+                if let table = engine.storedDeviceOffsets { storeOffsets?(table) }
                 actionError = nil
             } catch {
                 actionError = "Automatic offset re-check failed: " + ClockOffsetText.refusal(error)

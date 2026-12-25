@@ -465,7 +465,8 @@ struct OutputDeviceProfileConfiguration: Codable, Equatable, Sendable {
         availableDevices: [AudioOutputDevice],
         sampleRate: Double,
         selectedOutputUID: String,
-        bassManagementEnabled: Bool
+        bassManagementEnabled: Bool,
+        allowsSilentReference: Bool = false
     ) throws -> LiveNChannelOutputRoutePlan {
         guard enabled else {
             throw OutputDeviceProfileError.profileDisabled
@@ -511,7 +512,9 @@ struct OutputDeviceProfileConfiguration: Codable, Equatable, Sendable {
         guard synchronizationMode != .softwarePLL else {
             throw OutputDeviceProfileError.softwarePLLSuperseded
         }
-        let requiredUIDs = requiredDeviceUIDs
+        var requiredUIDs = requiredDeviceUIDs
+        // E39 S6c (G26): an output group's clock leader may drive no speaker.
+        if allowsSilentReference, let referenceDeviceUID { requiredUIDs.insert(referenceDeviceUID) }
         guard requiredUIDs.contains(selectedOutputUID) else {
             throw OutputDeviceProfileError.selectedOutputNotRouted(selectedOutputUID)
         }

@@ -86,7 +86,7 @@ extension AudioIOEngine {
                     uid: $0.uid, rate: $0.rate, halLatencySeconds: $0.halLatencySeconds, addedLatencySeconds: $0.addedLatencySeconds,
                     estimatedOffsetSeconds: estimated[$0.uid])
             },
-            table: outputDeviceProfileConfiguration?.deviceOffsets)
+            table: storedDeviceOffsets)
     }
 
     func deviceLatencyCompensation(session: CoreAudioNChannelTransportSession) -> [String: Double] {
@@ -172,8 +172,7 @@ extension AudioIOEngine {
         let record = DeviceOffsetRecord(
             masterUID: master.uid, masterRate: master.rate, satelliteUID: satelliteUID, satelliteRate: satellite.rate,
             residualSeconds: result.residualSeconds, spreadMasterFrames: result.spreadMasterFrames, measuredAt: Date())
-        var profile = outputDeviceProfileConfiguration ?? OutputDeviceProfileConfiguration()
-        var table = profile.deviceOffsets ?? DeviceOffsetTable()
+        var table = storedDeviceOffsets ?? DeviceOffsetTable()
         table.store(record)
         // E39 S6a: a loopback measurement re-baselines the start check (the offset it just measured is the reference now).
         if let status = output.offsetStatuses[satelliteUID], let unexplained = status.unexplainedSeconds {
@@ -182,9 +181,7 @@ extension AudioIOEngine {
                 seconds: unexplained, measured: true, storedAt: Date()))
         }
         table.loopback = setup
-        profile.deviceOffsets = table
-        commitOutputDeviceProfileConfiguration(
-            profile, after: publishingNothing(because: "device offsets reach the graph through the alignment refresh below"))
+        commitDeviceOffsets(table, because: "device offsets reach the graph through the alignment refresh below")
         refreshDeviceOffsetCompensation()
         return record
     }

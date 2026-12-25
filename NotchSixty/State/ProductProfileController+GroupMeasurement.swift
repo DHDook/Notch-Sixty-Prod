@@ -26,6 +26,27 @@ extension ProductProfileController {
         return (try? engine.measurementGroupProfile()) ?? nil
     }
 
+    /// What the Speaker Lab and the speaker optimizer measure (E39 S6c, G21): the output group's profile, derived from its
+    /// routing, else the enabled profile stored with the system; nil without one. Throws the reason a group is refused.
+    /// `activeDrivers` is for the Lab, which sweeps the drivers of an active speaker one by one.
+    func labProfile(activeDrivers: Bool) throws -> OutputDeviceProfileConfiguration? {
+        if engine.activeOutputGroup != nil {
+            return activeDrivers ? try engine.measurementLabGroupProfile() : try engine.measurementGroupProfile()
+        }
+        guard let profile = selectedSystemProfile?.state.outputDeviceProfile, profile.enabled else { return nil }
+        return profile
+    }
+
+    /// The routing whose drivers the Lab sweeps: what the group plays, else the one stored with the system.
+    var labSpeakerRouting: SpeakerRoutingConfiguration? {
+        engine.activeOutputGroup != nil ? engine.speakerRoutingConfiguration : selectedSystemProfile?.state.speakerRouting
+    }
+
+    /// Why the group cannot be measured by the Lab (or the optimizer), or nil.
+    func labGroupRefusal(activeDrivers: Bool) -> String? {
+        do { _ = try labProfile(activeDrivers: activeDrivers); return nil } catch { return error.localizedDescription }
+    }
+
     /// Every write of a group's calibration checks this first: while the selected system's crossover is not loaded, the
     /// group in the engine is not that system's. Nothing to check without a group.
     func requireGroupCrossoverLoaded() throws {
@@ -85,5 +106,28 @@ extension ProductProfileController {
             try replaceSelectedSystemSpeakerRouting(
                 try OutputGroupMeasurement.restoringCalibration(of: earlier, in: current))
         }
+    }
+}
+
+// MARK: - What a group's calibration was designed from (S6c, G25)
+
+extension AudioIOEngine {
+    /// The summary stored with the active group's calibration, while it still describes the speakers and subs it has.
+    var groupCalibrationSummary: MultichannelCalibrationDeploymentSummary? {
+        guard activeOutputGroup != nil, let routing = speakerRoutingConfiguration, let summary = routing.measuredCalibration,
+              (try? summary.validate()) != nil,
+              summary.subwooferCount == routing.speakers.filter({ $0.source.kind == .sub }).count,
+              summary.speakerCount == routing.speakers.filter({ $0.source.kind == .program }).count else { return nil }
+        return summary
+    }
+}
+
+enum OutputGroupCalibrationText {
+    static func line(_ summary: MultichannelCalibrationDeploymentSummary) -> String {
+        let seats = summary.seatCount == 1 ? "1 seat" : "\(summary.seatCount) seats"
+        let speakers = summary.speakerCount == 1 ? "1 speaker" : "\(summary.speakerCount) speakers"
+        let subs = summary.subwooferCount == 0 ? "" : summary.subwooferCount == 1 ? " and 1 sub" : " and \(summary.subwooferCount) subs"
+        let rate = String(format: "%.1f kHz", summary.sampleRate / 1_000)
+        return "Calibrated \(summary.deployedAt.formatted(date: .abbreviated, time: .shortened)) for \"\(summary.targetName)\": \(speakers)\(subs), \(seats), measured at \(rate)."
     }
 }
