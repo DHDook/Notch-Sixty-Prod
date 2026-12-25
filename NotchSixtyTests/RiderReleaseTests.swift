@@ -616,6 +616,45 @@ final class RiderReleaseTests: XCTestCase {
         XCTAssertEqual(rig.engine.dynamicsConfiguration.mainsNotch.fundamentalHz, 50.3, accuracy: 0.05)
     }
 
+    /// The same while a Quiet Zone runs and while a room treatment is armed: fakes, nothing plays either (E38 S50, G197).
+    func testTrackingWaitsForAQuietZoneAndForAnArmedRoomTreatment() throws {
+        func quietZone(_ rig: Rig, _ on: Bool) {
+            let engine = rig.engine
+            let tone = ActiveQuietZoneRuntimeTone(
+                frequencyHz: 60, leftOutput: ActiveQuietZoneComplex(real: 0.001, imaginary: 0), rightOutput: .zero)
+            engine.commitActiveQuietZoneRuntimeTarget(
+                ActiveQuietZoneRuntimeTarget(
+                    tones: on ? [tone] : [], transitionMilliseconds: 100, armGeneration: engine.liveTreatmentGeneration),
+                after: engine.publishingNothing(because: "test fixture"))
+            XCTAssertEqual(engine.activeQuietZoneRuntimeTarget.active, on)
+        }
+        func roomTreatment(_ rig: Rig, _ on: Bool) throws {
+            let arm = rig.engine.mimoGraphTreatment.arm
+            if on {
+                try arm.arm(environment: LiveTreatmentEnvironment(
+                    outputDeviceUID: "fixture", sampleRate: rig.rate, engineRunning: true, inputAvailable: true))
+            } else {
+                arm.disarm(.user)
+            }
+            XCTAssertEqual(rig.engine.mimoGraphTreatment.isArmed, on)
+        }
+        for wait in [quietZone, roomTreatment] as [(Rig, Bool) throws -> Void] {
+            let rig = try trackingRig(48_000, .hz50)
+            func notch() -> Double { rig.engine.dynamicsConfiguration.mainsNotch.fundamentalHz }
+            try playAndPoll(rig, seconds: 3, tone: 50.3)
+            try wait(rig, true)
+            try playAndPoll(rig, seconds: 9, tone: 50.3)
+            XCTAssertEqual(notch(), 50)
+            XCTAssertTrue(rig.engine.mainsHumTracker.isPolling)
+            // What was heard before and during the wait does not count: a new run of agreeing readings is needed.
+            try wait(rig, false)
+            try playAndPoll(rig, seconds: 2, tone: 50.3)
+            XCTAssertEqual(notch(), 50)
+            try playAndPoll(rig, seconds: 7, tone: 50.3)
+            XCTAssertEqual(notch(), 50.3, accuracy: 0.05)
+        }
+    }
+
     /// "Detect" has the detector to itself, and tracking goes on afterwards.
     func testDetectHoldsTracking() async throws {
         let rig = try trackingRig(48_000, .hz60), engine = rig.engine
@@ -659,6 +698,52 @@ final class RiderReleaseTests: XCTestCase {
         undo.undo()
         XCTAssertEqual(engine.dynamicsConfiguration.compressor.ratio, before.compressor.ratio)
         XCTAssertEqual(engine.dynamicsConfiguration.mainsNotch.fundamentalHz, tracked, "the notch stays on the hum")
+    }
+
+    /// What Detect found is an edit, with tracking on or off: one undo step, which a later retune neither adds to nor ends. The
+    /// switch that Detect turns on for its own reading is in none of them (E38 S50, G197).
+    func testDetectIsOneUndoStepWithTrackingOnAndOff() async throws {
+        for tracking in [true, false] {
+            let rig = try trackingRig(48_000, .hz60), engine = rig.engine
+            if !tracking { try edit(rig) { $0.mainsNotch.continuousTracking = false } }
+            let undo = UndoManager()
+            undo.groupsByEvent = false
+            let history = ProductionDynamicsView.makeHistory()
+            history.configure(
+                undoManager: undo, live: { engine.dynamicsConfigurationAsEdited }, apply: { try engine.replaceDynamicsConfiguration($0) })
+            func notch() -> Double { engine.dynamicsConfiguration.mainsNotch.fundamentalHz }
+            let before = engine.dynamicsConfiguration
+            try edit(rig) { $0.compressor.ratio = 6 }
+            history.record(before: before, after: engine.dynamicsConfiguration, name: "Ratio", coalesceKey: nil)
+
+            let detecting = Task { try await engine.detectMainsHumOnce() }
+            while !engine.mainsHumTracker.held { await Task.yield() }
+            history.observeLiveChange()  // the page sees the switch that Detect borrows
+            XCTAssertTrue(undo.canUndo, "tracking \(tracking)")
+            try play(rig.host, rate: 48_000, seconds: 2.2, amplitude: 0.08, tone: 61.5)
+            let applied = try await detecting.value
+            XCTAssertTrue(applied)
+            history.observeEdit { _, _ in ("Detect Mains Hum", nil) }
+            history.observeLiveChange()
+            XCTAssertEqual(undo.undoActionName, "Detect Mains Hum")
+            let detected = notch()
+            XCTAssertEqual(detected, 61.5, accuracy: 0.35)
+            if tracking {
+                try playAndPoll(rig, seconds: 9, tone: detected + 0.3)
+                history.observeLiveChange()
+                XCTAssertEqual(notch(), detected + 0.3, accuracy: 0.05)
+                XCTAssertEqual(undo.undoActionName, "Detect Mains Hum", "a retune is no step")
+            }
+            undo.undo()
+            XCTAssertEqual(notch(), 60, "tracking \(tracking)")
+            XCTAssertEqual(engine.dynamicsConfiguration.compressor.ratio, 6)
+            XCTAssertEqual(engine.dynamicsConfiguration.mainsNotch.continuousTracking, tracking)
+            undo.redo()
+            XCTAssertEqual(notch(), detected, "tracking \(tracking)")
+            undo.undo()
+            undo.undo()
+            XCTAssertEqual(engine.dynamicsConfiguration.compressor.ratio, before.compressor.ratio)
+        }
     }
 
     // MARK: Level meters and multiband per reader (E38 S48, G186)

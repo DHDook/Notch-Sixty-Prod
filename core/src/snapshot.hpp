@@ -186,31 +186,52 @@ uint32_t carryUpstreamState(SnapHeader *from, SnapHeader *to, uint32_t i, uint64
 
 // Control thread (immutable fields only).
 const StageRec *findStage(const SnapHeader *snap, uint32_t stageId);
-bool readMeter(SnapHeader *snap, uint32_t stageId, uint32_t lane, float *peak, float *rms);
+// `live` (may be null or the same graph) is the one being heard: while another replaces it, its unread peaks and counts belong
+// to the reading too, and it is read first, because readings only ever move from it to its successor.
+bool readMeter(SnapHeader *live, SnapHeader *snap, uint32_t stageId, uint32_t lane, float *peak, float *rms);
 // ABI v8 (E6 S8c). Control thread: over-range count of a meter stage lane (reset by the read), and the
 // dynamics readback of a compressor, expander or protection stage lane (grMaxDb, peaks reset by the read).
-bool readOverRange(SnapHeader *snap, uint32_t stageId, uint32_t lane, uint64_t *count);
-bool readDynamics(SnapHeader *snap, uint32_t stageId, uint32_t lane, n60_dynamics_readback *out);
+bool readOverRange(SnapHeader *live, SnapHeader *snap, uint32_t stageId, uint32_t lane, uint64_t *count);
+bool readDynamics(SnapHeader *live, SnapHeader *snap, uint32_t stageId, uint32_t lane, n60_dynamics_readback *out);
 // ABI v44 (E33 S10). Control thread: monotonic input-over count of a METER_IN lane (paramCount 2; never reset by the read).
 bool readInputOvers(SnapHeader *snap, uint32_t stageId, uint32_t lane, uint64_t *count);
 // Realtime thread, at adopt: the totals continue across a rebuild. Returns the bytes copied.
 uint64_t carryInputOvers(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING;
 
-// Realtime thread (E38 S49, G192): what an outgoing snapshot gathered between the publish that replaced it and the end of its
-// fade is handed to the snapshot that takes over, where the next read finds it: the peaks of the level meters and the maxima of
-// the protection stages as a maximum, over-range samples and hard-limit events as a count. `markReadings` runs when a rebuild
-// starts, `foldReadings` just before the outgoing snapshot retires (a refused or cancelled rebuild hands nothing on: the live
-// one goes on being read). Same stage id, kind and lane only. Bounded, no allocation, no lock, sound untouched, any rate; the
-// control thread may read `to` meanwhile. Returns the bytes moved.
-void markReadings(SnapHeader *live) N60_RT_NONBLOCKING;
+// Realtime thread (E38 S49 G192, S50 G196): readings across a rebuild. The level meters keep peaks and over-range samples since
+// the last read, the protection stages their true peaks, deepest reductions and hard-limit events. While two graphs render, each
+// such reading is kept in one place only, so a read, a cancel and the hand-over can neither repeat nor lose one:
+//  - `beginReadings` (a rebuild starts): both graphs hold back what they measure, block by block;
+//  - `commitReadings` (after both rendered a block): what was heard goes to the live graph's readings. While the new one only
+//    warms up that is the live one's own; during the fade it is the larger peak and the larger of the two counts since the start
+//    (both count the same programme). A stage or lane that only one of them has keeps its own;
+//  - `hearReadings` (the fade starts): what the new graph counted unheard no longer counts;
+//  - `releaseReadings`: the graph that stays measures for itself again;
+//  - `foldReadings` (just before the outgoing graph retires, also without a fade): what is still unread moves to its successor.
+// Same stage id, kind and lane only. A graph with more latency plays a peak later: during the fade that is heard, and read, again.
+// All bounded, no allocation, no lock, sound untouched, any rate and channel count, no latency; the control thread may read either
+// graph meanwhile. A new snapshot starts with nothing held. `foldReadings` returns the bytes moved.
+void beginReadings(SnapHeader *live, SnapHeader *next) N60_RT_NONBLOCKING;
+void commitReadings(SnapHeader *live, SnapHeader *next, bool nextHeard) N60_RT_NONBLOCKING;
+void hearReadings(SnapHeader *live, SnapHeader *next) N60_RT_NONBLOCKING;
+void releaseReadings(SnapHeader *h) N60_RT_NONBLOCKING;
 uint64_t foldReadings(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING;
-// The count to hand on. While a rebuild runs both snapshots count the same programme, so of what the outgoing one counted then
-// (`since`) only what the incoming one (`counted`) did not is added; what it counted before that, only it can know.
-// `unread` is all it still holds.
-inline uint64_t countToHandOn(uint64_t unread, uint64_t since, uint64_t counted) {
-    const uint64_t shared = std::min(unread, since);
-    return (unread - shared) + (shared > counted ? shared - counted : 0);
-}
+
+// Realtime thread. One event count of a stage across a rebuild: everything counted, where that stood when the rebuild began, and
+// how much since then has been handed to the readers.
+struct HeldCount {
+    uint64_t all, base, given;
+    void begin() { base = all; given = 0; }
+    uint64_t since() const { return all - base; }
+    // What is new since the last call, of this count and (when the other graph is heard too) the other's.
+    uint64_t take(const HeldCount *other) {
+        const uint64_t total = other != nullptr ? std::max(since(), other->since()) : since();
+        const uint64_t fresh = total > given ? total - given : 0;
+        given += fresh;
+        return fresh;
+    }
+    void hear(const HeldCount &live) { base = all - std::min(since(), live.since()); }
+};
 
 // Non-negative floats order like their bit patterns, so a peak-hold is an atomic max on the bits. The realtime
 // thread raises it; the control thread resets it with exchange(0). Wait-free on the realtime side apart from

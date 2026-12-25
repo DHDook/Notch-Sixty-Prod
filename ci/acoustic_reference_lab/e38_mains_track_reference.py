@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""E38 S49 (G191): Continuous Tracking of the Mains Notch heard at the output, acoustic reference lab at the eight standard rates.
+"""E38 S49 (G191), S50 (G195): Continuous Tracking of the Mains Notch heard at the output, acoustic reference lab at the eight standard rates.
 
 Builds the production core (C++20) with e38_mains_track_probe.cpp. A hum drifts from 50.0 to 50.4 Hz (and 60.0 to 60.4) in 20 s.
 The model is the analogue peaking cut of R. Bristow-Johnson's cookbook, independent of the core: a tone at h Hz leaves a cut of
 centre f, quality Q and depth 40 log10(A) dB as (A + jx) / (1/A + jx) with x = Q (h/f - f/h). Checked: the level left agrees with
 that model for the notch in use (so what the app shows is what is heard); once settled the hum is at least 27 dB down, where a
 notch left at the mains frequency leaves less than 18 dB; no retune clicks; and a loud bass line around the hum moves the notch nowhere.
+Nor does a loud steady tone that the detector's decimation to about 1 kHz folds onto the hum (1,050 Hz reads as 50 Hz without a filter
+ahead of it): the detector gives it no confidence, and when the hum returns 0.1 Hz further on the notch follows it as before.
 """
 from math import log10
 from pathlib import Path
@@ -57,8 +59,11 @@ def main():
     rows = [line.split() for line in build_and_run()]
     hum = [(int(r[1]), int(r[2]), int(r[3])) + tuple(map(float, r[4:])) for r in rows if r[0] == "hum"]
     bass = [(int(r[1]), int(r[2])) + tuple(map(float, r[3:])) for r in rows if r[0] == "bass"]
+    fold = [(int(r[1]), int(r[2])) + tuple(map(float, r[3:])) for r in rows if r[0] == "fold"]
+    back = [(int(r[1]), int(r[2])) + tuple(map(float, r[3:])) for r in rows if r[0] == "back"]
     steps = [(int(r[1]), int(r[2]), float(r[3])) for r in rows if r[0] == "step"]
-    require(len(steps) == len(RATES) * 2 and len(hum) == len(steps) * 30 and len(bass) == len(steps) * 6, "unexpected row count")
+    require(len(steps) == len(RATES) * 2 and len(hum) == len(steps) * 30
+            and len(bass) == len(steps) * 6 and len(fold) == len(steps) * 6 and len(back) == len(steps), "unexpected row count")
     worst = settled = -200.0
     final = {}
     for rate, mains, second, hz, notch, level in hum:
@@ -81,7 +86,15 @@ def main():
         where = "%d Hz, %d Hz mains, bass note %.2f Hz" % (rate, mains, hz)
         require(notch == final[rate, mains], "%s: moved the notch to %.4f Hz" % (where, notch))
         require(abs(level - model(hz, notch)) < 0.1, "%s: %.3f dB, model %.3f dB" % (where, level, model(hz, notch)))
-    print("a hum drifting by 0.4 Hz stays %.1f dB down, %.1f dB once settled; a bass line leaves the notch where it is, %d rates"
+    for rate, mains, hz, notch, confidence in fold:
+        where = "%d Hz, %d Hz mains, tone %.2f Hz" % (rate, mains, hz)
+        require(notch == final[rate, mains], "%s: moved the notch to %.4f Hz" % (where, notch))
+        require(confidence < 0.01, "%s: read as hum with confidence %.3f" % (where, confidence))
+    for rate, mains, notch, level in back:
+        where = "%d Hz, %d Hz mains, the hum again" % (rate, mains)
+        require(abs(notch - mains - 0.5) < 0.05, "%s: notch at %.4f Hz" % (where, notch))
+        require(abs(level - model(mains + 0.5, notch)) < 0.5 and level < -27.0, "%s: %.2f dB left" % (where, level))
+    print("a hum drifting by 0.4 Hz stays %.1f dB down, %.1f dB once settled; a bass line and tones near 1 kHz leave the notch where it is, %d rates"
           % (-worst, -settled, len(RATES)))
 
 

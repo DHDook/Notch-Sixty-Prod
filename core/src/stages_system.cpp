@@ -602,8 +602,19 @@ struct ProtLane {
     // ABI v68, since the last read (every lane keeps its own, so reading one lane leaves the others whole):
     std::atomic<uint32_t> preTpBits;         // peak at the limiter input with the rider's attenuation taken out
     std::atomic<uint32_t> riderMaxBits;      // most the rider took (dB)
+    float held[5];                           // E38 S50 (G196), realtime thread only: this block's readings while a rebuild runs (ProtShared::hold)
     // followed by float ring[laHigh + 2]
 };
+enum : uint32_t { kProtInTp, kProtOutTp, kProtGrMax, kProtPreTp, kProtRiderMax, kProtReadings };
+inline std::atomic<uint32_t> &protReading(ProtLane &p, uint32_t which) {
+    switch (which) {
+        case kProtInTp: return p.inTpBits;
+        case kProtOutTp: return p.outTpBits;
+        case kProtGrMax: return p.grMaxBits;
+        case kProtPreTp: return p.preTpBits;
+        default: return p.riderMaxBits;
+    }
+}
 struct ProtShared {
     uint64_t seq;
     double gain;
@@ -622,10 +633,20 @@ struct ProtShared {
     std::atomic<uint32_t> sustainedNowBits;  // ABI v68: sustained limiter reduction (dB, float bits) at the end of the last block
     std::atomic<uint32_t> sustainedPreBits;  // ABI v68: the same with the rider's needed share added
     std::atomic<uint32_t> clamps;            // ABI v43: safety-clamp events since the last read (relaxed; read and reset by the control thread)
-    uint32_t clampsAll, clampsAtAdopt;       // E38 S49 (G192), realtime thread only: every event so far, and that total when the rebuild that replaces this snapshot began
+    HeldCount events;                         // E38 S49/S50 (G192, G196), realtime thread only: the same events across a rebuild
+    uint32_t hold;                            // 1 while a rebuild runs: readings wait for commitProtectionReadings
     ProtCfg cfg;                              // cached: pow/exp are not redone every block
     // followed by float val[cap]; uint64_t idx[cap]
 };
+
+inline void protCountClamp(ProtShared &sh) {
+    if (sh.hold == 0) sh.clamps.fetch_add(1u, std::memory_order_relaxed);
+    ++sh.events.all;
+}
+inline void protRaise(const ProtShared &sh, ProtLane &p, uint32_t which, float v) {
+    if (sh.hold != 0) p.held[which] = std::fmax(p.held[which], v);
+    else atomicMaxFloat(protReading(p, which), v);
+}
 
 constexpr uint32_t kXoSections = 4;
 struct XoLane {  // a pair stage has one state slot: the mains high-pass sections of both lanes
@@ -2354,8 +2375,7 @@ inline void protLimitSample(ProtShared &sh, const ProtCfg &c, double attackStep,
         safety = std::fmax(safety, std::fabs(hp[l][off]));
     }
     if (safety > c.ceilLin) {
-        sh.clamps.fetch_add(1u, std::memory_order_relaxed);
-        ++sh.clampsAll;
+        protCountClamp(sh);
         const float sg = c.ceilLin / std::fmax(safety, kEps);
         for (uint32_t l = 0; l < n; ++l) hp[l][off] *= sg;
     }
@@ -2468,8 +2488,7 @@ void protClampPass(ProtShared &sh, const ProtCfg &c, uint32_t n, float *const *h
     }
     for (uint32_t s = 0; s < count; ++s) {
         if (safetyA[s] > c.ceilLin) {
-            sh.clamps.fetch_add(1u, std::memory_order_relaxed);
-            ++sh.clampsAll;
+            protCountClamp(sh);
             const float sg = c.ceilLin / std::fmax(safetyA[s], kEps);
             for (uint32_t l = 0; l < n; ++l) hp[l][s] *= sg;
         }
@@ -2538,8 +2557,8 @@ void protStoreRider(ProtShared &sh, ProtLane *const *pl, uint32_t n, const float
     const double ahead = sh.preOn != 0 && atten != 0.0 ? std::fmax(sustained, sh.preSustained) : sustained;
     sh.sustainedPreBits.store(floatToBits(static_cast<float>(ahead)), std::memory_order_relaxed);
     for (uint32_t l = 0; l < n; ++l) {
-        atomicMaxFloat(pl[l]->preTpBits, inPeak[l] * undo);
-        atomicMaxFloat(pl[l]->riderMaxBits, maxDb);
+        protRaise(sh, *pl[l], kProtPreTp, inPeak[l] * undo);
+        protRaise(sh, *pl[l], kProtRiderMax, maxDb);
     }
 }
 
@@ -2751,9 +2770,9 @@ void runProtection(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fra
     sh.guardActive.store(c.limiter && (c.factor > 1 || c.guard) ? 1u : 0u, std::memory_order_relaxed);
     sh.effRelBits.store(floatToBits(protEffectiveReleaseMs(c, sh.sustain, h->sampleRate)), std::memory_order_relaxed);
     for (uint32_t l = 0; l < n; ++l) {
-        atomicMaxFloat(pl[l]->inTpBits, inPeak[l]);
-        atomicMaxFloat(pl[l]->outTpBits, outPeak[l]);
-        atomicMaxFloat(pl[l]->grMaxBits, grMax);
+        protRaise(sh, *pl[l], kProtInTp, inPeak[l]);
+        protRaise(sh, *pl[l], kProtOutTp, outPeak[l]);
+        protRaise(sh, *pl[l], kProtGrMax, grMax);
         pl[l]->grNowBits.store(floatToBits(grNow), std::memory_order_relaxed);
     }
     sh.sustainedRead = c.riderCfg ? sustained : protFollowSustained(sh, gainSum, frames, h->sampleRate);
@@ -2969,9 +2988,9 @@ bool systemProtectionParallel(SnapHeader *h, StageRec &r, float *const *lanes, u
     sh.guardActive.store(c.limiter && (c.factor > 1 || c.guard) ? 1u : 0u, std::memory_order_relaxed);
     sh.effRelBits.store(floatToBits(protEffectiveReleaseMs(c, sh.sustain, h->sampleRate)), std::memory_order_relaxed);
     for (uint32_t l = 0; l < x.n; ++l) {
-        atomicMaxFloat(x.pl[l]->inTpBits, inPeak[l]);
-        atomicMaxFloat(x.pl[l]->outTpBits, outPeak[l]);
-        atomicMaxFloat(x.pl[l]->grMaxBits, grMax);
+        protRaise(sh, *x.pl[l], kProtInTp, inPeak[l]);
+        protRaise(sh, *x.pl[l], kProtOutTp, outPeak[l]);
+        protRaise(sh, *x.pl[l], kProtGrMax, grMax);
         x.pl[l]->grNowBits.store(floatToBits(grNow), std::memory_order_relaxed);
     }
     sh.sustainedRead = c.riderCfg ? sustained : protFollowSustained(sh, gainSum, frames, h->sampleRate);
@@ -3206,31 +3225,78 @@ uint64_t systemRiderCarry(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING {
     return bytes;
 }
 
-void markProtectionReadings(SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING {
+namespace {
+
+ProtLane *protLaneAt(SnapHeader *h, const StageRec *r, uint32_t lane) N60_RT_NONBLOCKING {
+    for (uint32_t k = 0; r != nullptr && k < r->laneCount; ++k) {
+        if (laneOf(*r, k) == lane) return reinterpret_cast<ProtLane *>(laneState(h, *r, k));
+    }
+    return nullptr;
+}
+
+void commitProtLane(ProtLane &to, ProtLane *other, bool otherHeard) N60_RT_NONBLOCKING {
+    for (uint32_t w = 0; w < kProtReadings; ++w) {
+        float v = to.held[w];
+        if (other != nullptr && otherHeard) v = std::fmax(v, other->held[w]);
+        to.held[w] = 0.0f;
+        if (other != nullptr) other->held[w] = 0.0f;
+        atomicMaxFloat(protReading(to, w), v);
+    }
+}
+
+}  // namespace
+
+bool coversProtectionLane(const StageRec &r, uint32_t lane) {
+    for (uint32_t k = 0; k < r.laneCount; ++k) {
+        if (laneOf(r, k) == lane) return true;
+    }
+    return false;
+}
+
+void holdProtectionReadings(SnapHeader *h, const StageRec &r, bool hold) N60_RT_NONBLOCKING {
     ProtShared &s = *reinterpret_cast<ProtShared *>(sharedState(h, r));
-    s.clampsAtAdopt = s.clampsAll;
+    s.hold = hold ? 1u : 0u;
+    s.events.begin();
+    for (uint32_t k = 0; k < r.laneCount; ++k) {
+        ProtLane &p = *reinterpret_cast<ProtLane *>(laneState(h, r, k));
+        for (float &v : p.held) v = 0.0f;
+    }
+}
+
+void commitProtectionReadings(SnapHeader *h, const StageRec &r, SnapHeader *other, const StageRec *same, bool otherHeard) N60_RT_NONBLOCKING {
+    ProtShared &s = *reinterpret_cast<ProtShared *>(sharedState(h, r));
+    const ProtShared *o = same != nullptr && otherHeard ? reinterpret_cast<const ProtShared *>(sharedState(other, *same)) : nullptr;
+    const uint32_t fresh = static_cast<uint32_t>(s.events.take(o != nullptr ? &o->events : nullptr));
+    if (fresh != 0) s.clamps.fetch_add(fresh, std::memory_order_relaxed);
+    for (uint32_t k = 0; k < r.laneCount; ++k) {
+        commitProtLane(*reinterpret_cast<ProtLane *>(laneState(h, r, k)), protLaneAt(other, same, laneOf(r, k)), otherHeard);
+    }
+}
+
+void commitNewProtectionLanes(SnapHeader *next, const StageRec &r, const StageRec &was) N60_RT_NONBLOCKING {
+    for (uint32_t k = 0; k < r.laneCount; ++k) {
+        if (!coversProtectionLane(was, laneOf(r, k))) commitProtLane(*reinterpret_cast<ProtLane *>(laneState(next, r, k)), nullptr, false);
+    }
+}
+
+void hearProtectionReadings(SnapHeader *live, const StageRec &was, SnapHeader *next, const StageRec &r) N60_RT_NONBLOCKING {
+    reinterpret_cast<ProtShared *>(sharedState(next, r))->events.hear(reinterpret_cast<const ProtShared *>(sharedState(live, was))->events);
 }
 
 uint64_t foldProtectionReadings(SnapHeader *from, const StageRec &src, SnapHeader *to, const StageRec &dst) N60_RT_NONBLOCKING {
     ProtShared &a = *reinterpret_cast<ProtShared *>(sharedState(from, src));
     ProtShared &b = *reinterpret_cast<ProtShared *>(sharedState(to, dst));
-    const uint32_t events = static_cast<uint32_t>(
-        countToHandOn(a.clamps.exchange(0u, std::memory_order_relaxed), a.clampsAll - a.clampsAtAdopt, b.clampsAll));
+    const uint32_t events = a.clamps.exchange(0u, std::memory_order_relaxed);
     if (events != 0) b.clamps.fetch_add(events, std::memory_order_relaxed);
     uint64_t moved = sizeof(uint32_t);
     for (uint32_t k = 0; k < dst.laneCount; ++k) {
-        for (uint32_t j = 0; j < src.laneCount; ++j) {
-            if (laneOf(src, j) != laneOf(dst, k)) continue;
-            ProtLane &la = *reinterpret_cast<ProtLane *>(laneState(from, src, j));
-            ProtLane &lb = *reinterpret_cast<ProtLane *>(laneState(to, dst, k));
-            atomicMaxFloat(lb.inTpBits, bitsToFloat(la.inTpBits.exchange(0, std::memory_order_relaxed)));
-            atomicMaxFloat(lb.outTpBits, bitsToFloat(la.outTpBits.exchange(0, std::memory_order_relaxed)));
-            atomicMaxFloat(lb.grMaxBits, bitsToFloat(la.grMaxBits.exchange(0, std::memory_order_relaxed)));
-            atomicMaxFloat(lb.preTpBits, bitsToFloat(la.preTpBits.exchange(0, std::memory_order_relaxed)));
-            atomicMaxFloat(lb.riderMaxBits, bitsToFloat(la.riderMaxBits.exchange(0, std::memory_order_relaxed)));
-            moved += 5 * sizeof(uint32_t);
-            break;
+        ProtLane *la = protLaneAt(from, &src, laneOf(dst, k));
+        if (la == nullptr) continue;
+        ProtLane &lb = *reinterpret_cast<ProtLane *>(laneState(to, dst, k));
+        for (uint32_t w = 0; w < kProtReadings; ++w) {
+            atomicMaxFloat(protReading(lb, w), bitsToFloat(protReading(*la, w).exchange(0, std::memory_order_relaxed)));
         }
+        moved += kProtReadings * sizeof(uint32_t);
     }
     return moved;
 }

@@ -177,6 +177,10 @@ void trackThroughTheGraph(double rate) {
     const uint32_t windows = m.windows;
     check(windows >= 20 && windows <= 23, "one window a second", rate);
     // A bass line around it, each note held for four seconds, then one note for ten.
+    // A steady, loud tone that folds onto 50 Hz, and what folds near it: not one move (E38 S50, G195).
+    const double settled = notch, folded = rate / std::round(rate / 1000.0);
+    for (const double tone : {folded + 50.0, folded - 50.0, folded + 50.4, 1050.0, 950.0}) for (int k = 0; k < 7; ++k) second(0, tone);
+    check(notch == settled, "a tone near 1 kHz does not move it", rate);
     const double before = notch;
     for (const double bass : {48.9994, 51.9131, 46.2493, 55.0}) for (int k = 0; k < 4; ++k) second(0, bass);
     for (int k = 0; k < 10; ++k) second(0, 48.9994);
@@ -205,6 +209,60 @@ void trackThroughTheGraph(double rate) {
     check(m.windows >= 1 && m.windows <= 2, "counts from the start again", rate);
     n60_graph_retire(g);
 }
+// ---- E38 S50 (G195): the detector's low-pass ahead of its decimation.
+
+// Steady tones, played for `seconds`; the last finished window. The output is compared with the input: nothing but the detector is on.
+struct Tone { double hz, amp; };
+n60_mains_readback detect(double rate, double centre, std::vector<Tone> tones, double seconds = 2.05) {
+    Params pp; pp.p[8] = 1; pp.p[9] = (float)centre;
+    n60_graph *g = build(rate, pp);
+    const size_t n = (size_t)(rate * seconds);
+    std::vector<float> l(n);
+    for (const Tone &t : tones) {
+        for (size_t i = 0; i < n; ++i) l[i] += (float)(t.amp * std::sin(2.0 * M_PI * t.hz * (double)i / rate + 0.3));
+    }
+    std::vector<float> r = l;
+    const std::vector<float> in = l;
+    run(g, l, r);
+    check(l == in && r == in, "the detector leaves the sound alone", rate);
+    n60_mains_readback m{};
+    m.structSize = sizeof m;
+    check(n60_graph_read_mains(g, 7, &m) == N60_STATUS_OK && m.windows == 2, "two windows", rate);
+    n60_graph_retire(g);
+    return m;
+}
+
+void detectorHearsOnlyTheMainsRange(double rate) {
+    const double fs = rate / std::round(rate / 1000.0);  // what the detector decimates to
+    for (const double mains : {50.0, 60.0}) {
+        // Every tone that folds onto the mains frequency, by the nominal and by the exact decimated rate, up to 20 kHz.
+        std::vector<double> folds = {1000 - mains, 1000 + mains};
+        for (const double k : {1.0, 2.0, 3.0, 5.0, 10.0, 19.0}) {
+            folds.push_back(k * fs - mains);
+            folds.push_back(k * fs + mains);
+        }
+        for (const double hz : folds) {
+            const n60_mains_readback alone = detect(rate, mains, {{hz, 0.5}});
+            check(alone.confidence < 0.01f, "a tone that folds onto the mains is not hum", hz);
+        }
+        // The hum is still read with a much louder one of those on top, at its own frequency; it is not taken for dominant.
+        const n60_mains_readback both = detect(rate, mains, {{mains + 0.3, 0.05}, {fs + mains, 0.5}});
+        check(std::fabs(both.frequencyHz - (mains + 0.3)) < 0.05 && both.confidence < 0.05f, "finds the hum under it", rate);
+        // Hum alone, and with its harmonics up to the 16th at a fifth of the level each.
+        const n60_mains_readback hum = detect(rate, mains, {{mains + 0.3, 0.05}});
+        check(std::fabs(hum.frequencyHz - (mains + 0.3)) < 0.05 && hum.confidence > 0.7f, "hum", rate);
+        std::vector<Tone> buzz = {{mains, 0.05}};
+        for (int k = 2; k <= 16; ++k) buzz.push_back({mains * k, 0.01});
+        const n60_mains_readback rich = detect(rate, mains, buzz);
+        // Its share of the power is 1 / (1 + 15 / 25) = 0.625.
+        check(std::fabs(rich.frequencyHz - mains) < 0.05 && rich.confidence > 0.5f && rich.confidence < 0.65f, "hum with harmonics", rate);
+        // As confident at the edge of the search range as in the middle: the droop of the filter is taken out.
+        const n60_mains_readback edge = detect(rate, mains, {{mains - 2.5, 0.05}});
+        check(std::fabs(edge.frequencyHz - (mains - 2.5)) < 0.05 && std::fabs(edge.confidence - hum.confidence) < 0.05f, "edge of the range", rate);
+        // The level floor (-78 dBFS) stays.
+        check(detect(rate, mains, {{mains, 0.0001}}).confidence == 0.0f, "below the floor", rate);
+    }
+}
 }  // namespace
 
 int main() {
@@ -212,6 +270,7 @@ int main() {
     const double rates[] = {44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000};
     for (double rate : rates) {
         trackThroughTheGraph(rate);
+        detectorHearsOnlyTheMainsRange(rate);
         const size_t n = (size_t)(rate * 1.5);
         // DC removal.
         {

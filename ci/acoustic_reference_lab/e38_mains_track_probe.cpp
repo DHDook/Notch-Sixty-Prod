@@ -6,6 +6,9 @@
 // line plays around it. Levels are measured on the output, never through a readback:
 //   hum <rate> <mains> <second> <hum Hz> <notch Hz> <dB>   output over input in the last half of that second
 //   bass <rate> <mains> <note Hz> <notch Hz> <dB>          the same for each held bass note
+//   fold <rate> <mains> <tone Hz> <notch Hz> <confidence>  after each held tone that the detector's decimation (rate / D, about
+//                                                          1 kHz) folds onto or next to the hum; then the hum comes back (E38 S50, G195)
+//   back <rate> <mains> <notch Hz> <dB>                    the hum again after those, 0.1 Hz on
 //   step <rate> <mains> <x>                                largest second difference of the output over the largest a tone of the
 //                                                          input's level has (a click at a retune shows here)
 #include <cmath>
@@ -19,7 +22,7 @@ static const double kRates[] = {44100, 48000, 88200, 96000, 176400, 192000, 3528
 static const uint32_t kBlock = 480;
 
 struct Player {
-    double rate, notch, phase = 0, curve = 0, before[2] = {0, 0};
+    double rate, notch, confidence = 0, phase = 0, curve = 0, before[2] = {0, 0};
     n60_graph *g = nullptr;
     n60_mains_tracker tracker;
     float params[26];
@@ -78,8 +81,10 @@ struct Player {
         std::memset(&reading, 0, sizeof reading);
         reading.structSize = sizeof reading;
         double to = 0;
+        confidence = NAN;
         if (n60_graph_read_mains(g, 7, &reading) != N60_STATUS_OK ||
             n60_mains_tracker_update(&tracker, &reading, notch, &to) != N60_STATUS_OK) return NAN;
+        confidence = reading.confidence;
         if (to > 0) {
             const n60_param_record rec = {7, 5, (float)to, 0};
             if (n60_graph_post_params(g, &rec, 1) != N60_STATUS_OK) return NAN;
@@ -109,6 +114,18 @@ int main() {
                 if (std::isnan(db)) return 4;
                 std::printf("bass %.0f %.0f %.4f %.6f %.6f\n", rate, mains, hz, p.notch, db);
             }
+            const double folded = rate / std::round(rate / 1000.0);
+            for (double hz : {folded + mains, folded - mains, folded + mains + 0.6, 2 * folded - mains - 0.2, 10 * folded + mains, 1000.0 + mains}) {
+                float loudest = 0;
+                for (int s = 0; s < 7; ++s) {
+                    if (std::isnan(p.second(hz, 0.5, false))) return 5;
+                    if (s > 0) loudest = std::fmax(loudest, (float)p.confidence);  // the first second still has the end of the last tone in it
+                }
+                std::printf("fold %.0f %.0f %.4f %.6f %.6f\n", rate, mains, hz, p.notch, loudest);
+            }
+            double db = 0;
+            for (int s = 0; s < 8; ++s) db = p.second(mains + 0.5, 0.02, false);
+            std::printf("back %.0f %.0f %.6f %.6f\n", rate, mains, p.notch, db);
         }
     }
     return 0;

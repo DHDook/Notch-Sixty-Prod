@@ -828,7 +828,7 @@ struct ProductionDynamicsView: View {
 
             HStack {
                 Toggle("Continuous Tracking", isOn: boolBinding({ $0.mainsNotch.continuousTracking }, { $0.mainsNotch.continuousTracking = $1 }))
-                    .help("Follows a hum that drifts slowly, up to about half a hertz. Press Detect for a hum further away. Waits while a Quiet Zone or a room treatment is on.")
+                    .help("Follows a hum that drifts slowly, up to about half a hertz. Press Detect for a hum further away. Waits while a Quiet Zone or a room treatment is on, and during a room-treatment check.")
                 Spacer()
                 Button(mainsDetectInFlight ? "Detecting…" : "Detect") {
                     guard !mainsDetectInFlight else { return }
@@ -837,6 +837,7 @@ struct ProductionDynamicsView: View {
                     Task { @MainActor in
                         do {
                             let applied = try await engine.detectMainsHumOnce()
+                            history.observeEdit { _, _ in ("Detect Mains Hum", nil) }  // before the page sees the change
                             mainsDetectionMessage = applied ? "Detected frequency applied." : "No stable mains tone detected."
                         } catch {
                             mainsDetectionMessage = error.localizedDescription
@@ -1232,14 +1233,14 @@ struct ProductionDynamicsView: View {
         failure: ((String) -> String)? = nil,
         _ mutation: (inout DynamicsConfiguration) -> Void
     ) -> Bool {
-        let before = engine.dynamicsConfiguration
-        var updated = before
+        let before = engine.dynamicsConfigurationAsEdited
+        var updated = engine.dynamicsConfiguration
         mutation(&updated)
         updated.applyAutoMakeup()
         do {
             try engine.replaceDynamicsConfiguration(updated)
             actionError = nil
-            history.record(before: before, after: engine.dynamicsConfiguration, name: name, coalesceKey: coalesceKey)
+            history.record(before: before, after: engine.dynamicsConfigurationAsEdited, name: name, coalesceKey: coalesceKey)
             return true
         } catch {
             let reason = error.localizedDescription
@@ -1263,9 +1264,9 @@ struct ProductionDynamicsView: View {
                 ) { spec.apply(value, to: &$0) }
             },
             beginGesture: {
-                history.beginGesture(before: engine.dynamicsConfiguration, name: "Edit \(spec.stage) \(spec.title)")
+                history.beginGesture(before: engine.dynamicsConfigurationAsEdited, name: "Edit \(spec.stage) \(spec.title)")
             },
-            endGesture: { history.endGesture(after: engine.dynamicsConfiguration) }
+            endGesture: { history.endGesture(after: engine.dynamicsConfigurationAsEdited) }
         )
     }
 
@@ -1277,7 +1278,7 @@ struct ProductionDynamicsView: View {
     private func configureHistory() {
         history.configure(
             undoManager: undoManager,
-            live: { engine.dynamicsConfiguration },
+            live: { engine.dynamicsConfigurationAsEdited },
             apply: { try engine.replaceDynamicsConfiguration($0) }
         )
     }
