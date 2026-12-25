@@ -64,9 +64,9 @@ struct LimiterPeakObservation: Equatable, Sendable {
     }
 }
 
-/// What each reader of a dynamics stage has not seen yet (E38 S46; the always-on hard limits and the other stages since S47,
-/// G182). The core resets its maxima on a read, so of several readers only the first would get them: every read is kept here
-/// for the others. Control plane, under the host lock.
+/// What each reader of the graph has not seen yet (E38 S46; the always-on hard limits and the other dynamics since S47, G182; the
+/// level meters and the multiband's bands since S48, G186). The core resets its maxima on a read, so of several readers only the
+/// first would get them: every read is kept here for the others. Control plane, under the host lock.
 struct DynamicsReadingShares {
     /// The meter hub, every other caller of the engine's diagnostics snapshot, the graph record of a session without a stereo
     /// overlay (one for the meters, one for the other snapshots), the per-output list and the check that ends an armed room-treatment probe when the hard limit acts.
@@ -78,27 +78,65 @@ struct DynamicsReadingShares {
 
     private struct Key: Hashable { var reader: Reader; var stageId: UInt32; var lane: UInt32 }
     private var pending: [Key: n60_dynamics_readback] = [:]
+    private var pendingPeaks: [Key: Float] = [:]
+    private var pendingOvers: [Key: UInt64] = [:]
+    private var pendingBands: [Key: n60_multiband_readback] = [:]
 
-    /// A new graph was published. The hard limits' maxima are kept, so none of their events is lost to a reader (G182); what the
-    /// other stages of the old graph read says nothing about the new one.
+    /// A new graph was published. The hard limits' maxima are kept, so none of their events is lost to a reader (G182), and so
+    /// are the meters' peaks and over-range counts: they are what was played. What the other stages of the old graph read says
+    /// nothing about the new one.
     mutating func graphPublished() {
         pending = pending.filter { UnifiedGraphOutputProtection.isHardLimit(stageId: $0.key.stageId) }
+        pendingBands.removeAll()
     }
 
     /// `fresh` was just read from the core. Returns it with what others read since `reader` last asked; nil only collects.
     mutating func take(_ fresh: n60_dynamics_readback, stageId: UInt32, lane: UInt32, for reader: Reader?) -> n60_dynamics_readback {
+        Self.take(fresh, stageId: stageId, lane: lane, for: reader, in: &pending) { $0.keepMaxima(of: $1) }
+    }
+
+    /// The same for the peak of a meter lane.
+    mutating func take(peak: Float, stageId: UInt32, lane: UInt32, for reader: Reader?) -> Float {
+        Self.take(peak, stageId: stageId, lane: lane, for: reader, in: &pendingPeaks) { $0 = max($0, $1) }
+    }
+
+    /// The same for the over-range samples of a meter lane, which add up.
+    mutating func take(overRange: UInt64, stageId: UInt32, lane: UInt32, for reader: Reader?) -> UInt64 {
+        Self.take(overRange, stageId: stageId, lane: lane, for: reader, in: &pendingOvers) { $0 &+= $1 }
+    }
+
+    /// The same for the bands of the multiband compressor.
+    mutating func take(_ fresh: n60_multiband_readback, stageId: UInt32, for reader: Reader?) -> n60_multiband_readback {
+        Self.take(fresh, stageId: stageId, lane: 0, for: reader, in: &pendingBands) { $0.keepMaxima(of: $1) }
+    }
+
+    private static func take<Reading>(
+        _ fresh: Reading, stageId: UInt32, lane: UInt32, for reader: Reader?, in pending: inout [Key: Reading],
+        keep: (inout Reading, Reading) -> Void
+    ) -> Reading {
         var result = fresh
         for other in Reader.allCases {
             let key = Key(reader: other, stageId: stageId, lane: lane)
             if other == reader {
-                if let earlier = pending.removeValue(forKey: key) { result.keepMaxima(of: earlier) }
+                if let earlier = pending.removeValue(forKey: key) { keep(&result, earlier) }
             } else {
                 var kept = fresh
-                if let earlier = pending[key] { kept.keepMaxima(of: earlier) }
+                if let earlier = pending[key] { keep(&kept, earlier) }
                 pending[key] = kept
             }
         }
         return result
+    }
+}
+
+extension n60_multiband_readback {
+    /// Adds an earlier read of the same stage; the present values and the band count stay as they are here.
+    mutating func keepMaxima(of earlier: Self) {
+        grMaxDb.0 = max(grMaxDb.0, earlier.grMaxDb.0)
+        grMaxDb.1 = max(grMaxDb.1, earlier.grMaxDb.1)
+        grMaxDb.2 = max(grMaxDb.2, earlier.grMaxDb.2)
+        grMaxDb.3 = max(grMaxDb.3, earlier.grMaxDb.3)
+        grMaxDb.4 = max(grMaxDb.4, earlier.grMaxDb.4)
     }
 }
 

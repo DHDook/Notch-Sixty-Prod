@@ -36,7 +36,7 @@ struct ProductionDynamicsTelemetryView: View {
                     if engine.lifecycleState != .running {
                         DesignStoppedBanner(
                             message: DesignLivePage.dynamicsTelemetry.stoppedMessage, identifier: "dynamics.telemetry.stopped")
-                    } else if !panelIsTheReadout, statusText != DynamicsTelemetryEmptyReason.noReadingText {
+                    } else if !panelIsTheReadout {
                         Text(emptyText)
                             .font(DesignType.caption.font).foregroundStyle(.tertiary)
                     }
@@ -117,13 +117,6 @@ struct ProductionDynamicsTelemetryView: View {
             items = []
             statusText = nil
             liftNowDB = 0
-            return
-        }
-        // E38 S47: the graph has no reading of its own for these two (G185); a session without a stereo record says so.
-        if kind == .denoiser || kind == .pauseGate,
-           ProductionMeterHub.shared(for: engine).latestContext?.diagnostics.renderKernelDiagnostics == nil {
-            items = []
-            statusText = DynamicsTelemetryEmptyReason.noReadingText
             return
         }
         // E38 S33: upward mode reads back a lift, not a reduction (the graph's gain-reduction reading is 0 there).

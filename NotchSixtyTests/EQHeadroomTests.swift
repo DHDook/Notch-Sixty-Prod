@@ -248,8 +248,43 @@ final class EQHeadroomTests: XCTestCase {
         XCTAssertTrue(monitor.isTripped(at: 3))
         XCTAssertFalse(monitor.isTripped(at: 3.01))
         // A repeated count is a new event under per-read semantics.
-        monitor.ingest(peakLinear: 0.5, overRangeSamples: 3, overRangeIsDelta: true, at: 10)
-        XCTAssertTrue(monitor.isTripped(at: 11))
+        monitor.ingest(peakLinear: 0.5, overRangeSamples: 3, overRangeIsDelta: true, at: 2.5)
+        XCTAssertTrue(monitor.isTripped(at: 4.4))
+        // E38 S48: after a pause the first reading covers an unknown time, so it does not count; the next one does.
+        monitor.ingest(peakLinear: 1.5, overRangeSamples: 3, overRangeIsDelta: true, at: 10)
+        XCTAssertFalse(monitor.isTripped(at: 10))
+        monitor.ingest(peakLinear: 1.5, overRangeSamples: 3, overRangeIsDelta: true, at: 10.1)
+        XCTAssertTrue(monitor.isTripped(at: 10.1))
+    }
+
+    /// E38 S48: the page opens long after another reader saw an over; its first reading holds that old event and must not say
+    /// "clipping", on the real per-reader readings at every rate.
+    func testAnOverFromBeforeThePageOpenedDoesNotTripTheBadgeAtEveryRate() throws {
+        for rate in [44_100.0, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000] {
+            let host = try UnifiedGraphHost(spec: UnifiedGraphConfiguration(sampleRate: rate, lanes: [UnifiedGraphLane(), UnifiedGraphLane()]).makeSpec())
+            defer { host.release() }
+            let stage = N60_LSTAGE_METER_OUT
+            func play(_ level: Float) throws {
+                let block = [Float](repeating: level, count: 512)
+                for _ in 0..<8 { _ = try host.processOffline(input: [block, block], frames: 512) }
+            }
+            var monitor = EQClipMonitor()
+            func poll(at time: Double) throws {
+                monitor.ingest(
+                    peakLinear: try XCTUnwrap(host.meter(stageId: stage, lane: 0, for: .snapshots)).peak,
+                    overRangeSamples: host.overRangeSamples(stageId: stage, lane: 0, for: .snapshots), overRangeIsDelta: true, at: time)
+            }
+            try play(1.5)
+            XCTAssertGreaterThan(host.overRangeSamples(stageId: stage, lane: 0, for: .meters), 0, "\(rate)")
+            try play(0.1)
+            for step in 0..<5 {
+                try poll(at: 100 + Double(step) * 0.1)
+                XCTAssertFalse(monitor.isTripped(at: 100 + Double(step) * 0.1), "\(rate)")
+            }
+            try play(1.5)
+            try poll(at: 100.5)
+            XCTAssertTrue(monitor.isTripped(at: 100.5), "a new one does, at \(rate)")
+        }
     }
 
     func testClipMonitorWithRunningTotal() {
@@ -267,6 +302,7 @@ final class EQHeadroomTests: XCTestCase {
         var monitor = EQClipMonitor()
         let belowThreshold = Float(pow(10, -0.2 / 20))
         let atThreshold = Float(pow(10, -0.05 / 20))
+        monitor.ingest(peakLinear: 0, overRangeSamples: 0, overRangeIsDelta: true, at: -0.1)
         monitor.ingest(peakLinear: belowThreshold, overRangeSamples: 0, overRangeIsDelta: true, at: 0)
         XCTAssertFalse(monitor.isTripped(at: 0))
         monitor.ingest(peakLinear: atThreshold, overRangeSamples: 0, overRangeIsDelta: true, at: 1)

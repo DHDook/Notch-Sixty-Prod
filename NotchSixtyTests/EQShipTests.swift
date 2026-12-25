@@ -135,6 +135,7 @@ final class EQShipTests: XCTestCase {
                 let host = try host(engine, rate: rate)
                 let out = try render(host, rate: rate, input: tone(1_000, amplitude: pow(10, -1.0 / 20), rate: rate))
                 var monitor = EQClipMonitor()
+                monitor.ingest(peakLinear: 0, overRangeSamples: 0, overRangeIsDelta: true, at: 9.9)
                 monitor.ingest(
                     peakLinear: out.reduce(Float(0)) { max($0, abs($1)) },
                     overRangeSamples: UInt64(host.overRangeSamples(stageId: N60_LSTAGE_FINAL_METER, lane: 0)),

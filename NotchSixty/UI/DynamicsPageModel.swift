@@ -125,9 +125,6 @@ enum DynamicsTelemetryEmptyReason {
         if !processorOn { return "\(processorTitle) is off. Turn it on to view live status." }
         return "Waiting for the first frames from the engine."
     }
-
-    /// A processor that runs in this session but has no live reading there.
-    static let noReadingText = "There are no live values for this processor in multichannel, crossover and headphone sessions."
 }
 
 // MARK: - Slider: relative grab, 30 Hz commits (design 13)

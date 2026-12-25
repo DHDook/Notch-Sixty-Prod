@@ -808,7 +808,8 @@ graduated in its last slice, and is added to this section by its first slice PR.
   - [x] S45 `e38/headroom-narrow-peaks` (G173, G174, G177): narrow EQ boosts never read too low in the headroom estimate; a multichannel export names a loaded Audio Unit rack
   - [x] S46 `e38/limiter-readback` (needs-owner: graph readback; G172, G175, G176, G178, G179): Gain Rider and sustained-limiter amounts are read back and shown; Measured headroom works with the rider on; no sound changes
   - [x] S47 `e38/rider-release` (needs-owner; G180 to G184): the rider lets go slowly when switched off and starts at every rate and speed; Dynamics live values in multichannel and crossover sessions; one reader of the hard limit no longer hides events from another; the same headroom advice with the rider on for music with strong hits
-  - [ ] S48 `e38/readback-leftovers` (needs-owner; G185 to G190): Denoiser and Pause Gate readings from the graph, meter peaks per reader, hard-limit events across a rebuild, hum detection outside stereo, slow release when the limiter is switched off
+  - [x] S48 `e38/readback-leftovers` (needs-owner; G185 to G190): Denoiser and Pause Gate readings from the graph, meter peaks per reader, hard-limit events across a rebuild, hum detection outside stereo, slow release when the limiter is switched off
+  - [ ] S49 `e38/tracking-and-rebuild-window` (needs-owner; G191 to G194): continuous hum tracking in the shipped app; peaks and hard-limit events during a graph change; every rebuild ends an armed room-treatment check; the leftover limiter stage goes when the rider has let go
   - I13 Dashboard events banner (owner, 12 Dec 2026; `docs/epics/E38.md`)
     - [x] S26 `e38/dashboard-events-dismiss` (low-risk): the "events in the last day" banner can be dismissed until a newer event arrives; action banners unchanged
   - I10 Compressor Mix, upward compression and Expander presets (owner admitted, 8 Dec 2026; `docs/epics/E38.md` I10)

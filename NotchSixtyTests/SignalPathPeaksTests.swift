@@ -246,7 +246,7 @@ final class SignalPathPeaksTests: XCTestCase {
 
     /// G33: the graph's peaks are cleared by each read. A burst that another reader of the diagnostics (a running Headroom
     /// Assistant, the source-rate probe, a report) takes between two polls still reaches the margins,
-    /// and nothing is kept once no page is open. `SignalPathEndToEndTests` holds the routed session's case.
+    /// and reaches the meters with no page open too. `SignalPathEndToEndTests` holds the routed session's case.
     func testABurstAnotherDiagnosticsReaderTookStillReachesTheMarginsAtEveryRate() async throws {
         let visible = Visible()
         defer { ProductionMeterHub.resetForTesting() }
@@ -303,7 +303,10 @@ final class SignalPathPeaksTests: XCTestCase {
             source.endLive()
             try play(0.5)
             _ = engine.diagnosticsSnapshot()
-            XCTAssertNil(engine.transport.signalPathPeaksTaken, "nothing is collected without a page at \(rate)")
+            for expected in [Float(0.5), 0] {
+                let meters = try XCTUnwrap(engine.diagnosticsSnapshot(for: .meters).renderKernelDiagnostics)
+                XCTAssertEqual(meters.inputMeter.peakLeft, expected, accuracy: 0.001, "the meters get it without a page, once, at \(rate)")
+            }
         }
     }
 
