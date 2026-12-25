@@ -19,6 +19,7 @@ enum OutputGroupMeasurementIssue: Error, Equatable, LocalizedError {
     case missingSpeaker(OutputProgramRole)
     case writeBackMismatch
     case offsetTooLarge
+    case keptEQFailed(String)
 
     var errorDescription: String? {
         switch self {
@@ -36,6 +37,8 @@ enum OutputGroupMeasurementIssue: Error, Equatable, LocalizedError {
             return "No output is assigned to \(role.displayName) in the output group."
         case .writeBackMismatch:
             return "The output group's speakers changed since they were measured. Measure again."
+        case .keptEQFailed(let name):
+            return "The EQ kept on \(name) could not be added to the measurement, so nothing was stored. Check that EQ in the routing editor, then measure again."
         case .offsetTooLarge:
             return "The offset between the output devices is too large to measure them together. Measure the offset again on the Output Routing page."
         }
@@ -152,6 +155,12 @@ enum OutputGroupMeasurement {
             }
             next.speakers[index].ways[0] = way
         }
+        // S6c (G25): what these values came from. A design without a summary leaves an old one only while it changes nothing.
+        if let summary = applied.calibrationSummary {
+            next.measuredCalibration = summary
+        } else if next != routing {
+            next.measuredCalibration = nil
+        }
         return next
     }
 
@@ -178,11 +187,28 @@ enum OutputGroupMeasurement {
                 next.speakers[s].ways[w] = way
             }
         }
+        next.measuredCalibration = earlier.measuredCalibration
         return next
     }
 
     private static func lowestWay(_ speaker: RoutedSpeaker) -> RoutedWay? {
         speaker.ways.min { ($0.effectiveHighPassHz ?? 0) < ($1.effectiveHighPassHz ?? 0) }
+    }
+
+    /// What of `speaker`'s way a new calibration leaves alone and the raw sweep skips (S6c, G24): the EQ that is not a
+    /// calibration band, and the Linkwitz transform. nil when there is none, or when the speaker may not be swept whole.
+    static func keptEQ(of speaker: RoutedSpeaker) -> KeptWayEQ? {
+        guard let way = try? measuredWay(speaker) else { return nil }
+        let limit = speaker.source.kind == .sub
+            ? PhysicalSubwooferCalibration.maximumEQBandCount : SemanticSpeakerCalibration.maximumEQBandCount
+        var replaced = 0
+        let sections = way.eq.filter { section in
+            guard band(section) != nil, replaced < limit else { return true }
+            replaced += 1
+            return false
+        }
+        guard !sections.isEmpty || way.linkwitz != nil else { return nil }
+        return KeptWayEQ(name: speaker.name, sections: sections, linkwitz: way.linkwitz)
     }
 
     // MARK: Calibration of one way
@@ -230,6 +256,26 @@ enum OutputGroupMeasurement {
     }
 }
 
+/// EQ a speaker keeps whatever a correction does. Playback has it, an ordinary sweep does not, so it is added to the
+/// capture before anything is designed from it: the sweep itself gets no louder and reaches no driver it did not.
+struct KeptWayEQ: Equatable, Sendable {
+    var name: String
+    var sections: [RoutingEQSection]
+    var linkwitz: RoutingLinkwitz?
+
+    /// Rendered by the graph stage that plays it, at the capture's own rate. Allocates: call it on a worker thread.
+    func applying(to samples: [Float], sampleRate: Double) throws -> [Float] {
+        guard !samples.isEmpty else { return samples }
+        var way = RoutedWay(endpoint: PhysicalOutputEndpoint(deviceUID: "measurement", channelIndex: 0))
+        way.eq = sections
+        way.linkwitz = linkwitz
+        guard let filtered = try? way.renderedOffline(samples, sampleRate: sampleRate, flushFrames: 0),
+              filtered.count == samples.count, filtered.allSatisfy(\.isFinite)
+        else { throw OutputGroupMeasurementIssue.keptEQFailed(name) }
+        return filtered
+    }
+}
+
 // MARK: - The offset a member's capture carries
 
 /// How much later a source plays in the measurement aggregate because of the device it is on. Playback on satellites
@@ -242,6 +288,11 @@ struct MeasurementOffsetCorrection: Equatable, Sendable {
     var isEstimated = false
     /// The device the offset belongs to; nil for the reference device.
     var deviceUID: String?
+    /// The source's kept EQ (S6c, G24), set only for a capture a correction or an alignment is designed from.
+    var keptEQ: KeptWayEQ?
+
+    /// True when the capture has to change before it is read.
+    var changesCapture: Bool { offsetSeconds != 0 || keptEQ != nil }
 
     static let none = MeasurementOffsetCorrection()
     static let estimatedWarning = "Offset estimated: measure for best sub alignment."
@@ -256,13 +307,15 @@ struct MeasurementOffsetCorrection: Equatable, Sendable {
     }
 
     func applying(to samples: [Float], sampleRate: Double) throws -> [Float] {
-        guard offsetSeconds != 0, !samples.isEmpty else { return samples }
-        return try MeasurementCore.shiftCapture(samples, advanceFrames: offsetSeconds * sampleRate)
+        guard !samples.isEmpty else { return samples }
+        let shifted = offsetSeconds == 0
+            ? samples : try MeasurementCore.shiftCapture(samples, advanceFrames: offsetSeconds * sampleRate)
+        return try keptEQ?.applying(to: shifted, sampleRate: sampleRate) ?? shifted
     }
 
     /// `factory` with every capture marked with this offset; `factory` itself when there is nothing to take out.
     func marking(_ factory: @escaping MultiMicTransportFactory, sampleRate: Double) -> MultiMicTransportFactory {
-        guard offsetSeconds != 0 else { return factory }
+        guard changesCapture else { return factory }
         return { primary, additional in
             OffsetMarkingCalibrationTransport.wrapping(
                 try factory(primary, additional), correction: self, sampleRate: sampleRate)

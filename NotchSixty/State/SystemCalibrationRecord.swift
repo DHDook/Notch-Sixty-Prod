@@ -56,6 +56,7 @@ struct SystemCalibrationStamp: Codable, Equatable, Sendable {
                     routing.speakers[s].ways[w].delayMilliseconds = 0
                 }
             }
+            routing.measuredCalibration = nil  // a label, not a change of the speakers (E39 S6c)
             neutralRouting = routing
         }
         self.routing = SystemCalibrationFingerprint.of([

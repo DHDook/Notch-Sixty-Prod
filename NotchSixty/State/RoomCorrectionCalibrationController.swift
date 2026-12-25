@@ -482,7 +482,7 @@ final class RoomCorrectionCalibrationController: ObservableObject {
                 offset: { physical in
                     engine.measurementOffset(
                         ofPhysicalChannel: physical, routePlan: route, sampleRate: plan.program.sampleRate,
-                        latencySeconds: groupLatencySeconds)
+                        latencySeconds: groupLatencySeconds, forDesign: true)
                 },
                 factory: groupTransportFactory)
         }

@@ -194,6 +194,9 @@ struct SpeakerRoutingConfiguration: Codable, Equatable, Sendable {
     /// profile to name it. `RoutingSource.index` of a program source counts every role of the layout, the LFE included,
     /// as the graph does. nil for one device and for a routing-only group (stereo). Additive, as the fields above.
     var programLayout: OutputProgramLayout?
+    /// E39 S6c (G25): what the group's stored calibration was designed from, as `calibrationSummary` is for one device's
+    /// profile. Shown on the Room Treatment page; never read by the compiler, the engine or a route plan. Additive.
+    var measuredCalibration: MultichannelCalibrationDeploymentSummary?
 
     init(
         schemaVersion: Int = SpeakerRoutingConfiguration.currentSchemaVersion,
@@ -223,6 +226,9 @@ struct SpeakerRoutingConfiguration: Codable, Equatable, Sendable {
         acknowledgedClockKeys = try c.decodeIfPresent([String].self, forKey: .acknowledgedClockKeys) ?? []
         outputGroup = try c.decodeIfPresent(OutputGroup.self, forKey: .outputGroup)
         programLayout = try c.decodeIfPresent(OutputProgramLayout.self, forKey: .programLayout)
+        // Only a label: one this build cannot read is dropped rather than losing the speakers.
+        measuredCalibration = try? c.decodeIfPresent(
+            MultichannelCalibrationDeploymentSummary.self, forKey: .measuredCalibration)
     }
 
     var wayCount: Int { speakers.reduce(0) { $0 + $1.ways.count } }

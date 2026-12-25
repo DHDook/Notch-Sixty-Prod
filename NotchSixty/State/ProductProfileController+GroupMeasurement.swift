@@ -108,3 +108,26 @@ extension ProductProfileController {
         }
     }
 }
+
+// MARK: - What a group's calibration was designed from (S6c, G25)
+
+extension AudioIOEngine {
+    /// The summary stored with the active group's calibration, while it still describes the speakers and subs it has.
+    var groupCalibrationSummary: MultichannelCalibrationDeploymentSummary? {
+        guard activeOutputGroup != nil, let routing = speakerRoutingConfiguration, let summary = routing.measuredCalibration,
+              (try? summary.validate()) != nil,
+              summary.subwooferCount == routing.speakers.filter({ $0.source.kind == .sub }).count,
+              summary.speakerCount == routing.speakers.filter({ $0.source.kind == .program }).count else { return nil }
+        return summary
+    }
+}
+
+enum OutputGroupCalibrationText {
+    static func line(_ summary: MultichannelCalibrationDeploymentSummary) -> String {
+        let seats = summary.seatCount == 1 ? "1 seat" : "\(summary.seatCount) seats"
+        let speakers = summary.speakerCount == 1 ? "1 speaker" : "\(summary.speakerCount) speakers"
+        let subs = summary.subwooferCount == 0 ? "" : summary.subwooferCount == 1 ? " and 1 sub" : " and \(summary.subwooferCount) subs"
+        let rate = String(format: "%.1f kHz", summary.sampleRate / 1_000)
+        return "Calibrated \(summary.deployedAt.formatted(date: .abbreviated, time: .shortened)) for \"\(summary.targetName)\": \(speakers)\(subs), \(seats), measured at \(rate)."
+    }
+}

@@ -666,10 +666,11 @@ final class MultichannelCalibrationController: ObservableObject {
     }
 
     func offset(
-        of channel: UInt32, routePlan: LiveNChannelOutputRoutePlan, sampleRate: Double
+        of channel: UInt32, routePlan: LiveNChannelOutputRoutePlan, sampleRate: Double, forDesign: Bool = true
     ) -> MeasurementOffsetCorrection {
         engine.measurementOffset(
-            ofPhysicalChannel: channel, routePlan: routePlan, sampleRate: sampleRate, latencySeconds: groupLatencySeconds)
+            ofPhysicalChannel: channel, routePlan: routePlan, sampleRate: sampleRate, latencySeconds: groupLatencySeconds,
+            forDesign: forDesign)
     }
 
     /// Marks a pass run outside the controller (the K-microphone pass) as the measurement in progress.

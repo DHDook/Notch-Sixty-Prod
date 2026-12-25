@@ -99,6 +99,8 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
                         advancedNote
                     }
                     environmentCard
+                    ProductionMeasurementDriverTypeCard(
+                        profiles: profiles, measuring: lab.state == .measuring || lab.state == .analyzing)
                     if tab == .measure {
                         levelAndNoiseSection
                     }
@@ -216,11 +218,11 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
                     status("System", profiles.selectedSystemProfileName)
                     status(
                         "Output",
-                        engine.selectedOutputDevice?.name ?? "Not selected"
+                        engine.measurementOutputDevice?.name ?? "Not selected"
                     )
                     status(
                         "Rate",
-                        engine.selectedOutputDevice.map {
+                        engine.measurementOutputDevice.map {
                             String(
                                 format: "%.1f kHz",
                                 $0.nominalSampleRate / 1_000
@@ -319,7 +321,7 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
         return MeasurementAnalysisTab(
             liveSources: sources, latestCapture: lab.session?.captures.last, projects: roomCorrectionProjects,
             equalizerBands: engine.stereoEQConfiguration.editableBands,
-            outputSampleRate: engine.selectedOutputDevice?.nominalSampleRate ?? 48_000,
+            outputSampleRate: engine.measurementOutputDevice?.nominalSampleRate ?? 48_000,
             movingMic: MovingMicCaptureLauncher(engine: engine, profiles: profiles, calibration: microphone),
             musicTake: multichannelCalibration.map {
                 MusicTakeLauncher(engine: engine, profiles: profiles, calibration: microphone, campaign: $0)
@@ -656,7 +658,7 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
     /// The routed ways of the selected system (its stored routing, which is what the lab sweeps).
     @ViewBuilder
     private var routedWayPicker: some View {
-        let routing = profiles.selectedSystemProfile?.state.speakerRouting ?? engine.speakerRoutingConfiguration
+        let routing = profiles.labSpeakerRouting ?? engine.speakerRoutingConfiguration
         let choices = routing.map(SpeakerRoutingEditorModel.driverChoices) ?? []
         if choices.isEmpty {
             Text("Add a speaker with ways in the routing editor first.").foregroundStyle(.secondary)
@@ -1862,7 +1864,8 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
     }
 
     private var currentProfile: OutputDeviceProfileConfiguration? {
-        profiles.selectedSystemProfile?.state.outputDeviceProfile
+        guard engine.activeOutputGroup != nil else { return profiles.selectedSystemProfile?.state.outputDeviceProfile }
+        return (try? profiles.labProfile(activeDrivers: true)) ?? nil  // E39 S6c (G21): a group's speakers and subs
     }
 
     private var speakerRoles: [OutputProgramRole] {
@@ -1918,7 +1921,7 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
         }
         guard let outputUID =
                 currentProfile?.referenceDeviceUID
-                ?? engine.routeConfiguration.selectedOutputUID
+                ?? engine.measurementReferenceUID
                 ?? engine.selectedOutputDevice?.uid else {
             throw SpeakerMeasurementLabControllerError.outputRequired
         }

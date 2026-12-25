@@ -131,7 +131,7 @@ extension CalibrationSeatMeasurer {
                 dropouts: calibration.microphone.dropoutWatcher,
                 makeTransport: calibration.offset(
                     of: acquisition.binding.physicalOutputChannelIndex, routePlan: acquisition.binding.carrierRoutePlan,
-                    sampleRate: program.sampleRate
+                    sampleRate: program.sampleRate, forDesign: false  // the way's own EQ is already in this sweep
                 ).marking(wayTransport(acquisition, calibration.engine.outputDevices), sampleRate: program.sampleRate))
             captures = take.captures
             dropoutWarning = take.dropoutWarning
