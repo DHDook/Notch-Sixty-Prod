@@ -206,8 +206,7 @@ enum SystemArrangementCompiler {
                 session: .profile, bassManagementEnabled: managed, monoBassOnPair: false,
                 outputDeviceProfile: profile, speakerRouting: nil)
         case .routing:
-            // One numbering (E39 S6c, G23): a program lane is the role's place in the whole layout, LFE included.
-            let lanes = a.layout.roles
+            let lanes = a.layout.roles.filter { $0 != .lowFrequencyEffects }
             let mains = assignments.compactMap { assignment -> SpeakerRoutingTemplate.Main? in
                 guard let lane = lanes.firstIndex(of: assignment.role) else { return nil }
                 return .init(lane: lane, name: assignment.role.displayName, endpoints: [assignment.destination])
@@ -251,7 +250,7 @@ extension SystemArrangementCompiler {
             }
             guard seen.insert(endpoint).inserted else { throw ArrangementIssue.duplicateEndpoint(endpoint) }
         }
-        let lanes = a.layout.roles  // one numbering, LFE included (S6c, G23)
+        let lanes = a.layout.roles.filter { $0 != .lowFrequencyEffects }
         var mains: [SpeakerRoutingTemplate.Main] = []
         for role in a.layout.roles {
             guard let speaker = a.speakers.first(where: { $0.role == role }) else {
@@ -265,10 +264,9 @@ extension SystemArrangementCompiler {
             mains.append(.init(lane: lane, name: role.displayName, endpoints: [endpoint]))
         }
         for endpoint in a.subOutputs { try check(endpoint) }
-        guard var routing = SpeakerRoutingTemplate.mainsPlusSub.build(mains: mains, subs: a.subOutputs) else {
+        guard let routing = SpeakerRoutingTemplate.mainsPlusSub.build(mains: mains, subs: a.subOutputs) else {
             throw ArrangementIssue.profileRejected("The speaker routing could not be built.")
         }
-        routing.programLayout = a.layout
         return CompiledArrangement(
             session: .routed, bassManagementEnabled: managed, monoBassOnPair: false,
             outputDeviceProfile: nil, speakerRouting: routing)

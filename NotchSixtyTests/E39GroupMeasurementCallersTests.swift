@@ -211,10 +211,27 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
             way.highPass = nil
             way.lowPass = base.ways[0].lowPass
         }
-        for role in [DriverRole.tweeter, .midrange, nil] {
-            XCTAssertThrowsError(try plan(true) { lowPassOnly(&$0); $0.role = role }, "\(String(describing: role))") {
+        for role in [DriverRole.tweeter, .midrange] {
+            XCTAssertThrowsError(try plan(true) { lowPassOnly(&$0); $0.role = role }, "\(role)") {
                 guard case .driverNeedsHighPass(let name)? = $0 as? SpeakerMeasurementLabRoutedWayError else { return XCTFail("\($0)") }
                 XCTAssertTrue(name.contains(base.name), name)
+            }
+        }
+        // A 20 Hz high-pass protects a full-range speaker's cone, not a tweeter nobody named.
+        let subsonic: (inout RoutedWay) -> Void = { way in
+            way.lowPass = nil
+            way.highPass?.cornerHz = 20
+        }
+        for (role, guessed) in [(nil, false), (DriverRole.fullRange, true), (.tweeter, true), (.woofer, true)] {
+            XCTAssertThrowsError(try plan(true) { subsonic(&$0); $0.role = role; $0.roleInferred = guessed }) {
+                guard case .driverTypeUnknown(let name)? = $0 as? SpeakerMeasurementLabRoutedWayError else { return XCTFail("\($0)") }
+                XCTAssertTrue(name.contains(base.name), name)
+            }
+        }
+        XCTAssertNoThrow(try plan(true) { subsonic(&$0); $0.role = .fullRange; $0.lowestSafeHz = nil })
+        for role in [DriverRole.tweeter, .midrange] {
+            XCTAssertThrowsError(try plan(true) { subsonic(&$0); $0.role = role; $0.lowestSafeHz = nil }, "\(role)") {
+                guard case .driverNeedsHighPass? = $0 as? SpeakerMeasurementLabRoutedWayError else { return XCTFail("\($0)") }
             }
         }
         XCTAssertThrowsError(try plan(true, 0) { $0.roleInferred = true }, "a guessed driver type is not a known one")
@@ -386,55 +403,29 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
         XCTAssertTrue(survey.message.contains(left.name), survey.message)
     }
 
-    // MARK: G23: one lane numbering
+    // MARK: G23 (part 2): a layout with an LFE
 
-    /// 5.1 on two six-channel devices: the fronts, centre and LFE on A, the surrounds on B.
-    private func fiveOne(bass: BassHandling = .fullRange, subs: [PhysicalOutputEndpoint] = []) -> SystemArrangement {
+    /// The arrangement and the route number the lanes of such a layout differently until part 2, so no sweep may start: it
+    /// could reach another speaker than the one asked for.
+    func testAFiveOneGroupIsRefusedRatherThanSweptOnTheWrongSpeaker() throws {
         let layout = OutputProgramLayout.fiveOne
-        var speakers: [ArrangedSpeaker] = []
-        for (index, role) in layout.roles.enumerated() where !(role == .lowFrequencyEffects && !subs.isEmpty) {
-            speakers.append(.init(role: role, feed: .direct(index < 4 ? ep(Self.first, UInt32(index)) : ep(Self.second, UInt32(index - 4)))))
-        }
-        return SystemArrangement(
-            outputs: SystemOutputs(group: group([Self.first, Self.second], leader: Self.first, channels: 6)), layout: layout,
-            bass: bass, subwooferCount: subs.count, subOutputs: subs, speakers: speakers)
-    }
-
-    func testEverySpeakerOfAFiveOneGroupKeepsItsRoleFromTheSetupToTheSweepAtEveryRate() throws {
-        for rate in Self.rates {
-            for subs in [[], [ep(Self.second, 5)]] {
-                let rig = try setupRig(rate: rate, channels: 6)
-                defer { rig.tearDown() }
-                let arrangement = fiveOne(bass: subs.isEmpty ? .fullRange : .dspToSubOutputs, subs: subs)
-                let compiled = try SystemArrangementCompiler.compile(arrangement, allowsOutputGroups: true).get()
-                let routing = try XCTUnwrap(compiled.speakerRouting)
-                try enableBassManagement(compiled.bassManagementEnabled, in: rig.engine)
-                rig.engine.setOutputGroup(arrangement.outputs.group)
-                try rig.engine.replaceSpeakerRoutingConfiguration(routing)
-                XCTAssertEqual(rig.engine.routedProgramLayout, .fiveOne, "\(rate)")
-                let plan = try XCTUnwrap(try rig.engine.measurementRoutePlan())
-                for (lane, role) in OutputProgramLayout.fiveOne.roles.enumerated() {
-                    guard let want = arrangement.speakers.first(where: { $0.role == role })?.directEndpoint else { continue }
-                    let flat = want.channelIndex + (want.deviceUID == Self.second ? 6 : 0)
-                    XCTAssertEqual(plan.programPhysicalChannels[lane], flat, "\(rate) \(role)")
-                }
-                if !subs.isEmpty { XCTAssertEqual(plan.subwooferPhysicalChannels.first, 11, "\(rate)") }
-                let profile = try XCTUnwrap(try rig.engine.measurementGroupProfile())
-                XCTAssertEqual(try OutputGroupMeasurement.writing(profile, into: routing), routing, "\(rate): nothing written")
+        for subs in [[], [ep(Self.second, 5)]] {
+            let rig = try setupRig(rate: 48_000, channels: 6)
+            defer { rig.tearDown() }
+            let speakers = layout.roles.enumerated().filter { subs.isEmpty || $0.element != .lowFrequencyEffects }.map { index, role in
+                ArrangedSpeaker(role: role, feed: .direct(
+                    index < 4 ? ep(Self.first, UInt32(index)) : ep(Self.second, UInt32(index - 4))))
             }
+            let arrangement = SystemArrangement(
+                outputs: SystemOutputs(group: group([Self.first, Self.second], leader: Self.first, channels: 6)), layout: layout,
+                bass: subs.isEmpty ? .fullRange : .dspToSubOutputs, subwooferCount: subs.count, subOutputs: subs, speakers: speakers)
+            let compiled = try SystemArrangementCompiler.compile(arrangement, allowsOutputGroups: true).get()
+            try enableBassManagement(compiled.bassManagementEnabled, in: rig.engine)
+            rig.engine.setOutputGroup(arrangement.outputs.group)
+            try rig.engine.replaceSpeakerRoutingConfiguration(try XCTUnwrap(compiled.speakerRouting))
+            XCTAssertThrowsError(try rig.engine.measurementRoutePlan())
+            XCTAssertThrowsError(try rig.engine.measurementLabRoutePlan(for: .speaker(.sideLeft)))
         }
-    }
-
-    func testARoutingStoredWithTheOldNumberingIsRefusedRatherThanSweptOnTheWrongSpeaker() throws {
-        let compiled = try SystemArrangementCompiler.compile(fiveOne(), allowsOutputGroups: true).get()
-        var old = try XCTUnwrap(compiled.speakerRouting)
-        old.programLayout = nil
-        let outputs = group([Self.first, Self.second], leader: Self.first, channels: 6)
-        XCTAssertThrowsError(try OutputGroupMeasurement.profile(group: outputs, routing: old, layout: .stereo))
-        // The JSON of a routing from before the field still loads.
-        let data = try JSONEncoder().encode(old)
-        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("programLayout"))
-        XCTAssertEqual(try JSONDecoder().decode(SpeakerRoutingConfiguration.self, from: data), old)
     }
 
     // MARK: G24: the EQ a speaker keeps
@@ -554,6 +545,15 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
                 programLayout: .stereo, availableDevices: rig.engine.outputDevices, sampleRate: rate,
                 selectedOutputUID: Self.first, bassManagementEnabled: false)
             XCTAssertEqual(live.orderedDeviceUIDs, [Self.first, Self.second], "\(rate): playback accepts it too")
+            // A group that an arrangement holds is not in the routing: its caller says so, and nobody else gets a silent leader.
+            routing.outputGroup = nil
+            for silent in [true, false] {
+                let plan = try? routing.makeLivePlan(
+                    programLayout: .stereo, availableDevices: rig.engine.outputDevices, sampleRate: rate,
+                    selectedOutputUID: Self.first, bassManagementEnabled: false, allowsSilentReference: silent)
+                XCTAssertEqual(plan != nil, silent, "\(rate)")
+            }
+            routing.outputGroup = outputs
             flags.setEnabled(false, for: .multiDAC)
             XCTAssertThrowsError(try routing.makeLivePlan(
                 programLayout: .stereo, availableDevices: rig.engine.outputDevices, sampleRate: rate,

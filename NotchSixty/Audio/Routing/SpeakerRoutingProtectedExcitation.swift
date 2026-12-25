@@ -31,13 +31,17 @@ extension RoutedWay {
         (highPass != nil || lowPass != nil || effectiveHighPassHz != nil) && limiter != nil
     }
 
-    /// Why a sweep must not reach this driver although it has a filter and a limiter (E39 S6c, G22): with no high-pass its
-    /// sweep starts at 30 Hz, which a tweeter does not survive. On an output group that also holds for a midrange driver
-    /// and for one whose type nobody confirmed; one device keeps its earlier rule for those.
+    /// The user or the setup named the driver type; a guessed one does not count.
+    var isDriverTypeKnown: Bool { role != nil && roleInferred != true }
+
+    /// Why a sweep must not reach this driver although it has a filter and a limiter (E39 S6c, G22): a tweeter with no
+    /// high-pass would get a sweep from 30 Hz. On an output group the high-pass must also be at or above the driver's lowest
+    /// safe frequency, for a midrange driver too; one device keeps its earlier rule for those.
     func sweepNeedsHighPass(onOutputGroup: Bool) -> Bool {
-        guard effectiveHighPassHz == nil else { return false }
-        if role == .tweeter { return true }
-        return onOutputGroup && (role == nil || role == .midrange || roleInferred == true)
+        guard let corner = effectiveHighPassHz else {
+            return role == .tweeter || (onOutputGroup && (role == .midrange || effectiveLowestSafeHz != nil))
+        }
+        return onOutputGroup && corner < effectiveLowestSafeHz ?? 0
     }
 }
 

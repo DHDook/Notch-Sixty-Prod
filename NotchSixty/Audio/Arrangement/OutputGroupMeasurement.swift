@@ -63,6 +63,11 @@ enum OutputGroupMeasurement {
         return way
     }
 
+    /// A program lane's speaker, numbered as `SystemArrangementCompiler` numbers them.
+    private static func roles(_ layout: OutputProgramLayout) -> [OutputProgramRole] {
+        layout.roles.filter { $0 != .lowFrequencyEffects }
+    }
+
     /// The routed speaker an ordinary (full-range) sweep of `source` would play through.
     static func speaker(
         for source: MultichannelCalibrationSource, in routing: SpeakerRoutingConfiguration, layout: OutputProgramLayout
@@ -70,8 +75,8 @@ enum OutputGroupMeasurement {
         routing.speakers.first { speaker in
             switch source {
             case .speaker(let role):
-                return speaker.source.kind == .program && layout.roles.indices.contains(speaker.source.index)
-                    && layout.roles[speaker.source.index] == role
+                return speaker.source.kind == .program && roles(layout).indices.contains(speaker.source.index)
+                    && roles(layout)[speaker.source.index] == role
             case .subwoofer(let index):
                 return speaker.source.kind == .sub && speaker.source.index == Int(index)
             }
@@ -87,7 +92,7 @@ enum OutputGroupMeasurement {
     ) throws -> OutputDeviceProfileConfiguration {
         guard let routing, routing.enabled, !routing.speakers.isEmpty else { throw OutputGroupMeasurementIssue.noRouting }
         guard routing.matrix.isEmpty else { throw OutputGroupMeasurementIssue.customMatrix }
-        let lanes = layout.roles  // the numbering of `makeLivePlan` and the graph (S6c, G23)
+        let lanes = roles(layout)
         var speakers: [SemanticSpeakerOutputAssignment] = []
         var subs: [PhysicalSubwooferOutputAssignment] = []
         for speaker in routing.speakers {
@@ -110,10 +115,7 @@ enum OutputGroupMeasurement {
                     index: UInt32(speaker.source.index), destination: way.endpoint, calibration: subCalibration(way)))
             }
         }
-        if let missing = lanes.first(where: { role in
-            // With subs the LFE plays through them, so it needs no output of its own.
-            !(role == .lowFrequencyEffects && !subs.isEmpty) && !speakers.contains { $0.role == role }
-        }) {
+        if let missing = lanes.first(where: { role in !speakers.contains { $0.role == role } }) {
             throw OutputGroupMeasurementIssue.missingSpeaker(missing)
         }
         return OutputDeviceProfileConfiguration(
@@ -129,7 +131,7 @@ enum OutputGroupMeasurement {
     static func writing(
         _ applied: OutputDeviceProfileConfiguration, into routing: SpeakerRoutingConfiguration
     ) throws -> SpeakerRoutingConfiguration {
-        let lanes = applied.programLayout.roles
+        let lanes = roles(applied.programLayout)
         var next = routing
         for index in next.speakers.indices {
             let speaker = next.speakers[index]

@@ -15,6 +15,7 @@ enum SpeakerMeasurementLabRoutedWayError: Error, Equatable, LocalizedError {
     /// E39 S6c (G22): the driver's protection is missing or not known; names it.
     case driverUnprotected(String)
     case driverNeedsHighPass(String)
+    case driverTypeUnknown(String)
     case noProtectedPassband
     case endpointUnresolvable(String)
     case insufficientCarrierRoutes
@@ -32,8 +33,10 @@ enum SpeakerMeasurementLabRoutedWayError: Error, Equatable, LocalizedError {
             return "The driver needs a high-pass or low-pass filter and its limiter on before the lab may sweep it."
         case .driverUnprotected(let driver):
             return "\(driver) has no crossover filter and limiter, so a sweep could damage it. Add them on the Output Routing page, or confirm its driver type there if it plays full range."
+        case .driverTypeUnknown(let driver):
+            return "The driver type of \(driver) is not confirmed, so the app cannot tell which sweep is safe for it. Choose its driver type first."
         case .driverNeedsHighPass(let driver):
-            return "\(driver) has no high-pass, and it is a tweeter or midrange driver or its type is not confirmed. A sweep could damage it, so add its high-pass or confirm its driver type on the Output Routing page first."
+            return "\(driver) is a tweeter or midrange driver whose high-pass is missing or below its lowest safe frequency. A sweep could damage it, so set its high-pass on the Output Routing page first."
         case .noProtectedPassband:
             return "The driver's passband is too narrow at this sample rate for a protected sweep (it needs at least 1.7:1 between its guard corners)."
         case .endpointUnresolvable(let reason):
@@ -98,6 +101,10 @@ struct SpeakerMeasurementLabRoutedWayRoutePlanner: Sendable {
                 ? SpeakerMeasurementLabRoutedWayError.driverUnprotected(SpeakerSetupPlanner.driverName(owner, way))
                 : .wayNotProtected
         }
+        // On a group a filter alone says nothing about a driver nobody named: a 20 Hz high-pass does not protect a tweeter.
+        guard !environment.isOutputGroup || way.isDriverTypeKnown else {
+            throw SpeakerMeasurementLabRoutedWayError.driverTypeUnknown(SpeakerSetupPlanner.driverName(owner, way))
+        }
         guard !way.sweepNeedsHighPass(onOutputGroup: environment.isOutputGroup) else {
             throw SpeakerMeasurementLabRoutedWayError.driverNeedsHighPass(SpeakerSetupPlanner.driverName(owner, way))
         }
@@ -115,7 +122,8 @@ struct SpeakerMeasurementLabRoutedWayRoutePlanner: Sendable {
                 availableDevices: environment.availableOutputs,
                 sampleRate: environment.sampleRate,
                 selectedOutputUID: environment.selectedOutputUID,
-                bassManagementEnabled: routing.subwooferSourceCount > 0)
+                bassManagementEnabled: routing.subwooferSourceCount > 0,
+                allowsSilentReference: environment.isOutputGroup)
         } catch {
             throw SpeakerMeasurementLabRoutedWayError.endpointUnresolvable(
                 (error as? LocalizedError)?.errorDescription ?? "\(error)")

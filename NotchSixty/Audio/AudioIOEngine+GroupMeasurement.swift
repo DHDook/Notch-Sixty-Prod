@@ -5,18 +5,10 @@ import Foundation
 // kept out of `AudioIOEngine.swift`. Every member is nil or empty without an active group (`e39.multi-dac` off, or one
 // device), so a single device keeps its own measurement path.
 extension AudioIOEngine {
-    /// The program layout a routed session plays: an enabled output device profile's, else the one a group's arrangement
-    /// was compiled for (S6c, G23), else stereo.
+    /// The program layout a routed session plays: an enabled output device profile's, else stereo.
     var routedProgramLayout: OutputProgramLayout {
-        routedProgramLayout(profile: outputDeviceProfileConfiguration, routing: speakerRoutingConfiguration)
-    }
-
-    func routedProgramLayout(
-        profile: OutputDeviceProfileConfiguration?, routing: SpeakerRoutingConfiguration?
-    ) -> OutputProgramLayout {
-        if let profile, profile.enabled { return profile.programLayout }
-        guard activeOutputGroup != nil else { return .stereo }
-        return routing?.programLayout ?? .stereo
+        guard let profile = outputDeviceProfileConfiguration, profile.enabled else { return .stereo }
+        return profile.programLayout
     }
 
     /// The profile the measurement path runs on, derived from the live routing. nil without a group; throws the reason
