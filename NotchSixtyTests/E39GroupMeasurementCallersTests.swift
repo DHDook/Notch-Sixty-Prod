@@ -404,6 +404,45 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
         XCTAssertTrue(survey.message.contains(left.name), survey.message)
     }
 
+    /// The bass split plays the sub louder by its level setting. The sweep starts that much lower, on every output alike.
+    func testABoostedSubwooferNeverPlaysTheSurveyAboveTheAgreedLevelAtEveryRate() async throws {
+        try requireGraduated(.clockSync)
+        for rate in Self.rates {
+            var peaks: [Double: (main: Double, sub: Double)] = [:]
+            for gain in [0.0, 12] {
+                let rig = try setupRig(rate: rate)
+                defer { rig.tearDown() }
+                walkToMeasure(rig)
+                var bass = rig.engine.bassManagementConfiguration
+                bass.subGainDB = gain
+                try rig.engine.replaceBassManagementConfiguration(bass)
+                let log = PassLog(), (survey, _) = try survey(rig, log: log, latency: nil)
+                survey.measureSubPath()
+                for _ in 0..<600 where survey.activity != .idle { try await Task.sleep(nanoseconds: 50_000_000) }
+                XCTAssertEqual(log.passes.count, 2, "\(rate): \(survey.message)")
+                let limit = pow(10, rig.microphone.sweepLevelDBFS / 20) * 1.01
+                for pass in log.passes {
+                    let main = Double(pass.peak), sub = Double(pass.lanes[0].samples.map(abs).max() ?? 1)
+                    XCTAssertLessThanOrEqual(main, limit, "\(rate), \(gain) dB")
+                    XCTAssertLessThanOrEqual(sub, limit, "\(rate), \(gain) dB")
+                    peaks[gain] = (main, sub)
+                }
+            }
+            let flat = try XCTUnwrap(peaks[0]), boosted = try XCTUnwrap(peaks[12])
+            XCTAssertEqual(boosted.sub / flat.sub, 1, accuracy: 0.01, "\(rate)")
+            XCTAssertEqual(boosted.main / flat.main, pow(10, -12.0 / 20), accuracy: 0.01, "\(rate)")
+        }
+        let base = RoomCorrectionSweepSettings(sampleRate: 48_000)
+        var bass = BassManagementConfiguration()
+        bass.subGainDB = 12
+        bass.enabled = false
+        XCTAssertEqual(ThroughFeedSweepPlanner.keepingAgreedLevel(base, through: bass), base, "no split, nothing to lower")
+        bass.enabled = true
+        XCTAssertEqual(ThroughFeedSweepPlanner.keepingAgreedLevel(base, through: bass).levelDBFS, base.levelDBFS - 12)
+        bass.subGainDB = -12
+        XCTAssertEqual(ThroughFeedSweepPlanner.keepingAgreedLevel(base, through: bass), base, "a quieter sub never raises the sweep")
+    }
+
     // MARK: G23 (part 2): a layout with an LFE
 
     /// The arrangement and the route number the lanes of such a layout differently until part 2, so no sweep may start: it
@@ -542,13 +581,9 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
             let measured = try XCTUnwrap(try rig.engine.measurementRoutePlan())
             XCTAssertEqual(measured.referenceDeviceUID, Self.first, "\(rate)")
             XCTAssertEqual(Array(measured.programPhysicalChannels.prefix(2)), [2, 3], "\(rate)")
-            let live = try routing.makeLivePlan(
-                programLayout: .stereo, availableDevices: rig.engine.outputDevices, sampleRate: rate,
-                selectedOutputUID: Self.first, bassManagementEnabled: false)
-            XCTAssertEqual(live.orderedDeviceUIDs, [Self.first, Self.second], "\(rate): playback accepts it too")
-            // A group that an arrangement holds is not in the routing: its caller says so, and nobody else gets a silent leader.
-            routing.outputGroup = nil
-            for silent in [true, false] {
+            // Only a measurement asks for a silent leader; playback refuses it, whoever holds the group (G119).
+            for (silent, own) in [(true, outputs), (true, nil), (false, outputs), (false, nil)] as [(Bool, OutputGroup?)] {
+                routing.outputGroup = own
                 let plan = try? routing.makeLivePlan(
                     programLayout: .stereo, availableDevices: rig.engine.outputDevices, sampleRate: rate,
                     selectedOutputUID: Self.first, bassManagementEnabled: false, allowsSilentReference: silent)
@@ -558,7 +593,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
             flags.setEnabled(false, for: .multiDAC)
             XCTAssertThrowsError(try routing.makeLivePlan(
                 programLayout: .stereo, availableDevices: rig.engine.outputDevices, sampleRate: rate,
-                selectedOutputUID: Self.first, bassManagementEnabled: false), "\(rate): refused with the flag off, as before")
+                selectedOutputUID: Self.first, bassManagementEnabled: false, allowsSilentReference: true), "\(rate): refused with the flag off, as before")
             flags.setEnabled(true, for: .multiDAC)
         }
     }

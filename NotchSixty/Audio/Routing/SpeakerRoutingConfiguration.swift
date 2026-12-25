@@ -227,9 +227,6 @@ struct SpeakerRoutingConfiguration: Codable, Equatable, Sendable {
     }
 
     var wayCount: Int { speakers.reduce(0) { $0 + $1.ways.count } }
-
-    /// Carries an output group of its own (a system without an arrangement keeps it here).
-    var carriesGroup: Bool { outputGroup.map { !$0.isSingleDevice } ?? false }
 }
 
 /// The common cases. Each builds a configuration from physical endpoints; none reuses a legacy mode type.
@@ -381,10 +378,10 @@ extension SpeakerRoutingConfiguration {
         guard sampleRate.isFinite, sampleRate > 0 else { throw OutputDeviceProfileError.invalidSampleRate(sampleRate) }
         var orderedUIDs = [selectedOutputUID]
         for endpoint in endpoints where !orderedUIDs.contains(endpoint.deviceUID) { orderedUIDs.append(endpoint.deviceUID) }
-        // E39 S6c (G26): the clock leader of a group may drive no speaker; it then plays silence and gives the clock. The
-        // caller says so for a group that an arrangement holds.
+        // E39 S6c (G26): the clock leader of a group may drive no speaker; it then plays silence and gives the clock. Only
+        // a measurement asks for it; playback still refuses it (G119).
         guard endpoints.contains(where: { $0.deviceUID == selectedOutputUID })
-                || ((allowsSilentReference || carriesGroup) && FeatureFlags.isEnabledProcessWide(.multiDAC)) else {
+                || (allowsSilentReference && FeatureFlags.isEnabledProcessWide(.multiDAC)) else {
             throw OutputDeviceProfileError.selectedOutputNotRouted(selectedOutputUID)
         }
         let byUID = Dictionary(availableDevices.map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })

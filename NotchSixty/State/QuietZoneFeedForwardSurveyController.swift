@@ -322,10 +322,14 @@ final class QuietZoneFeedForwardSurveyController: ObservableObject {
                 tailSeconds: calibration.sweepTailSeconds,
                 fadeSeconds: calibration.sweepFadeSeconds
             )
-            let sweepSettings = bassPath.map {
+            var sweepSettings = bassPath.map {
                 ThroughFeedSweepPlanner.settings(
                     base: baseSettings, path: $0.path, sampleRate: output.nominalSampleRate)
             } ?? baseSettings
+            if quietZone.bassConditioningActive {
+                sweepSettings = ThroughFeedSweepPlanner.keepingAgreedLevel(
+                    sweepSettings, through: quietZone.engine.bassManagementConfiguration)
+            }
             var program = try RoomCorrectionSweepGenerator().makeProgram(settings: sweepSettings)
             if let bassPath, bassPath.path == .subOutput, quietZone.bassConditioningActive {
                 try startClassALeakagePasses(
@@ -419,8 +423,10 @@ final class QuietZoneFeedForwardSurveyController: ObservableObject {
                 tailSeconds: calibration.sweepTailSeconds,
                 fadeSeconds: calibration.sweepFadeSeconds
             )
-            let settings = ThroughFeedSweepPlanner.settings(
-                base: baseSettings, path: pathState.path, sampleRate: output.nominalSampleRate)
+            let settings = ThroughFeedSweepPlanner.keepingAgreedLevel(
+                ThroughFeedSweepPlanner.settings(
+                    base: baseSettings, path: pathState.path, sampleRate: output.nominalSampleRate),
+                through: bass)
             if pathState.path == .subOutput {
                 try startClassASeatPasses(
                     output: output, seat: seat, settings: settings, bass: Self.mainsAndSub(bass), pathState: pathState,
