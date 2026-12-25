@@ -13,6 +13,8 @@ final class MainsHumTracker {
     private var state = MainsHumTracker.fresh()
     /// "Detect" switches the detector on for a moment and moves the notch itself; tracking waits for it.
     private(set) var held = false
+    /// Detect has turned the switch on for its own reading; the user has it off.
+    var borrowsSwitch = false
     var isPolling: Bool { task != nil }
 
     deinit { task?.cancel() }
@@ -45,9 +47,11 @@ final class MainsHumTracker {
         update(engine: engine)
     }
 
-    /// Where the notch should go after this reading, or nil to leave it.
-    func retune(reading: n60_mains_readback, notchHz: Double) -> Double? {
+    /// Where the notch should go after this reading, or nil to leave it. While tracking waits the reading does not count, which
+    /// ends the run of agreeing ones: what was heard before the wait says nothing about the hum after it.
+    func retune(reading: n60_mains_readback, notchHz: Double, waiting: Bool = false) -> Double? {
         var reading = reading
+        if waiting { reading.confidence = 0 }
         var target = 0.0
         guard !held, n60_mains_tracker_update(&state, &reading, notchHz, &target) == N60_STATUS_OK, target > 0 else { return nil }
         return target
@@ -59,14 +63,14 @@ extension AudioIOEngine {
     /// notch crossfades to the new frequency and nothing is rebuilt.
     func pollMainsHumTracking() {
         guard dynamicsConfiguration.mainsNotch.continuousTracking, lifecycle.state == .running,
-              // The notch waits while a room treatment is on or being checked (a settings change ends the one and would show
-              // up in the other) and while a Quiet Zone runs, as every other automatic change does.
-              !mimoGraphTreatment.isArmed, mimoGraphTreatment.probeSession?.isLive != true, !activeQuietZoneRuntimeTarget.active,
-              let reading = overloadLiveGraphHost?.mainsHumReading(),
-              let target = mainsHumTracker.retune(reading: reading, notchHz: dynamicsConfiguration.mainsNotch.fundamentalHz)
-        else { return }
+              let reading = overloadLiveGraphHost?.mainsHumReading() else { return }
+        // The notch waits while a room treatment is on or being checked (a settings change ends the one and would show
+        // up in the other) and while a Quiet Zone runs, as every other automatic change does.
+        let waiting = mimoGraphTreatment.isArmed || mimoGraphTreatment.probeSession?.isLive == true || activeQuietZoneRuntimeTarget.active
+        guard let target = mainsHumTracker.retune(
+            reading: reading, notchHz: dynamicsConfiguration.mainsNotch.fundamentalHz, waiting: waiting) else { return }
         var updated = dynamicsConfiguration
-        updated.mainsNotch.detectedFundamentalHz = target
+        updated.mainsNotch.trackedFundamentalHz = target
         // Not something the user did: a message on screen stays, and a refusal leaves the notch where it is.
         let message = lastErrorDescription
         try? replaceDynamicsConfiguration(updated)
@@ -75,14 +79,14 @@ extension AudioIOEngine {
 }
 
 extension DynamicsConfiguration {
-    /// This configuration with the frequency Continuous Tracking found in `other`, when both track in the same region: following
-    /// the hum is not an edit, so it neither marks a preset as changed nor ends an undo.
+    /// This configuration with the frequency Continuous Tracking found in `other`, when both track from the same region and the
+    /// same detected frequency: following the hum is not an edit, so it neither marks a preset as changed nor ends an undo.
+    /// What Detect found is one (G197).
     func takingTrackedHum(from other: DynamicsConfiguration) -> DynamicsConfiguration {
-        guard mainsNotch.continuousTracking, other.mainsNotch.continuousTracking, mainsNotch.region == other.mainsNotch.region else {
-            return self
-        }
+        guard mainsNotch.continuousTracking, other.mainsNotch.continuousTracking, mainsNotch.region == other.mainsNotch.region,
+              mainsNotch.detectedFundamentalHz == other.mainsNotch.detectedFundamentalHz else { return self }
         var out = self
-        out.mainsNotch.detectedFundamentalHz = other.mainsNotch.detectedFundamentalHz
+        out.mainsNotch.trackedFundamentalHz = other.mainsNotch.trackedFundamentalHz
         return out
     }
 
@@ -90,7 +94,7 @@ extension DynamicsConfiguration {
     var withoutTrackedHum: DynamicsConfiguration {
         guard mainsNotch.continuousTracking else { return self }
         var out = self
-        out.mainsNotch.detectedFundamentalHz = nil
+        out.mainsNotch.trackedFundamentalHz = nil
         return out
     }
 }

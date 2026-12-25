@@ -24,5 +24,8 @@ extern "C" uint32_t n60_graph_debug_carry_abandoned(const n60_graph *graph);
 // `ratio` x its block period instead of reading the clock (ratio <= 0 goes back to the clock). Defined only when graph.cpp is
 // built with -DN60_GRAPH_PROFILE, like the profile hooks (n60/profile.h); product builds do not have it.
 extern "C" void n60_graph_debug_set_render_cost(n60_graph *graph, double ratio);
+// E38 S50: `hook` runs on the rendering thread at the moment a retired graph can be collected, with 1 when the readers can still
+// find that graph as the live one (never right). Set between process calls. Same builds only.
+extern "C" void n60_graph_debug_set_retired_hook(n60_graph *graph, void (*hook)(void *context, uint32_t stillLive), void *context);
 
 #endif

@@ -127,9 +127,17 @@ extension AudioIOEngine {
             return false
         }
         var updated = dynamicsConfiguration
-        updated.mainsNotch.detectedFundamentalHz = Double(diagnostics.mainsDetectedFrequencyHz)
+        updated.mainsNotch.applyDetected(Double(diagnostics.mainsDetectedFrequencyHz))
         try replaceDynamicsConfiguration(updated)
         return true
+    }
+
+    /// The Dynamics settings as the user has them: Detect turns the Continuous Tracking switch on for a moment when it was off,
+    /// which is no edit. The Dynamics page's undo works on this (E38 S50, G197).
+    var dynamicsConfigurationAsEdited: DynamicsConfiguration {
+        var out = dynamicsConfiguration
+        if mainsHumTracker.borrowsSwitch { out.mainsNotch.continuousTracking = false }
+        return out
     }
 
     func detectMainsHumOnce(minimumConfidence: Float = 0.55) async throws -> Bool {
@@ -141,9 +149,11 @@ extension AudioIOEngine {
             var detecting = dynamicsConfiguration
             detecting.mainsNotch.continuousTracking = true
             try replaceDynamicsConfiguration(detecting)
+            mainsHumTracker.borrowsSwitch = true
         }
         defer {
             if !trackingWasEnabled {
+                mainsHumTracker.borrowsSwitch = false
                 var restored = dynamicsConfiguration
                 restored.mainsNotch.continuousTracking = false
                 try? replaceDynamicsConfiguration(restored)

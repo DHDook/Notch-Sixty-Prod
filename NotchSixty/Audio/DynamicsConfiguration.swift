@@ -181,7 +181,10 @@ struct MainsNotchConfiguration: Equatable, Codable, Sendable {
 
     var enabled = false
     var region: MainsRegion = .hz60
+    /// What Detect found: a setting like any other, so it is an undo step and an edit of the preset (E38 S50, G197).
     var detectedFundamentalHz: Double? = nil
+    /// Where Continuous Tracking has moved the notch since: not an edit. Detect and a new region end it.
+    var trackedFundamentalHz: Double? = nil
     var continuousTracking = false
     var harmonicCount = 8
     var q = 30.0
@@ -190,17 +193,23 @@ struct MainsNotchConfiguration: Equatable, Codable, Sendable {
         0, 0, 0, 0, 0, 0, 0, 0,
     ]
 
-    var fundamentalHz: Double { detectedFundamentalHz ?? region.fundamentalHz }
+    var fundamentalHz: Double { trackedFundamentalHz ?? detectedFundamentalHz ?? region.fundamentalHz }
 
     mutating func selectRegion(_ newRegion: MainsRegion) {
         region = newRegion
         detectedFundamentalHz = nil
+        trackedFundamentalHz = nil
+    }
+
+    mutating func applyDetected(_ hz: Double) {
+        detectedFundamentalHz = hz
+        trackedFundamentalHz = nil
     }
 
     func validate() throws {
         guard Self.harmonicCountRange.contains(harmonicCount),
               q.isFinite, Self.qRange.contains(q),
-              detectedFundamentalHz.map({ $0.isFinite && Self.detectedFrequencyRange.contains($0) }) ?? true,
+              [detectedFundamentalHz, trackedFundamentalHz].allSatisfy({ $0.map(Self.detectedFrequencyRange.contains) ?? true }),
               harmonicDepthsDB.count == Self.maximumHarmonics,
               harmonicDepthsDB.allSatisfy({ $0.isFinite && Self.depthRange.contains($0) }) else {
             throw DynamicsConfigurationError.invalidMainsNotch

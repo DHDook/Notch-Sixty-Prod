@@ -118,6 +118,9 @@ struct n60_graph {
     uint32_t phase = 0;  // 0 idle, 1 warming, 2 fading
     uint32_t warmLeft = 0;
     uint32_t fadePos = 0;
+    uint64_t rebuildPlayed = 0;   // frames rendered since the rebuild began
+    uint32_t readingsApart = 0;   // the largest latency difference between the two graphs at a stage that keeps readings
+    uint32_t readingsLeft = 0;  // frames for which the last rebuild's readings still settle (snapshot.hpp, settleReadings)
     bool fadeLinear = false;  // law of the rebuild in progress, decided at adoption
     uint32_t ancStages = 0;
     uint32_t mimoStages = 0;  // MIMO treatment stages muted by the rebuild in progress
@@ -206,6 +209,8 @@ struct n60_graph {
     std::atomic<uint64_t> lateBlocksInRebuild{0};
 #ifdef N60_GRAPH_PROFILE
     std::atomic<uint64_t> debugCostBits{0};  // test hook: a render-cost ratio (double bits) the load window reports instead of the clock
+    void (*debugRetired)(void *, uint32_t) N60_RT_NONBLOCKING = nullptr;  // test hook: called as soon as a graph can be collected
+    void *debugRetiredContext = nullptr;
 #endif
 };
 
@@ -223,10 +228,27 @@ void syncLatest(n60_graph *g) {
     }
 }
 
+// Realtime thread. Hands `snap` to the control thread, which may free it at once: the last thing done with it, and only when no
+// reader can find it any more. So a new live graph is in `liveSnap` before the old one comes here; the release of `retireTail`
+// makes that visible to whoever collects it. A reader that loaded the old `liveSnap` before is safe: reads and n60_graph_collect
+// are control calls, one at a time (one control thread, or one lock as in the app's graph host).
 void retireSnapshot(n60_graph *g, n60::SnapHeader *snap) {
     const uint32_t tail = g->retireTail.load(std::memory_order_relaxed);
     g->retireSlots[tail % kRetireSlots] = snap;  // room guaranteed by publish
     g->retireTail.store(tail + 1, std::memory_order_release);
+#ifdef N60_GRAPH_PROFILE
+    if (g->debugRetired != nullptr) g->debugRetired(g->debugRetiredContext, snap == g->liveSnap.load(std::memory_order_relaxed) ? 1u : 0u);
+#endif
+}
+
+// Realtime thread: `next` is the live graph from here on, for the render and for the readers; the old one retires.
+void makeLive(n60_graph *g, n60::SnapHeader *next) {
+    n60::SnapHeader *old = g->current;
+    g->current = next;
+    g->liveSnap.store(next, std::memory_order_release);
+    g->liveEpoch.store(next->epoch, std::memory_order_release);
+    g->latency.store(n60::snapshotLatency(next), std::memory_order_relaxed);
+    retireSnapshot(g, old);
 }
 
 float loadFloat(const std::atomic<uint32_t> &a) {
@@ -313,7 +335,7 @@ bool fadesLinearly(const n60::SnapHeader *live, const n60::SnapHeader *next) N60
     return std::memcmp(a, b, sizeof a) == 0;
 }
 
-// Realtime thread, just before `current` retires: its unread meter and limiter maxima go to its successor (E38 S49, G192).
+// Realtime thread, just before `current` retires: its unread meter and limiter readings go to its successor (E38 S49, G192).
 void handOnReadings(n60_graph *g, n60::SnapHeader *next) N60_RT_NONBLOCKING {
     g->rtBudget -= std::min(g->rtBudget, n60::foldReadings(g->current, next));
 }
@@ -350,18 +372,17 @@ void adopt(n60_graph *g) {
     const bool deferred = next->fadeFrames == 0 && (carryPending || shedPending);
     // MIMO treatment goes silent in whichever instance is replaced and stays so until the host disarms and re-arms it.
     n60::mimoRebuildMute(next, true);
-    n60::markReadings(g->current);  // E38 S49 (G192)
     if (next->fadeFrames == 0 && !deferred) {
         settleDenoiser(g, g->current, next);
         handOnReadings(g, next);
-        retireSnapshot(g, g->current);
-        g->current = next;
-        g->liveSnap.store(next, std::memory_order_release);
-        g->liveEpoch.store(next->epoch, std::memory_order_release);
-        g->latency.store(n60::snapshotLatency(next), std::memory_order_relaxed);
+        if (g->readingsLeft != 0) n60::releaseReadings(next);
+        g->readingsLeft = 0;
+        makeLive(g, next);
         return;
     }
     g->incoming = next;
+    g->rebuildPlayed = 0;
+    g->readingsApart = n60::beginReadings(g->current, next);  // E38 S50 (G196)
     g->fadeLinear = fadesLinearly(g->current, next);
     const uint32_t latency = n60::snapshotLatency(next);
     const uint32_t cap = static_cast<uint32_t>(std::min(g->sampleRate, 4.0e6));
@@ -386,16 +407,16 @@ void adopt(n60_graph *g) {
 
 void finishRebuild(n60_graph *g, uint32_t result) {
     // result: 1 completed (incoming becomes live), 2 refused for CPU budget, 3 cancelled on non-finite output.
+    // What a completed or cancelled fade counted ahead, or an earlier rebuild left over. Refused: the new graph was never heard.
+    if (result != 2) g->readingsLeft = std::max(g->readingsLeft, g->readingsApart);
     if (result == 1) {
         settleDenoiser(g, g->current, g->incoming);
         handOnReadings(g, g->incoming);
-        retireSnapshot(g, g->current);
-        g->current = g->incoming;
-        g->liveSnap.store(g->current, std::memory_order_release);
-        g->liveEpoch.store(g->current->epoch, std::memory_order_release);
-        g->latency.store(n60::snapshotLatency(g->current), std::memory_order_relaxed);
+        if (g->readingsLeft == 0) n60::releaseReadings(g->incoming);
+        makeLive(g, g->incoming);
         g->rbCompleted.fetch_add(1, std::memory_order_relaxed);
     } else {
+        if (g->readingsLeft == 0) n60::releaseReadings(g->current);
         g->failedEpoch.store(g->incoming->epoch, std::memory_order_release);  // before the retire is visible
         retireSnapshot(g, g->incoming);
         (result == 2 ? g->rbRefused : g->rbCancelled).fetch_add(1, std::memory_order_relaxed);
@@ -466,6 +487,14 @@ bool allFinite(const float *p, uint32_t n) {
     return true;
 }
 
+// Realtime thread, after a block outside a rebuild.
+void settleBlock(n60_graph *g, uint32_t frames) N60_RT_NONBLOCKING {
+    if (g->readingsLeft == 0) return;
+    n60::settleReadings(g->current);
+    g->readingsLeft -= std::min(g->readingsLeft, frames);
+    if (g->readingsLeft == 0) n60::releaseReadings(g->current);
+}
+
 // Realtime thread: one block while a rebuild is in flight. `out` holds the pre-stage lanes.
 void rebuildBlock(n60_graph *g, float *const *out, uint32_t frames) {
     const uint32_t outCount = g->outputChannels;
@@ -488,11 +517,15 @@ void rebuildBlock(n60_graph *g, float *const *out, uint32_t frames) {
     n60::runSnapshot(g->current, out, frames, g->sanitised, false, &g->jobs);
     n60::runSnapshot(g->incoming, g->scratchLane, frames, g->sanitised, true, &g->jobs);
 
-    for (uint32_t c = 0; c < outCount; ++c) {
-        if (!allFinite(g->scratchLane[c], frames)) {
-            finishRebuild(g, 3);
-            return;
-        }
+    bool finite = true;
+    for (uint32_t c = 0; finite && c < outCount; ++c) finite = allFinite(g->scratchLane[c], frames);
+    // The new graph is heard only in a block of the fade that is not cancelled.
+    g->rebuildPlayed += frames;
+    n60::commitReadings(g->current, g->incoming, finite && g->phase == 2 && g->incoming->fadeFrames != 0, g->rebuildPlayed, frames);
+    g->readingsLeft -= std::min(g->readingsLeft, frames);
+    if (!finite) {
+        finishRebuild(g, 3);
+        return;
     }
 
     // The CPU cost of the block is what the two instances took to render it: read the clock before the carry copy
@@ -533,6 +566,7 @@ void rebuildBlock(n60_graph *g, float *const *out, uint32_t frames) {
                 }
             }
             g->phase = 2;
+            n60::hearReadings(g->current, g->incoming);
             g->rbState.store(2, std::memory_order_release);
         }
         return;
@@ -917,10 +951,12 @@ n60_status n60_graph_process(n60_graph *g, const float *const *in, float *const 
     }
     if (g->idleOn) {
         n60::runSnapshotIdle(g->current, out, frames, g->sanitised);  // exact-zero lanes; meters and taps only
+        settleBlock(g, frames);
         g->idleBlocks.store(g->idleBlocks.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     } else {
         if (g->incoming == nullptr) {
             n60::runSnapshot(g->current, out, frames, g->sanitised, false, &g->jobs);
+            settleBlock(g, frames);
         } else {
             rebuildBlock(g, out, frames);
         }
@@ -1004,7 +1040,7 @@ n60_status n60_graph_post_params(n60_graph *g, const n60_param_record *records, 
 n60_status n60_graph_read_meter(n60_graph *g, uint32_t stageId, uint32_t lane, float *peak, float *rms) {
     if (g == nullptr || peak == nullptr || rms == nullptr) return N60_STATUS_BAD_ARGUMENT;
     syncLatest(g);
-    return n60::readMeter(g->latest, stageId, lane, peak, rms) ? N60_STATUS_OK : N60_STATUS_BAD_ARGUMENT;
+    return n60::readMeter(g->liveSnap.load(std::memory_order_acquire), g->latest, stageId, lane, peak, rms) ? N60_STATUS_OK : N60_STATUS_BAD_ARGUMENT;
 }
 
 n60_status n60_graph_read_dynamics(n60_graph *g, uint32_t stageId, uint32_t lane, n60_dynamics_readback *out) {
@@ -1017,7 +1053,7 @@ n60_status n60_graph_read_dynamics(n60_graph *g, uint32_t stageId, uint32_t lane
     // The readers fill only what their kind has, so everything else reads 0; an older caller gets its own prefix.
     n60_dynamics_readback full;
     std::memset(&full, 0, sizeof full);
-    if (!n60::readDynamics(g->latest, stageId, lane, &full)) return N60_STATUS_BAD_ARGUMENT;
+    if (!n60::readDynamics(g->liveSnap.load(std::memory_order_acquire), g->latest, stageId, lane, &full)) return N60_STATUS_BAD_ARGUMENT;
     full.structSize = size;
     std::memcpy(out, &full, size);
     return N60_STATUS_OK;
@@ -1075,7 +1111,7 @@ n60_status n60_graph_read_loudness(n60_graph *g, uint32_t stageId, n60_loudness_
 n60_status n60_graph_read_over_range(n60_graph *g, uint32_t stageId, uint32_t lane, uint64_t *count) {
     if (g == nullptr || count == nullptr) return N60_STATUS_BAD_ARGUMENT;
     syncLatest(g);
-    return n60::readOverRange(g->latest, stageId, lane, count) ? N60_STATUS_OK : N60_STATUS_BAD_ARGUMENT;
+    return n60::readOverRange(g->liveSnap.load(std::memory_order_acquire), g->latest, stageId, lane, count) ? N60_STATUS_OK : N60_STATUS_BAD_ARGUMENT;
 }
 
 n60_status n60_graph_read_input_overs(n60_graph *g, uint32_t stageId, uint32_t lane, uint64_t *count) {
@@ -1153,6 +1189,11 @@ n60_status n60_graph_read_upmix(n60_graph *g, uint32_t stageId, n60_upmix_readba
 // E23 S7a test hook (graph_debug.hpp): compiled only with -DN60_GRAPH_PROFILE, like the profile hooks; absent from product builds.
 void n60_graph_debug_set_render_cost(n60_graph *g, double ratio) {
     if (g != nullptr) g->debugCostBits.store(ratio > 0.0 ? std::bit_cast<uint64_t>(ratio) : 0u, std::memory_order_relaxed);
+}
+void n60_graph_debug_set_retired_hook(n60_graph *g, void (*hook)(void *, uint32_t), void *context) {
+    if (g == nullptr) return;
+    g->debugRetired = reinterpret_cast<void (*)(void *, uint32_t) N60_RT_NONBLOCKING>(hook);  // tests only: it may block
+    g->debugRetiredContext = context;
 }
 #endif
 

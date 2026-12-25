@@ -810,7 +810,7 @@ graduated in its last slice, and is added to this section by its first slice PR.
   - [x] S47 `e38/rider-release` (needs-owner; G180 to G184): the rider lets go slowly when switched off and starts at every rate and speed; Dynamics live values in multichannel and crossover sessions; one reader of the hard limit no longer hides events from another; the same headroom advice with the rider on for music with strong hits
   - [x] S48 `e38/readback-leftovers` (needs-owner; G185 to G190): Denoiser and Pause Gate readings from the graph, meter peaks per reader, hard-limit events across a rebuild, hum detection outside stereo, slow release when the limiter is switched off
   - [x] S49 `e38/tracking-and-rebuild-window` (needs-owner; G191 to G194): continuous hum tracking in the shipped app; peaks and hard-limit events during a graph change; every rebuild ends an armed room-treatment check; the leftover limiter stage goes when the rider has let go
-  - [ ] S50 `e38/hum-detector-lowpass` (needs-owner; G195 to G197): the hum detector hears only the mains range; a graph change repeats no reading; a Detect while tracking counts as an edit
+  - [x] S50 `e38/hum-detector-lowpass` (needs-owner; G195 to G197): the hum detector hears only the mains range; a graph change repeats no reading; a Detect while tracking counts as an edit
   - I13 Dashboard events banner (owner, 12 Dec 2026; `docs/epics/E38.md`)
     - [x] S26 `e38/dashboard-events-dismiss` (low-risk): the "events in the last day" banner can be dismissed until a newer event arrives; action banners unchanged
   - I10 Compressor Mix, upward compression and Expander presets (owner admitted, 8 Dec 2026; `docs/epics/E38.md` I10)
