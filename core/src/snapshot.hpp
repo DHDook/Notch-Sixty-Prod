@@ -214,7 +214,8 @@ uint64_t carryInputOvers(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING;
 // Same stage id, kind and lane only. Peaks are not settled: with different latencies a peak that both play is read again when it
 // is heard again, which a peak-hold meter does not show. Limit of the counts: with different latencies a new graph that also
 // sounds different (louder) can bring in what it counted in its unheard warm-up, and one that goes over at other moments than the
-// live one can have some of that taken for the same event. Both only while the graphs change over.
+// live one can have some of that taken for the same event. And after two changes of the latency in quick succession (12, 30, 12 ms),
+// with clipping bursts 4 to 29 ms apart, the counts can be up to one burst too low. All only while the graphs change over.
 // `beginReadings` returns the largest latency difference at such a stage, in frames; `played` counts the frames of the rebuild,
 // with the block just rendered of `frames`.
 // All bounded, no allocation, no lock, sound untouched, any rate and channel count, no latency; the control thread may read either

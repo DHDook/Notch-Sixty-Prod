@@ -209,6 +209,8 @@ struct n60_graph {
     std::atomic<uint64_t> lateBlocksInRebuild{0};
 #ifdef N60_GRAPH_PROFILE
     std::atomic<uint64_t> debugCostBits{0};  // test hook: a render-cost ratio (double bits) the load window reports instead of the clock
+    void (*debugRetired)(void *, uint32_t) N60_RT_NONBLOCKING = nullptr;  // test hook: called as soon as a graph can be collected
+    void *debugRetiredContext = nullptr;
 #endif
 };
 
@@ -226,10 +228,27 @@ void syncLatest(n60_graph *g) {
     }
 }
 
+// Realtime thread. Hands `snap` to the control thread, which may free it at once: the last thing done with it, and only when no
+// reader can find it any more. So a new live graph is in `liveSnap` before the old one comes here; the release of `retireTail`
+// makes that visible to whoever collects it. A reader that loaded the old `liveSnap` before is safe: reads and n60_graph_collect
+// are control calls, one at a time (one control thread, or one lock as in the app's graph host).
 void retireSnapshot(n60_graph *g, n60::SnapHeader *snap) {
     const uint32_t tail = g->retireTail.load(std::memory_order_relaxed);
     g->retireSlots[tail % kRetireSlots] = snap;  // room guaranteed by publish
     g->retireTail.store(tail + 1, std::memory_order_release);
+#ifdef N60_GRAPH_PROFILE
+    if (g->debugRetired != nullptr) g->debugRetired(g->debugRetiredContext, snap == g->liveSnap.load(std::memory_order_relaxed) ? 1u : 0u);
+#endif
+}
+
+// Realtime thread: `next` is the live graph from here on, for the render and for the readers; the old one retires.
+void makeLive(n60_graph *g, n60::SnapHeader *next) {
+    n60::SnapHeader *old = g->current;
+    g->current = next;
+    g->liveSnap.store(next, std::memory_order_release);
+    g->liveEpoch.store(next->epoch, std::memory_order_release);
+    g->latency.store(n60::snapshotLatency(next), std::memory_order_relaxed);
+    retireSnapshot(g, old);
 }
 
 float loadFloat(const std::atomic<uint32_t> &a) {
@@ -358,11 +377,7 @@ void adopt(n60_graph *g) {
         handOnReadings(g, next);
         if (g->readingsLeft != 0) n60::releaseReadings(next);
         g->readingsLeft = 0;
-        retireSnapshot(g, g->current);
-        g->current = next;
-        g->liveSnap.store(next, std::memory_order_release);
-        g->liveEpoch.store(next->epoch, std::memory_order_release);
-        g->latency.store(n60::snapshotLatency(next), std::memory_order_relaxed);
+        makeLive(g, next);
         return;
     }
     g->incoming = next;
@@ -397,12 +412,8 @@ void finishRebuild(n60_graph *g, uint32_t result) {
     if (result == 1) {
         settleDenoiser(g, g->current, g->incoming);
         handOnReadings(g, g->incoming);
-        retireSnapshot(g, g->current);
-        g->current = g->incoming;
-        if (g->readingsLeft == 0) n60::releaseReadings(g->current);
-        g->liveSnap.store(g->current, std::memory_order_release);
-        g->liveEpoch.store(g->current->epoch, std::memory_order_release);
-        g->latency.store(n60::snapshotLatency(g->current), std::memory_order_relaxed);
+        if (g->readingsLeft == 0) n60::releaseReadings(g->incoming);
+        makeLive(g, g->incoming);
         g->rbCompleted.fetch_add(1, std::memory_order_relaxed);
     } else {
         if (g->readingsLeft == 0) n60::releaseReadings(g->current);
@@ -1178,6 +1189,11 @@ n60_status n60_graph_read_upmix(n60_graph *g, uint32_t stageId, n60_upmix_readba
 // E23 S7a test hook (graph_debug.hpp): compiled only with -DN60_GRAPH_PROFILE, like the profile hooks; absent from product builds.
 void n60_graph_debug_set_render_cost(n60_graph *g, double ratio) {
     if (g != nullptr) g->debugCostBits.store(ratio > 0.0 ? std::bit_cast<uint64_t>(ratio) : 0u, std::memory_order_relaxed);
+}
+void n60_graph_debug_set_retired_hook(n60_graph *g, void (*hook)(void *, uint32_t), void *context) {
+    if (g == nullptr) return;
+    g->debugRetired = reinterpret_cast<void (*)(void *, uint32_t) N60_RT_NONBLOCKING>(hook);  // tests only: it may block
+    g->debugRetiredContext = context;
 }
 #endif
 

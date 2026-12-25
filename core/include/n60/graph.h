@@ -1361,11 +1361,14 @@ n60_status n60_graph_post_params(n60_graph *graph, const n60_param_record *recor
  * is the RMS of the most recent block. Both are 0 until the realtime thread has
  * rendered that snapshot. ABI v72 (E38 G192, G196): peaks and counts carry on while one snapshot replaces another (same stage
  * id, kind and lane). From the publish on, a read returns what the replaced snapshot gathered as well; during the warm-up that
- * is all, during the fade a peak is the larger of the two and a count is not added up twice. So each peak, over-range sample
- * and hard-limit event is returned once, whether the replacement completes, is refused or is cancelled. The same holds for
- * n60_graph_read_over_range and for the true peaks, deepest reductions and hard-limit events of PROTECTION stages in
- * n60_graph_read_dynamics. When the two snapshots differ in latency, a peak that both play is heard twice and may
- * be read twice; counts are not, except when the two also sound different: then a few may be missed or added in the change-over. rms and the values "at the end of the last block" are the newest snapshot's alone. */
+ * is all, during the fade a peak is the larger of the two and a count is not added up twice. So, with the limits below, each
+ * peak, over-range sample and hard-limit event is returned once, whether the replacement completes, is refused or is
+ * cancelled. The same holds for n60_graph_read_over_range and for the true peaks, deepest reductions and hard-limit events of
+ * PROTECTION stages in n60_graph_read_dynamics. When the two snapshots differ in latency, a peak that both play is heard twice
+ * and may be read twice; counts are not. Known limits of the counts: when the two also sound different, a few may be missed or
+ * added in the change-over; and after two changes of the latency in quick succession, with clipping bursts a few to about
+ * 30 ms apart, the counts can be up to one burst too low. rms and the values
+ * "at the end of the last block" are the newest snapshot's alone. */
 n60_status n60_graph_read_meter(n60_graph *graph, uint32_t stageId, uint32_t lane, float *peak, float *rms);
 
 /* ===== ABI v8 (E6 S8c): dynamics, true-peak and over-range readbacks ===========================
