@@ -92,8 +92,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
             transportFactory: { _, _, _, inputChannel, program, channel in
                 try MainActor.assumeIsolated { () throws -> ReferenceRoomTransport in
                     log.delegated.append(channel)
-                    return try XCTUnwrap(
-                        rig.transports.make(program: program, inputChannel: inputChannel, outputChannel: channel) as? ReferenceRoomTransport)
+                    return try rig.transports.make(program: program, inputChannel: inputChannel, outputChannel: channel)
                 }
             },
             protectedTransportFactory: { _, _, _, inputChannel, program, channel, samples in
