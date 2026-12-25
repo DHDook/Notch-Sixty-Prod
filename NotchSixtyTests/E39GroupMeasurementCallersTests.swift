@@ -77,7 +77,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
         return (rig, left)
     }
 
-    private final class MadeTransports { var all: [ReferenceRoomTransport] = [] }
+    private final class MadeTransports: @unchecked Sendable { var all: [ReferenceRoomTransport] = [] }
 
     private final class PlayLog {
         var delegated: [UInt32] = []
@@ -90,13 +90,14 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
             engine: rig.engine, profiles: rig.profiles, microphone: rig.microphone,
             store: SpeakerMeasurementLabSessionStore(rootDirectory: rig.root.appendingPathComponent("lab")),
             transportFactory: { _, _, _, inputChannel, program, channel in
-                try MainActor.assumeIsolated {
+                try MainActor.assumeIsolated { () throws -> ReferenceRoomTransport in
                     log.delegated.append(channel)
-                    return try rig.transports.make(program: program, inputChannel: inputChannel, outputChannel: channel)
+                    return try XCTUnwrap(
+                        rig.transports.make(program: program, inputChannel: inputChannel, outputChannel: channel) as? ReferenceRoomTransport)
                 }
             },
             protectedTransportFactory: { _, _, _, inputChannel, program, channel, samples in
-                try MainActor.assumeIsolated {
+                try MainActor.assumeIsolated { () throws -> ReferenceRoomTransport in
                     let transport = try ReferenceRoomTransport(
                         program: program, inputChannel: inputChannel, outputChannel: channel,
                         room: ReferenceRoom(delayFrames: Int(rate * 0.002), resonanceHz: 90, gainDB: 0),
@@ -266,7 +267,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
                 engine: rig.engine, profiles: rig.profiles, microphone: rig.microphone,
                 store: SpeakerOptimizerMeasurementSetStore(rootDirectory: rig.root.appendingPathComponent("optimizer")),
                 transportFactory: { _, _, _, inputChannel, program, channel in
-                    try MainActor.assumeIsolated {
+                    try MainActor.assumeIsolated { () throws -> ReferenceRoomTransport in
                         channels.append(channel)
                         let transport = try ReferenceRoomTransport(
                             program: program, inputChannel: inputChannel, outputChannel: channel,
