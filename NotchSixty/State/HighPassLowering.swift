@@ -133,9 +133,15 @@ struct StoredHighPassReference: Codable, Equatable, Sendable {
     var lowPassHz: Double?
     var lastLowPassHz: Double?
 
-    static func stored(_ references: HighPassReferences) -> [StoredHighPassReference] {
-        references.compactMap { output, one in
-            let high = one.highPass.safestHz, low = one.lowPass.safestHz
+    /// Only what the routing stored with it does not say itself: a corner that is as safe as it ever was is left out, so a
+    /// file changes only when there is something to remember.
+    static func stored(_ references: HighPassReferences, with routing: SpeakerRoutingConfiguration?) -> [StoredHighPassReference] {
+        let own = HighPassLoweringCheck.ownCorners(routing)
+        func toKeep(_ corner: CornerReference, _ own: Double?) -> Double? {
+            corner.safestHz == own && corner.lastHz == own ? nil : corner.safestHz
+        }
+        return references.compactMap { output, one in
+            let high = toKeep(one.highPass, own[output]?.highPass), low = toKeep(one.lowPass, own[output]?.lowPass)
             guard high != nil || low != nil else { return nil }
             return StoredHighPassReference(
                 output: output, peakHz: high, lastHz: high == nil ? nil : one.highPass.lastHz,
@@ -183,6 +189,11 @@ enum HighPassLoweringCheck {
                    isTweeter: (way.role ?? inferred[way.id]) == .tweeter, way: way.id, lowPassHz: way.lowPass?.cornerHz,
                    isSubwoofer: speaker.source.kind == .sub || (way.role ?? inferred[way.id]) == .subwoofer)
         }
+    }
+
+    /// The corners that count without any reference: a tweeter's high-pass, a woofer's or midrange's low-pass.
+    static func ownCorners(_ routing: SpeakerRoutingConfiguration?) -> [PhysicalOutputEndpoint: (highPass: Double?, lowPass: Double?)] {
+        drivers(routing).mapValues { ($0.isTweeter ? $0.hz : nil, $0.countsLowPass ? $0.lowPassHz : nil) }
     }
 
     /// The corner a change of this output is compared with, or nil when it was no tweeter before.

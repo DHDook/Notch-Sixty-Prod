@@ -2248,10 +2248,35 @@ final class SetupChangeGapTests: XCTestCase {
         }
     }
 
+    /// The file holds a reference only when the routing in it does not say the same: a system whose corners are as safe as
+    /// they ever were is written as before S6i.
+    func testTheFileHoldsAReferenceOnlyWhenThereIsSomethingToRemember() throws {
+        let app = try launch()
+        func stored() throws -> [StoredHighPassReference]? {
+            let file = String(decoding: try Data(contentsOf: store), as: UTF8.self)
+            let value = app.profiles.selectedSystemProfile?.highPassReferences
+            XCTAssertEqual(file.contains("highPassReferences"), value != nil)
+            return value
+        }
+        try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(2_000))
+        XCTAssertNil(try stored())
+        // Up is safer for the tweeter, but not for the woofer: only its low-pass is remembered.
+        try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(3_000))
+        let up = try XCTUnwrap(try stored())
+        XCTAssertEqual(Set(up.map(\.lowPassHz)), [2_000])
+        XCTAssertEqual(Set(up.map(\.peakHz)), [nil])
+        // Back down: the woofer is as safe as ever, and the tweeter's 3 kHz is remembered.
+        try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(2_000))
+        let down = try XCTUnwrap(try stored())
+        XCTAssertEqual(Set(down.map(\.lowPassHz)), [nil])
+        XCTAssertEqual(Set(down.map(\.peakHz)), [3_000])
+    }
+
     /// A change that is undone leaves the reference of before, in the file as well.
     func testAChangeThatIsUndoneLeavesTheStoredReference() async throws {
         for failing in ["the start", "the file"] {
             let app = try playingActive(Self.corners(4_000))
+            try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(2_500))
             let before = try XCTUnwrap(app.profiles.selectedSystemProfile?.highPassReferences)
             XCTAssertEqual(Set(before.flatMap { [$0.peakHz, $0.lowPassHz].compactMap { $0 } }), [4_000])
             installStart(app, failing: failing == "the start" ? 1 : 0)
@@ -2265,7 +2290,7 @@ final class SetupChangeGapTests: XCTestCase {
                 }, lowersHighPass: true)
             app.engine.transport.setupWriteObserverForTesting = nil
             XCTAssertNotEqual(result.outcome, .committed, failing)
-            XCTAssertEqual(app.engine.speakerRoutingConfiguration, Self.corners(4_000), failing)
+            XCTAssertEqual(app.engine.speakerRoutingConfiguration, Self.corners(2_500), failing)
             XCTAssertEqual(app.profiles.selectedSystemProfile?.highPassReferences, before, failing)
             app.engine.stop()
             let next = try launch()
@@ -2494,7 +2519,8 @@ final class SetupChangeGapTests: XCTestCase {
         installStart(app)
         let confirmed = await app.profiles.commit(change, lowersHighPass: true)
         XCTAssertEqual(confirmed.outcome, .committed)
-        XCTAssertEqual(Set(app.profiles.selectedSystemProfile?.highPassReferences?.compactMap(\.lowPassHz) ?? []), [6_000])
+        XCTAssertEqual(Set(app.profiles.selectedHighPassReferences.values.compactMap(\.lowPass.safestHz)), [6_000])
+        XCTAssertNil(app.profiles.selectedSystemProfile?.highPassReferences, "the confirmed corner is the routing's own")
     }
 
     /// The reference follows a woofer to another output; another kind of driver starts afresh; a subwoofer is not asked.

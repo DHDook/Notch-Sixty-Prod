@@ -2062,7 +2062,7 @@ final class ProductProfileController: ObservableObject {
         highPassReferences = (selectedSystemProfileID, HighPassLoweringCheck.updated(
             references, from: old, to: new, consent: consent))
         guard let index = selectedSystemProfileIndex else { return }
-        let stored = StoredHighPassReference.stored(highPassReferences.corners)
+        let stored = StoredHighPassReference.stored(highPassReferences.corners, with: new)
         systemProfiles[index].highPassReferences = stored.isEmpty ? nil : stored
     }
 
