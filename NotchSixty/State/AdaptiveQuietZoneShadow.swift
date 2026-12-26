@@ -187,6 +187,7 @@ struct AdaptiveQuietZoneShadowStatus: Equatable, Sendable {
 /// The adaptive core and its howl guard, run off the main thread. The core's
 /// output is metered and discarded: this type holds no engine or render
 /// handle, so nothing it computes can reach the device.
+/// `@unchecked Sendable`: the core, the guard and every mutable field are touched only on the serial `queue`.
 final class AdaptiveQuietZoneShadowEngine: @unchecked Sendable {
     static let chunkFrames = 512
     /// The guard arms (and re-arms after any gap) after three convergence

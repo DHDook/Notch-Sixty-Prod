@@ -86,11 +86,13 @@ final class CoreAudioFollowOutputEventSource: FollowOutputEventSource {
         }
         if powerTokens.isEmpty {
             let center = NSWorkspace.shared.notificationCenter
+            // Both blocks run on the main queue, in step with the post.
+            let owner = MainThreadWeak(self)
             powerTokens.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) {
-                [weak self] _ in self?.onWillSleep?()
+                _ in MainActor.assumeIsolated { owner.value?.onWillSleep?() }
             })
             powerTokens.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) {
-                [weak self] _ in self?.onDidWake?()
+                _ in MainActor.assumeIsolated { owner.value?.onDidWake?() }
             })
         }
     }

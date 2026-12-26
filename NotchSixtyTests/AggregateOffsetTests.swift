@@ -49,7 +49,7 @@ final class AggregateOffsetTests: XCTestCase {
 
     private nonisolated func measure(
         rate: Double, offset: Double, cabling: ReferenceLoopbackTransport.Cabling = .straight,
-        onTransport: @escaping (ReferenceLoopbackTransport) -> Void = { _ in }
+        onTransport: @escaping @Sendable (ReferenceLoopbackTransport) -> Void = { _ in }
     ) async throws -> AggregateOffsetMeasurement {
         try await AggregateOffsetMeasurer.measure(
             sampleRate: rate, masterChannel: 6, satelliteChannel: 10, inputChannelA: 0, inputChannelB: 1,
@@ -78,7 +78,8 @@ final class AggregateOffsetTests: XCTestCase {
     }
 
     nonisolated func testSwappedAndUnpluggedCablesAreRefusedByName() async {
-        var lastTransport: ReferenceLoopbackTransport?
+        // Written while `measure` runs and read only after it has thrown.
+        nonisolated(unsafe) var lastTransport: ReferenceLoopbackTransport?
         do {
             _ = try await measure(rate: 48_000, offset: 0.001, cabling: .swapped, onTransport: { lastTransport = $0 })
             XCTFail("swapped cables measured")
@@ -95,17 +96,17 @@ final class AggregateOffsetTests: XCTestCase {
     }
 
     nonisolated func testTheSameChannelForBothCablesIsRefusedBeforeATransportIsMade() async {
-        var made = false
+        let made = Guarded(false)
         do {
             _ = try await AggregateOffsetMeasurer.measure(
                 sampleRate: 48_000, masterChannel: 3, satelliteChannel: 3, inputChannelA: 0, inputChannelB: 1,
                 masterName: "A", satelliteName: "B", makeTransport: { _, _, _, _, _ in
-                    made = true
+                    made.update { $0 = true }
                     throw ClockOffsetMeasurementError.noProbe
                 })
             XCTFail("measured")
         } catch {
-            XCTAssertFalse(made)
+            XCTAssertFalse(made.value)
         }
     }
 

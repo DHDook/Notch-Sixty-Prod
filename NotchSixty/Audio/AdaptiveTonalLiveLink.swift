@@ -74,6 +74,7 @@ extension QuietZoneRuntimeHost {
 }
 
 /// Owns one `N60AncLaneFeed` for the life of a graph host (see `UnifiedGraphHost.retainedResource`).
+/// `@unchecked Sendable`: the pointer never changes, and the feed's control calls are wait-free C mailboxes and atomics.
 final class ProfileAncFeed: @unchecked Sendable {
     let pointer: OpaquePointer
     static let channelCount: UInt32 = 5
@@ -122,6 +123,7 @@ final class ProfileAncFeed: @unchecked Sendable {
 
 /// The link onto one Core Audio transport session. The session's bridge calls are lock-free and
 /// safe from the worker thread.
+/// `@unchecked Sendable`: an immutable reference; its session calls are safe on any thread, as above.
 final class CoreAudioAdaptiveTonalLink: AdaptiveTonalLiveLink, @unchecked Sendable {
     private let session: QuietZoneRuntimeHost
 

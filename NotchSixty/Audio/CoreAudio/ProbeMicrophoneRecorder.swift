@@ -8,7 +8,8 @@ final class ProbeMicrophoneRecorder: ProbeMicrophoneRecording {
     let sampleRate: Double
     private let deviceID: AudioDeviceID
     private let ring: MonitorSampleRing
-    private var context: OpaquePointer?
+    /// `nonisolated(unsafe)`: set once in `init` and read by `deinit`, which destroys it after the callback has stopped.
+    nonisolated(unsafe) private let context: OpaquePointer
     private var ioProc: AudioDeviceIOProcID?
     private var timer: DispatchSourceTimer?
     private let queue = DispatchQueue(label: "notchsixty.probe.recorder", qos: .userInitiated)
@@ -19,6 +20,7 @@ final class ProbeMicrophoneRecorder: ProbeMicrophoneRecording {
     /// Frames waiting in the ring.
     var bufferedFrames: Int { ring.availableFrames }
 
+    /// `@unchecked Sendable`: `lock` guards `samples`, the only state.
     private final class Store: @unchecked Sendable {
         private let lock = NSLock()
         private var samples: [Float] = []
@@ -47,7 +49,7 @@ final class ProbeMicrophoneRecorder: ProbeMicrophoneRecording {
     deinit {
         // An abandoned recorder (dropped between `begin` and `finish`) stops its callback before the context goes.
         if let ioProc { io.stopAndDestroy(deviceID, ioProc) }
-        if let context { N60MeasurementMonitorContextDestroy(context) }
+        N60MeasurementMonitorContextDestroy(context)
     }
 
     func begin() throws {
@@ -55,7 +57,6 @@ final class ProbeMicrophoneRecorder: ProbeMicrophoneRecording {
         overrunAtBegin = ring.overrunFrames
         overrunFrames = 0
         _ = store.take()
-        guard let context else { throw MeasurementInputMonitorError.allocationFailed }
         let created = io.createIOProc(on: deviceID, context: context)
         ioProc = created.id
         guard created.status == noErr, let ioProc = created.id else {

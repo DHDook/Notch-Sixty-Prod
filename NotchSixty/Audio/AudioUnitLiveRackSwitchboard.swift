@@ -34,6 +34,7 @@ enum AudioUnitRackGenerationExchangeError: Error, Equatable, LocalizedError {
 /// The Core Audio callback enters only the C exchange. Swift owns the AU
 /// runtimes strongly by exchange slot and retires them only after the C reader
 /// count says that slot is no longer visible to realtime.
+/// `@unchecked Sendable`: the exchange is a fixed pointer to C atomics; `transition` and the slots it fills are main-actor only.
 final class AudioUnitLiveRackSwitchboard: @unchecked Sendable {
     static let defaultCrossfadeFrames = 2_048
     static let acknowledgementPollNanoseconds: UInt64 = 5_000_000

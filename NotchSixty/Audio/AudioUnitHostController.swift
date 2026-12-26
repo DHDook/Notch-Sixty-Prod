@@ -99,7 +99,7 @@ enum AudioUnitComponentLifecycleState: String, Codable, Sendable {
     case quarantined
 }
 
-protocol AudioUnitHostProbeBackend {
+protocol AudioUnitHostProbeBackend: Sendable {
     func probe(
         component: AudioUnitComponentDescriptor,
         format: AudioUnitRackProcessingFormat
@@ -1016,7 +1016,7 @@ final class AudioUnitHostController: ObservableObject {
     func startWatchingRegistrations(
         center: NotificationCenter = .default,
         name: Notification.Name = AVAudioUnitComponentManager.registrationsChangedNotification,
-        format: @escaping @MainActor () -> AudioUnitRackProcessingFormat?
+        format: @escaping @MainActor @Sendable () -> AudioUnitRackProcessingFormat?
     ) {
         stopWatchingRegistrations(center: center)
         registrationObserver = center.addObserver(

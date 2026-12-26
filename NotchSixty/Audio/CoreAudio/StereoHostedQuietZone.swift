@@ -6,6 +6,7 @@ import Foundation
 /// The feed itself (`N60AncLaneFeed`) is the realtime part: allocation none, wait-free mailboxes and atomics, no added
 /// latency, any native rate, four channels (programme L/R and the two anti-noise sources), created disarmed with the
 /// graph and recreated disarmed by every session rebuild.
+/// `@unchecked Sendable`: `lock` guards every field.
 final class StereoAncHostState: @unchecked Sendable {
     private let lock = NSLock()
     private var armed = false
@@ -66,6 +67,7 @@ final class StereoAncHostState: @unchecked Sendable {
 /// Authorisation is not a method here: it is the published snapshot's `activeQuietZone.enabled`, which the engine sets
 /// only for a target stamped with the current `LiveTreatmentArm` generation. The session arms the feed from that value
 /// and from nothing else.
+/// `@unchecked Sendable`: a weak reference set once; the session's feed calls and `StereoAncHostState` are safe on any thread.
 final class StereoHostedQuietZone: QuietZoneRuntimeHost, @unchecked Sendable {
     private weak var session: CoreAudioTransportSession?
 

@@ -237,13 +237,15 @@ extension AudioIOEngine {
 /// E33 S27 (G88): the per-group lane FIRs of a wide session, kept by the design's inputs so a graph rebuild that changes
 /// no band list designs nothing. The graph is built on any thread, so the cache takes a lock (control plane only; never
 /// the render path). A handful of designs are kept (the longest is 261121 floats per lane list at 384 kHz).
+/// `@unchecked Sendable`: `lock` guards the entries and the count.
 final class EQGroupFIRCache: @unchecked Sendable {
     static let shared = EQGroupFIRCache()
     static let capacity = 6
 
     private let lock = NSLock()
     private var entries: [(key: EQFIRProgramKey, design: EQFIRDesigner.Result)] = []
-    private(set) var designCount = 0
+    private var designs = 0
+    var designCount: Int { lock.lock(); defer { lock.unlock() }; return designs }
 
     func removeAll() {
         lock.lock(); defer { lock.unlock() }
@@ -264,7 +266,7 @@ final class EQGroupFIRCache: @unchecked Sendable {
         lock.unlock()
         let made = try EQFIRDesigner.design(configuration, sampleRate: sampleRate)
         lock.lock(); defer { lock.unlock() }
-        designCount += 1
+        designs += 1
         entries.append((key, made))
         if entries.count > Self.capacity { entries.removeFirst() }
         return made

@@ -44,6 +44,7 @@ enum LoopbackCaptureError: Error, LocalizedError, Equatable {
 /// Capture only: no output is opened, no tap or aggregate is made, and the engine is not touched.
 @MainActor
 final class LoopbackCaptureSession: LoopbackCapturing {
+    /// `@unchecked Sendable`: `samples` is touched only on the session's `queue` until `stop` has drained it; the rest on the main actor.
     private final class Channel: @unchecked Sendable {
         let ring: MonitorSampleRing
         var context: OpaquePointer?

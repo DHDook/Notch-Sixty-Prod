@@ -43,9 +43,9 @@ enum UnifiedGraphFadeLaw: UInt32, Comparable, Sendable {
 
 /// E23 S6 (G11): a graph snapshot built with `n60_graph_prepare` off the control thread, waiting for
 /// `UnifiedGraphHost.applyPrepared` to swap it in. Frees a snapshot that was never published on deinit.
+/// `@unchecked Sendable`: `lock` guards `raw`; the plan is immutable.
 final class UnifiedGraphPreparedPublish: @unchecked Sendable {
-    /// Immutable value copies; @unchecked only because `UnifiedGraphSpec` does not declare Sendable.
-    struct Plan: @unchecked Sendable {
+    struct Plan: Sendable {
         let requested: UnifiedGraphSpec
         let adjusted: UnifiedGraphSpec
         /// What the caller asked for (nil: nothing), and the law this publish resolved to.
@@ -97,6 +97,8 @@ final class UnifiedGraphPreparedPublish: @unchecked Sendable {
 /// - rates: any native rate 8 kHz to 768 kHz; no resampling.
 /// - channels: the spec decides; the stereo bridge hook requires two in and two out.
 /// - reset: a rebuild fades from the old graph; the host never resets state in place.
+/// `@unchecked Sendable`: `lock` guards every mutable field. Tests read `spec` directly once nothing builds; production code
+/// outside this class reads `recordedSpec`.
 final class UnifiedGraphHost: @unchecked Sendable {
     /// E23 S9 (G82): never reused in this process (`GraphHostInstanceID`); the overload step-down keys its baselines on it.
     let instanceID = GraphHostInstanceID.next()
@@ -107,7 +109,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
     private var publishedAt: TimeInterval = 0  // E38 S49 (G194): system uptime of the last publish; under `lock`
     private var riderSpentAtPublish = false  // The same: the kept stage already did nothing then; under `lock`
     private var riderMayHoldUntil: TimeInterval = 0  // E38 S48 (G189): system uptime; under `lock`
-    private(set) var spec: UnifiedGraphSpec
+    private(set) var spec: UnifiedGraphSpec  // under `lock`: a heavy publish replaces it on `deferredBuildQueue`
     /// E33 S10: the input-over detector's live state, kept here so a spec applied later never switches it back.
     private var inputOverDetect = false
     private var inputOverGeneration: Float = 0
@@ -319,6 +321,10 @@ final class UnifiedGraphHost: @unchecked Sendable {
         for index in out.stages.indices { out.stages[index].flags &= ~UInt32(N60_STAGE_FLAG_SHED) }
         return out
     }
+
+    /// The recorded spec exactly as it is, host stages and shed flags included, for a caller that edits and re-applies it (E40
+    /// S4). Read under the host lock. Control plane.
+    var recordedSpec: UnifiedGraphSpec { lock.lock(); defer { lock.unlock() }; return spec }
 
     var inputChannels: UInt32 { lock.lock(); defer { lock.unlock() }; return spec.inputChannels }
     var outputChannels: UInt32 { lock.lock(); defer { lock.unlock() }; return spec.outputChannels }

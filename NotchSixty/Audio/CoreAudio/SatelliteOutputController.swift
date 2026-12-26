@@ -357,7 +357,8 @@ final class SatelliteOutputController {
 
     private func refreshLocked(rebuildRunning: Bool) {
         defer {
-            DispatchQueue.main.async { [weak self] in self?.onSatellitesChanged?() }
+            let owner = MainThreadWeak(self)
+            DispatchQueue.main.async { MainActor.assumeIsolated { owner.value?.onSatellitesChanged?() } }
         }
         let devices = driver.outputDevices()
         for i in entries.indices {

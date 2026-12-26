@@ -1,10 +1,11 @@
 import Foundation
+import Synchronization
 
 /// E6 S8: a Swift value description of an n60 graph (libn60core). Every configuration the
 /// engine publishes (stereo, multichannel, sub lanes, binaural) is first expressed as a
 /// spec; the host turns it into the C description, and a parameter-only difference between
 /// two specs of the same topology is published as live parameter posts instead of a rebuild.
-struct UnifiedGraphStageSpec: Equatable {
+struct UnifiedGraphStageSpec: Equatable, Sendable {
     var kind: UInt32
     var stageId: UInt32
     var laneA: UInt32
@@ -56,22 +57,18 @@ enum UnifiedGraphFIRScheme {
     static func currentDesignerCap() -> UInt32 { designerSingleBandCap(current()) }
     static func currentMaxTaps() -> Int { maxTaps(current()) }
 
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var defaultScheme: UInt32 = uniform
+    private static let defaultScheme = Mutex(uniform)
 
     /// The scheme new graph configurations use by default. Set once at launch from `e9.long-fir` (`refresh`), because
     /// feature flags are main-actor and graph configurations are built on any thread.
-    static func current() -> UInt32 {
-        lock.lock(); defer { lock.unlock() }
-        return defaultScheme
-    }
+    static func current() -> UInt32 { defaultScheme.withLock { $0 } }
 
     @MainActor static func scheme(for flags: FeatureFlags) -> UInt32 { flags.isEnabled(.longFIR) ? nonUniform : uniform }
 
     /// Reads the flag and makes it the default for configurations built from now on.
     @MainActor static func refresh(_ flags: FeatureFlags? = nil) {
         let value = scheme(for: flags ?? FeatureFlags())
-        lock.lock(); defaultScheme = value; lock.unlock()
+        defaultScheme.withLock { $0 = value }
     }
 }
 
@@ -153,42 +150,41 @@ struct UnifiedGraphOutputProtection: Equatable, Sendable {
         spec.stages.insert(contentsOf: stages, at: at)
     }
 
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var launch: UnifiedGraphOutputProtection?
+    /// One lock over the flag, the persisted settings and the policy made from them, so nobody sees one without the others.
+    private struct Policy: Sendable {
+        var flagOn = false
+        var settings = OutputProtectionSettings()
+        var launch: UnifiedGraphOutputProtection? { flagOn ? UnifiedGraphOutputProtection(settings) : nil }
+    }
+
+    private static let policy = Mutex(Policy())
 
     /// The policy new graph configurations use by default: set once at launch from `e9.output-protection` (feature flags are
     /// main-actor, graph configurations are built on any thread). nil with the flag off.
-    static func current() -> UnifiedGraphOutputProtection? {
-        lock.lock(); defer { lock.unlock() }
-        return launch
-    }
-
-    nonisolated(unsafe) private static var flagOn = false
-    nonisolated(unsafe) private static var settings = OutputProtectionSettings()
+    static func current() -> UnifiedGraphOutputProtection? { policy.withLock { $0.launch } }
 
     /// Reads the flag; `settings` are the persisted Dynamics settings (the independent switch and the per-output overrides).
     @MainActor static func refresh(_ flags: FeatureFlags? = nil, settings: OutputProtectionSettings? = nil) {
         let on = (flags ?? FeatureFlags()).isEnabled(.outputProtection)
-        lock.lock()
-        flagOn = on
-        if let settings { Self.settings = settings }
-        launch = on ? UnifiedGraphOutputProtection(Self.settings) : nil
-        lock.unlock()
+        policy.withLock {
+            $0.flagOn = on
+            if let settings { $0.settings = settings }
+        }
     }
 
     /// The persisted settings changed (control plane, before the graph is rebuilt from them). Returns the previous settings
     /// so a failed publish can put them back. No effect on the policy while the flag is off.
     @discardableResult
     static func apply(settings new: OutputProtectionSettings) -> OutputProtectionSettings {
-        lock.lock(); defer { lock.unlock() }
-        let old = settings
-        settings = new
-        launch = flagOn ? UnifiedGraphOutputProtection(new) : nil
-        return old
+        policy.withLock {
+            let old = $0.settings
+            $0.settings = new
+            return old
+        }
     }
 }
 
-struct UnifiedGraphSpec: Equatable {
+struct UnifiedGraphSpec: Equatable, Sendable {
     var sampleRate: Double
     var maxBlockFrames: UInt32
     var inputChannels: UInt32

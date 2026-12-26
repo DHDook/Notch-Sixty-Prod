@@ -4,6 +4,7 @@ import Foundation
 
 /// A source of head poses in the room frame (the Mac camera in production, a fake in tests).
 /// `start` may ask for permission and throws when it cannot run; `stop` must release the camera at once.
+@MainActor
 protocol QuietZoneHeadPoseSourcing: AnyObject {
     func start() async throws
     func stop()
@@ -77,7 +78,7 @@ final class QuietZoneHeadFollowController: ObservableObject {
     /// The Mac camera, camera frame mapped to the room with the placement read when the camera starts (E4 G20: the
     /// listener's setting; the default is the camera at the room origin, facing along +x).
     nonisolated static func cameraSourceFactory(
-        placement: @escaping @MainActor () -> QuietZoneCameraPlacement = { QuietZoneCameraPlacement(x: 0, y: 0, z: 0, yawRadians: 0) }
+        placement: @escaping @MainActor @Sendable () -> QuietZoneCameraPlacement = { QuietZoneCameraPlacement(x: 0, y: 0, z: 0, yawRadians: 0) }
     ) -> SourceFactory {
         { onPose in QuietZoneCameraHeadSource(placement: placement(), onPose: onPose) }
     }
@@ -119,7 +120,7 @@ final class QuietZoneHeadFollowController: ObservableObject {
         observe(appCenter, NSApplication.didBecomeActiveNotification) { $0.resume(.background) }
     }
 
-    private func observe(_ center: NotificationCenter, _ name: Notification.Name, _ action: @escaping @MainActor (QuietZoneHeadFollowController) -> Void) {
+    private func observe(_ center: NotificationCenter, _ name: Notification.Name, _ action: @escaping @MainActor @Sendable (QuietZoneHeadFollowController) -> Void) {
         observers.add(center, name) { [weak self] _ in
             Task { @MainActor in if let self { action(self) } }
         }

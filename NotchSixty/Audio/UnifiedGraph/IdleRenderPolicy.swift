@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// E23 S5b: Swift's half of the idle render path (design note Q14). The core decides from the live snapshot whether a block of
 /// exact digital silence may be skipped; Swift owns one switch, `n60_graph_set_idle_policy`, and holds it off while an ANC lane
@@ -10,22 +11,18 @@ import Foundation
 /// either runs the generator (a core blocker) or plays program audio (not silence), and an idle block's output equals the
 /// rendered one within 2^-24 (`IdleRenderWiringTests`), so a capture never needs the graph held out of idle.
 enum IdleRenderPolicy {
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var flagOn = false
+    private static let flagOn = Mutex(false)
 
-    static var isEnabled: Bool {
-        lock.lock(); defer { lock.unlock() }
-        return flagOn
-    }
+    static var isEnabled: Bool { flagOn.withLock { $0 } }
 
     @MainActor static func refresh(_ flags: FeatureFlags? = nil) {
         let value = (flags ?? FeatureFlags()).isEnabled(.idleRender)
-        lock.lock(); flagOn = value; lock.unlock()
+        flagOn.withLock { $0 = value }
     }
 
     /// Test seam: sets the launch value directly.
     static func setEnabledForTesting(_ value: Bool) {
-        lock.lock(); flagOn = value; lock.unlock()
+        flagOn.withLock { $0 = value }
     }
 
     /// The value posted to the core. Pure, so a test checks every combination.

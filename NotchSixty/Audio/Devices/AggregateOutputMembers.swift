@@ -51,6 +51,7 @@ enum AggregateOutputMembers {
 
 /// E30 G18, G22: keeps what a set of outputs consists of, read on its own queue, and reads it again when somebody edits one
 /// of the aggregates in Audio MIDI Setup. Control plane only.
+/// `@unchecked Sendable`: every mutable field is touched only on `queue`, and by `deinit`, when nobody else holds it.
 final class AggregateMembersWatcher: @unchecked Sendable {
     typealias Members = [String: [String]]
     typealias Deliver = @MainActor @Sendable (Members) -> Void

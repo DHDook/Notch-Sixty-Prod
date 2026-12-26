@@ -10,7 +10,7 @@ import Foundation
 // - Core Audio's `kAudioDeviceProcessorOverload` notices on the device the measurement IOProc runs on (the calibration
 //   aggregate or the single device), which is where a measurement transport's own missed deadlines show.
 // Nothing here runs on the audio thread: the late-block counters are atomics read under the host's control-plane lock, and
-// the overload listener is a main-queue property listener (`ProcessorOverloadListener`).
+// the overload listener is a property listener that counts on a queue of its own (`ProcessorOverloadListener`).
 
 /// Reads the running graph's late-block counters for a measurement take. `AudioIOEngine` is the production reader.
 @MainActor

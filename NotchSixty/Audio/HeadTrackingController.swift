@@ -103,7 +103,10 @@ protocol HeadPoseSource: AnyObject {
 
 /// Apple-compatible implementation of the vendor-neutral HeadPoseSource boundary.
 /// Core Motion callbacks stay entirely on a private serial OperationQueue.
-final class AppleHeadphoneMotionSource: NSObject, HeadPoseSource {
+/// `@unchecked Sendable`: `referencePose` is touched only on `motionQueue`; `onPose` and `onFailure` are set before `start`
+/// and read only by the updates it begins; `CMHeadphoneMotionManager` is started and stopped by the one owner
+/// (`SpatialHeadTrackingController`), which calls `stop` from its control thread and from its preparation queue.
+final class AppleHeadphoneMotionSource: NSObject, HeadPoseSource, @unchecked Sendable {
     var onPose: ((HeadPoseSample) -> Void)?
     var onFailure: ((Error) -> Void)?
 
@@ -128,7 +131,7 @@ final class AppleHeadphoneMotionSource: NSObject, HeadPoseSource {
         guard manager.isDeviceMotionAvailable else {
             throw HeadTrackingError.motionSourceUnavailable
         }
-        referencePose = nil
+        recenter()  // on `motionQueue`, ahead of the first update
         manager.startDeviceMotionUpdates(to: motionQueue) { [weak self] motion, error in
             guard let self else { return }
             if let error {
@@ -172,7 +175,9 @@ final class AppleHeadphoneMotionSource: NSObject, HeadPoseSource {
 /// Non-realtime coordinator. Sensor smoothing, prediction, angular hysteresis,
 /// HRTF direction lookup and PR57 kernel preparation all happen here, never in
 /// the Core Audio callbacks.
-final class SpatialHeadTrackingController {
+/// `@unchecked Sendable`: `running` and the pose history are touched only on `preparationQueue`; the rest is immutable. The
+/// session calls made there take the session's own graph lock, and `stop` drains the queue before the session goes.
+final class SpatialHeadTrackingController: @unchecked Sendable {
     private let configuration: HeadTrackingConfiguration
     private let asset: BinauralProfileAsset
     private let layout: OutputProgramLayout

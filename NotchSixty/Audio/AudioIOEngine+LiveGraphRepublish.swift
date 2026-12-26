@@ -45,10 +45,11 @@ extension AudioIOEngine {
     /// so the committed state is republished in step while the session that asked for it still runs; only when that fails
     /// too does it show as the engine's last error (the running graph keeps rendering the earlier edit).
     private func deferredGraphReport(for session: AnyObject) -> @Sendable (Error?) -> Void {
-        { [weak self, weak session] error in
+        let owner = MainThreadWeak(session)
+        return { [weak self] error in
             guard error != nil else { return }
             Task { @MainActor in
-                guard let self, let session, self.lifecycle.state == .running,
+                guard let self, let session = owner.value, self.lifecycle.state == .running,
                       self.nChannelTransportSession === session || self.binauralHeadphoneTransportSession === session
                 else { return }
                 do {

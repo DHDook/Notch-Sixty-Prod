@@ -142,7 +142,9 @@ final class DispatchLeaseScheduler: LeaseScheduler {
 
 /// Renews the driver lease every 250 ms and releases it at once on Quit. The driver publishes its device only while a
 /// lease is valid and removes it 2 s after the last write, so a crash leaves macOS on a real output.
-final class DriverLeaseWriter {
+/// `@unchecked Sendable`: `lock` guards every mutable field; `access` is a stateless wrapper of Core Audio property calls and
+/// `scheduler` is used only by `start`.
+final class DriverLeaseWriter: @unchecked Sendable {
     enum StartError: Error, Equatable { case alreadyStarted, firstWriteFailed(OSStatus) }
 
     private let access: any DriverPluginAccess

@@ -2,12 +2,13 @@ import Foundation
 
 /// Where the shadow's weights go: the live feed-forward mailbox in the render kernel
 /// (`AudioIOEngine` conforms). Control plane only; the kernel crossfades to a new set.
+@MainActor
 protocol FeedForwardLiveWeightsSink: AnyObject {
     /// False when the transport has no live filter attached (nothing is stored).
     func setFeedForwardLiveWeights(left: [Float], right: [Float]) -> Bool
 }
 
-extension AudioIOEngine: @preconcurrency FeedForwardLiveWeightsSink {}
+extension AudioIOEngine: FeedForwardLiveWeightsSink {}
 
 /// E4 S25 follow-up: decides when the feed-forward shadow's weights are published to the live
 /// mailbox. Publishing never arms anything: with no arm the kernel stays silent, and arming goes
@@ -44,7 +45,7 @@ struct FeedForwardLiveWeightsFeed: Equatable, Sendable {
         pollsSincePublish = Int.max / 2
     }
 
-    mutating func offer(
+    @MainActor mutating func offer(
         left: [Float], right: [Float], guardState: AdaptiveQuietZoneShadowStatus.Guard,
         sink: any FeedForwardLiveWeightsSink
     ) -> Outcome {

@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// What `AudioIOEngine.replaceHeadphoneDeviceProfileConfiguration` does with a change while audio is running
 /// (E6 S9c, design decisions D1 and D6).
@@ -87,13 +88,9 @@ enum UnifiedGraphLiveHeadphoneTuning {
     /// A peaking section at 0 dB: the engine's unused-section filler (identity up to rounding).
     static let unitySection: [Float] = [0, 1000, 0, 1]
 
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var on = false
+    private static let on = Mutex(false)
 
-    static var isOn: Bool {
-        lock.lock(); defer { lock.unlock() }
-        return on
-    }
+    static var isOn: Bool { on.withLock { $0 } }
 
     @MainActor static func refresh(_ flags: FeatureFlags? = nil) {
         set((flags ?? FeatureFlags()).isEnabled(.headphones))
@@ -101,7 +98,7 @@ enum UnifiedGraphLiveHeadphoneTuning {
 
     /// Tests and `refresh`.
     static func set(_ value: Bool) {
-        lock.lock(); on = value; lock.unlock()
+        on.withLock { $0 = value }
     }
 }
 

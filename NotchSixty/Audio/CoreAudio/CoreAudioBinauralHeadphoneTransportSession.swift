@@ -517,7 +517,7 @@ final class CoreAudioBinauralHeadphoneTransportSession {
                 into: spec, latencyFrames: audioUnitRack.latencyFrames, laneCount: programLayout.roles.count)
         }
         // The head pose is live state of the BINAURAL stage; a new response set must not snap the image back to 0.
-        if let current = host.spec.stages.first(where: { $0.stageId == N60_LSTAGE_BINAURAL }),
+        if let current = host.recordedSpec.stages.first(where: { $0.stageId == N60_LSTAGE_BINAURAL }),
            let index = spec.stages.firstIndex(where: { $0.stageId == N60_LSTAGE_BINAURAL }),
            current.params.count >= 3, spec.stages[index].params.count >= 3 {
             for offset in 0..<3 { spec.stages[index].params[offset] = current.params[offset] }
@@ -630,6 +630,9 @@ final class CoreAudioBinauralHeadphoneTransportSession {
         warmupFrames: UInt32,
         crossfadeFrames: UInt32
     ) throws -> Bool {
+        graphReferenceLock.lock()
+        let bridge = bridge
+        graphReferenceLock.unlock()
         guard let bridge else {
             throw BinauralHeadphoneTransportError.bridgeAllocationFailed
         }
