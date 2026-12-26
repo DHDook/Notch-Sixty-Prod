@@ -104,7 +104,8 @@ protocol HeadPoseSource: AnyObject {
 /// Apple-compatible implementation of the vendor-neutral HeadPoseSource boundary.
 /// Core Motion callbacks stay entirely on a private serial OperationQueue.
 /// `@unchecked Sendable`: `referencePose` is touched only on `motionQueue`; `onPose` and `onFailure` are set before `start`
-/// and read only by the updates it begins; `CMHeadphoneMotionManager` is started and stopped by the one owner.
+/// and read only by the updates it begins; `CMHeadphoneMotionManager` is started and stopped by the one owner
+/// (`SpatialHeadTrackingController`), which calls `stop` from its control thread and from its preparation queue.
 final class AppleHeadphoneMotionSource: NSObject, HeadPoseSource, @unchecked Sendable {
     var onPose: ((HeadPoseSample) -> Void)?
     var onFailure: ((Error) -> Void)?
