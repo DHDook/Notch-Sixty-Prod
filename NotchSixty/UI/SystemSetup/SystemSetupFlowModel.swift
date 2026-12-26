@@ -534,7 +534,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         guard let saved = sessions.load(key: sessionKey)?.flow, saved.phase == .running else { return nil }
         sessions.delete(key: sessionKey)
         discardKeptMeasurements()
-        if let snapshot = saved.snapshot { restoreFailure = restore(snapshot) }
+        if let snapshot = saved.snapshot { restoreFailure = restore(snapshot, byEarTrims: saved.choices.byEarTrims) }
         return "Your unfinished \(saved.preset == .simple ? "simple" : "full") setup was set aside."
     }
 
@@ -667,6 +667,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             arrangement, base: base, topologyPreset: topologyPreset, profiles: profiles, engine: engine,
             allowsOutputGroups: outputGroupsEnabled)
         settingsBeforeAlignment = nil  // of the speakers before these
+        try writeByEarRoutingTrims()  // E38 S53: the applier leaves one device's routing as it is
     }
 
     /// Forgets a group trial whose settings are gone from the engine.
@@ -2297,11 +2298,12 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     var restoreOverride: ((PlaybackSystemState) -> String?)?
 
     /// Puts the settings from before the flow back. Returns why that failed, or nil.
-    private func restore(_ snapshot: PlaybackSystemState) -> String? {
+    private func restore(_ snapshot: PlaybackSystemState, byEarTrims: [SystemSetupByEarTrim]? = nil) -> String? {
         if let restoreOverride { return restoreOverride(snapshot) }
         forgetTrialValues(keepsCorrection: false)  // the trial is over; its Revert values belong to it
+        let trims = byEarTrims ?? flow.choices.byEarTrims ?? []
         if let startingSystem, profiles.selectedSystemProfileID != startingSystem.id {
-            return storeEarlierSettings(snapshot, for: startingSystem)
+            return storeEarlierSettings(snapshot, for: startingSystem, byEarTrims: trims)
         }
         // E38 S52 (G201): by-ear trims go back while the layout plays. Another layout needs playback stopped, with its
         // fade; it stays stopped, so nothing starts on speakers the user did not start.
@@ -2320,6 +2322,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             try profiles.replaceSelectedSystemRoomCorrection(
                 snapshot.roomCorrection, calibrationSummary: snapshot.roomCorrectionCalibration)
             try profiles.putBackSetupRecords(from: snapshot)
+            try restoreByEarRoutingTrims(trims)
             guard stops else { return nil }
             earlierSettingsAreBack = true
             return "Playback was stopped so that your earlier speakers could be put back. Press Start to play."

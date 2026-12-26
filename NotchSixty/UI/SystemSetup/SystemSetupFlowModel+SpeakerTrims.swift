@@ -3,23 +3,28 @@ import Foundation
 // E38 S51 (G120): Levels by ear for layouts of three or more channels on one output device. The trims are the speakers'
 // own in the output device profile, read from what plays and written through the profile controller; there is no second
 // store. Swift only gathers the choices.
+// E38 S53 (G202): on a group of devices or an output with an active crossover the trims are the routing's. One nudge
+// moves every driver of a speaker by the same amount, so its balance, crossover, limiters and power limits stay.
 
 struct SystemSetupSpeakerTrim: Equatable, Identifiable {
     var lane: Int
     var role: OutputProgramRole
+    /// What plays now; for a speaker with several drivers, the loudest driver's trim.
     var trimDB: Double
+    var range: ClosedRange<Double> = SemanticSpeakerCalibration.trimRangeDB
 
     var id: Int { lane }
-    var canLower: Bool { trimDB > SemanticSpeakerCalibration.trimRangeDB.lowerBound }
-    var canRaise: Bool { trimDB < SemanticSpeakerCalibration.trimRangeDB.upperBound }
+    var canLower: Bool { trimDB > range.lowerBound }
+    var canRaise: Bool { trimDB < range.upperBound }
 }
 
 extension SystemSetupFlowModel {
     /// Every speaker whose trim can be set by ear, in lane order, with the trim that plays now. Empty for a two-channel
-    /// pair (it has its own trims), an output of several devices and an active crossover.
+    /// pair without a routing (it has its own trims).
     var speakersToTrim: [SystemSetupSpeakerTrim] {
-        guard preset == .simple, !simpleCanTrim, engine.speakerRoutingConfiguration?.enabled != true,
-              arrangement?.outputs.group.isSingleDevice != false,
+        guard preset == .simple else { return [] }
+        if let routing = playingRouting { return routedSpeakersToTrim(routing) }
+        guard !simpleCanTrim, arrangement?.outputs.group.isSingleDevice != false,
               let profile = engine.outputDeviceProfileConfiguration, profile.enabled else { return [] }
         return profile.programLayout.roles.enumerated().compactMap { lane, role in
             guard role != .lowFrequencyEffects,
@@ -28,27 +33,128 @@ extension SystemSetupFlowModel {
         }
     }
 
-    /// Nudges one speaker's trim by `deltaDB` inside the calibration range. It plays at once, also while the tone does.
-    func nudgeSpeakerTrim(_ role: OutputProgramRole, byDB deltaDB: Double) {
-        guard !isChangingSetup, let speaker = speakersToTrim.first(where: { $0.role == role }),
-              var profile = engine.outputDeviceProfileConfiguration,
-              let index = profile.speakerAssignments.firstIndex(where: { $0.role == role }) else { return }
+    /// The routing that owns the outputs: a group of devices or an active crossover.
+    private var playingRouting: SpeakerRoutingConfiguration? {
+        engine.speakerRoutingConfiguration.flatMap { $0.enabled ? $0 : nil }
+    }
+
+    /// A speaker is turned up no further than 0 dB, or where it already is when that is higher. Down it goes to -24 dB, and
+    /// never so far that a driver with less level than the others would leave the routing's range.
+    private func routedSpeakersToTrim(_ routing: SpeakerRoutingConfiguration) -> [SystemSetupSpeakerTrim] {
         let range = SemanticSpeakerCalibration.trimRangeDB
-        let wanted = min(max(speaker.trimDB + deltaDB, range.lowerBound), range.upperBound)
+        return engine.routedProgramLayout.roles.enumerated().compactMap { lane, role in
+            guard role != .lowFrequencyEffects else { return nil }
+            let trims = routing.speakers.filter { $0.source == .program(lane) }.flatMap(\.ways).map(\.trimDB)
+            guard let highest = trims.max(), let lowest = trims.min() else { return nil }
+            let floor = max(min(highest, range.lowerBound), RoutedWay.trimRangeDB.lowerBound + highest - lowest)
+            return SystemSetupSpeakerTrim(
+                lane: lane, role: role, trimDB: highest, range: floor...max(highest, range.upperBound))
+        }
+    }
+
+    /// Nudges one speaker's trim by `deltaDB` inside its range. It plays at once, also while the tone does.
+    func nudgeSpeakerTrim(_ role: OutputProgramRole, byDB deltaDB: Double) {
+        guard !isChangingSetup, let speaker = speakersToTrim.first(where: { $0.role == role }) else { return }
+        let wanted = min(max(speaker.trimDB + deltaDB, speaker.range.lowerBound), speaker.range.upperBound)
         guard wanted != speaker.trimDB else { return }
-        profile.speakerAssignments[index].calibration = profile.speakerAssignments[index].calibration ?? .init()
-        profile.speakerAssignments[index].calibration?.trimDB = wanted
         do {
             try requireOwnSystem()
-            try profiles.replaceSelectedSystemOutputDeviceProfile(profile)
             var kept = flow.choices.byEarTrims ?? []
-            kept.removeAll { $0.role == role }
-            kept.append(.init(role: role, destination: profile.speakerAssignments[index].destination, trimDB: wanted))
+            if var routing = playingRouting {
+                let earlier = kept.filter { $0.isRoutedWay == true && $0.role == role }
+                kept.removeAll { $0.isRoutedWay == true && $0.role == role }
+                for s in routing.speakers.indices where routing.speakers[s].source == .program(speaker.lane) {
+                    for w in routing.speakers[s].ways.indices {
+                        let before = routing.speakers[s].ways[w]
+                        routing.speakers[s].ways[w].trimDB += wanted - speaker.trimDB
+                        let way = routing.speakers[s].ways[w]
+                        // What Close and Cancel put back: the level before the run first moved this driver, unless it
+                        // was changed elsewhere since.
+                        let mine = earlier.first { $0.driver == Self.driver(before) && $0.trimDB == before.trimDB }
+                        kept.append(.init(
+                            role: role, destination: way.endpoint, trimDB: way.trimDB, isRoutedWay: true,
+                            driver: Self.driver(before), earlierDB: mine?.earlierDB ?? before.trimDB))
+                    }
+                }
+                try profiles.replaceSelectedSystemSpeakerRouting(routing)
+            } else {
+                guard var profile = engine.outputDeviceProfileConfiguration,
+                      let index = profile.speakerAssignments.firstIndex(where: { $0.role == role }) else { return }
+                profile.speakerAssignments[index].calibration = profile.speakerAssignments[index].calibration ?? .init()
+                profile.speakerAssignments[index].calibration?.trimDB = wanted
+                try profiles.replaceSelectedSystemOutputDeviceProfile(profile)
+                kept.removeAll { $0.isRoutedWay != true && $0.role == role }
+                kept.append(.init(role: role, destination: profile.speakerAssignments[index].destination, trimDB: wanted))
+            }
             flow.choices.byEarTrims = kept
             persistSession()  // a run resumed after a crash puts these trims back
             message = nil
             if level.target == .lane(speaker.lane) { republishNoise() }
         } catch { message = error.localizedDescription }
+    }
+
+    /// `routing` with the run's by-ear trims on the drivers that are still at the same output and at the level Close put
+    /// back; a driver changed elsewhere keeps its level. nil when nothing changes. A measured alignment is newer than the
+    /// trims and is left alone, and so is a run that became a full setup (G231).
+    func puttingBackByEarRoutingTrims(
+        _ routing: SpeakerRoutingConfiguration, layout: OutputProgramLayout
+    ) -> SpeakerRoutingConfiguration? {
+        guard preset == .simple, routing.enabled, !flow.choices.alignmentApplied else { return nil }
+        let trims = (flow.choices.byEarTrims ?? []).filter { $0.isRoutedWay == true }
+        var updated = routing
+        Self.forEachWay(of: &updated, layout: layout) { role, way in
+            guard let trim = trims.first(where: {
+                $0.role == role && $0.destination == way.endpoint && $0.driver == Self.driver(way)
+            }), way.trimDB == trim.earlierDB else { return }
+            way.trimDB = trim.trimDB
+        }
+        return updated == routing ? nil : updated
+    }
+
+    /// Writes the run's by-ear trims on the routing that plays, when they are not on it.
+    func writeByEarRoutingTrims() throws {
+        guard let routing = playingRouting,
+              let trimmed = puttingBackByEarRoutingTrims(routing, layout: engine.routedProgramLayout) else { return }
+        try profiles.replaceSelectedSystemSpeakerRouting(trimmed)
+    }
+
+    /// Close and Cancel: each driver that still has the level a nudge gave it gets the level from before, also when its
+    /// outputs were exchanged since. Anything else in the routing stays as it is.
+    static func undoingByEarRoutingTrims(
+        _ routing: SpeakerRoutingConfiguration, layout: OutputProgramLayout, trims: [SystemSetupByEarTrim]
+    ) -> SpeakerRoutingConfiguration {
+        let routed = trims.filter { $0.isRoutedWay == true }
+        var updated = routing
+        forEachWay(of: &updated, layout: layout) { role, way in
+            let mine = routed.filter { $0.role == role && $0.driver == driver(way) && $0.trimDB == way.trimDB }
+            guard let trim = mine.first(where: { $0.destination == way.endpoint }) ?? mine.first,
+                  let earlier = trim.earlierDB else { return }
+            way.trimDB = earlier
+        }
+        return updated
+    }
+
+    func restoreByEarRoutingTrims(_ trims: [SystemSetupByEarTrim]) throws {
+        guard let routing = playingRouting else { return }
+        let updated = Self.undoingByEarRoutingTrims(routing, layout: engine.routedProgramLayout, trims: trims)
+        if updated != routing { try profiles.replaceSelectedSystemSpeakerRouting(updated) }
+    }
+
+    /// Which driver of its speaker a way is, whatever it is wired to or wherever it is crossed over.
+    private static func driver(_ way: RoutedWay) -> String {
+        "\(way.name)|\(way.role?.rawValue ?? "")|\(way.highPass != nil)|\(way.lowPass != nil)"
+    }
+
+    /// Every driver of every program speaker, with the speaker's role.
+    private static func forEachWay(
+        of routing: inout SpeakerRoutingConfiguration, layout: OutputProgramLayout,
+        _ body: (OutputProgramRole, inout RoutedWay) -> Void
+    ) {
+        for s in routing.speakers.indices {
+            let source = routing.speakers[s].source
+            guard source.kind == .program, layout.roles.indices.contains(source.index) else { continue }
+            for w in routing.speakers[s].ways.indices { body(layout.roles[source.index], &routing.speakers[s].ways[w]) }
+        }
     }
 
     /// The pair's trim is in the arrangement; this notes what was set by ear, so that putting the speakers back after
@@ -57,7 +163,7 @@ extension SystemSetupFlowModel {
         guard let uid = arrangement?.outputs.deviceUID else { return }
         let role: OutputProgramRole = side == .left ? .frontLeft : .frontRight
         var kept = flow.choices.byEarTrims ?? []
-        kept.removeAll { $0.role == role }
+        kept.removeAll { $0.isRoutedWay != true && $0.role == role }
         kept.append(.init(role: role, destination: .init(deviceUID: uid, channelIndex: side == .left ? 0 : 1), trimDB: trimDB))
         flow.choices.byEarTrims = kept
         persistSession()
@@ -65,11 +171,11 @@ extension SystemSetupFlowModel {
 
     /// `arrangement` with the run's by-ear trims on its two-channel pair; nil when nothing changes.
     func puttingBackByEarPairTrims(_ arrangement: SystemArrangement) -> SystemArrangement? {
-        guard !flow.choices.alignmentApplied, arrangement.outputs.group.isSingleDevice,
+        guard preset == .simple, !flow.choices.alignmentApplied, arrangement.outputs.group.isSingleDevice,
               arrangement.outputs.channelsInUse == 2, let trims = flow.choices.byEarTrims else { return nil }
         var alignment = arrangement.stereoAlignment ?? StereoBassAlignment()
         let range = SpeakerFeedCalibration.trimRangeDB  // narrower than a wide layout's, whose front pair can carry over
-        for trim in trims where trim.destination.deviceUID == arrangement.outputs.deviceUID {
+        for trim in trims where trim.isRoutedWay != true && trim.destination.deviceUID == arrangement.outputs.deviceUID {
             let wanted = min(max(trim.trimDB, range.lowerBound), range.upperBound)
             if trim.role == .frontLeft, trim.destination.channelIndex == 0 { alignment.left.trimDB = wanted }
             if trim.role == .frontRight, trim.destination.channelIndex == 1 { alignment.right.trimDB = wanted }
@@ -87,9 +193,11 @@ extension SystemSetupFlowModel {
         let before = Self.storedTrims(snapshot)
         var trims = flow.choices.byEarTrims ?? []
         for live in Self.storedTrims(profiles.captureSystemState()) {
-            let earlier = before.first { $0.role == live.role && $0.destination == live.destination }
-            guard live.trimDB != earlier?.trimDB ?? 0 else { continue }
-            trims.removeAll { $0.role == live.role && $0.destination == live.destination }
+            func same(_ other: SystemSetupByEarTrim) -> Bool {
+                other.role == live.role && other.destination == live.destination && other.isRoutedWay == nil
+            }
+            guard live.trimDB != before.first(where: same)?.trimDB ?? 0 else { continue }
+            trims.removeAll(where: same)
             trims.append(live)
         }
         guard trims != flow.choices.byEarTrims ?? [] else { return }
@@ -97,7 +205,9 @@ extension SystemSetupFlowModel {
         if let arrangement, let updated = puttingBackByEarPairTrims(arrangement) { flow.choices.arrangement = updated }
     }
 
+    /// None for a routing: its by-ear trims compare each driver's own level and need no rebasing.
     private static func storedTrims(_ state: PlaybackSystemState) -> [SystemSetupByEarTrim] {
+        if state.speakerRouting?.enabled == true { return [] }
         if let profile = state.outputDeviceProfile, profile.enabled {
             return profile.speakerAssignments.map {
                 SystemSetupByEarTrim(role: $0.role, destination: $0.destination, trimDB: $0.calibration?.trimDB ?? 0)
@@ -124,16 +234,17 @@ extension SystemSetupFlowModel {
     }
 
     /// What the by-ear tone is lowered by. In a wide layout the graph adds the tone after the speaker's trim, so without
-    /// this a nudge would change the music and not the tone. A two-channel pair trims after the tone.
+    /// this a nudge would change the music and not the tone. A two-channel pair and a routing trim after the tone.
     var byEarToneTrimDB: Double {
-        guard case .lane(let lane) = level.target else { return 0 }
+        guard case .lane(let lane) = level.target, playingRouting == nil else { return 0 }
         return speakersToTrim.first { $0.lane == lane }?.trimDB ?? 0
     }
 
     /// `profile` with the run's by-ear trims on the speakers that are still at the same output; nil when nothing changes.
     /// A measured alignment is newer than they are and is left alone.
     func puttingBackByEarTrims(_ profile: OutputDeviceProfileConfiguration) -> OutputDeviceProfileConfiguration? {
-        guard profile.enabled, !flow.choices.alignmentApplied, let trims = flow.choices.byEarTrims else { return nil }
+        guard preset == .simple, profile.enabled, !flow.choices.alignmentApplied, let all = flow.choices.byEarTrims else { return nil }
+        let trims = all.filter { $0.isRoutedWay != true }
         var updated = profile
         for index in updated.speakerAssignments.indices {
             let speaker = updated.speakerAssignments[index]
@@ -162,7 +273,7 @@ extension SystemSetupFlowModel {
             let profile = compiled.state.outputDeviceProfile.map { puttingBackByEarTrims($0) ?? $0 }
             let now = profiles.captureSystemState()
             if now.outputDeviceProfile == profile, now.bassManagement == compiled.state.bassManagement,
-               now.systemArrangement == arrangement { return }
+               now.systemArrangement == arrangement { return try writeByEarRoutingTrims() }
             // Close left `base` in place. Anything but a trim that differs from it was changed on another page, and is not
             // overwritten without a press of Next.
             if Self.untrimmed(now) != Self.untrimmed(base) {

@@ -46,7 +46,7 @@ struct SystemSetupLevelsByEarStep: View {
             Text("Play a quiet tone on each speaker and nudge a speaker's trim until they sound equally loud from your seat. The tone stays between \(Int(SystemSetupLevelPlan.byEarFloorDB)) and \(Int(SystemSetupLevelPlan.ceilingDB)) \(SystemSetupTerm.dBFS.technicalName). Skip this if you would rather not.")
                 .font(DesignType.label.font).foregroundStyle(.secondary)
             if let reference = trims.first {
-                Text("Compare each speaker with \(reference.role.displayName). Trims only turn a speaker down: when one sounds quieter, lower the louder ones to match it.")
+                Text("Compare each speaker with \(reference.role.displayName). Trims turn a speaker down: when one sounds quieter, lower the louder ones to match it.")
                     .font(DesignType.label.font).foregroundStyle(.secondary)
                 Grid(alignment: .leading, horizontalSpacing: DesignSpacing.m.pt, verticalSpacing: DesignSpacing.s.pt) {
                     ForEach(model.noiseChannels, id: \.index) { channel in
