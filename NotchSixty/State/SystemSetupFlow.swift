@@ -99,8 +99,8 @@ struct SystemSetupChoices: Codable, Equatable, Sendable {
     /// E39 S6i: the question the user confirmed for the speakers in use, so a resumed setup puts them back without asking
     /// again. Another question by then goes back to the Speakers step.
     var confirmedLowering: HighPassLowering?
-    /// E38 S51: the trims set by ear on a wide layout, so they survive the Speakers step being applied again and a run
-    /// closed to continue later. The system's output device profile is where they are stored and play from.
+    /// E38 S51: the trims set by ear, so they survive the Speakers step being applied again and a run closed to continue
+    /// later. They are stored and play from the system's output device profile, or its routing (E38 S53).
     var byEarTrims: [SystemSetupByEarTrim]?
 }
 
@@ -108,6 +108,11 @@ struct SystemSetupByEarTrim: Codable, Equatable, Sendable {
     var role: OutputProgramRole
     var destination: PhysicalOutputEndpoint
     var trimDB: Double
+    /// E38 S53: the trim of one driver in the routing (a group of devices or an active crossover).
+    var isRoutedWay: Bool?
+    /// A routed driver: which one it is, and its level before the run first moved it.
+    var driver: String?
+    var earlierDB: Double?
 }
 
 // MARK: - Refusals

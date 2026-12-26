@@ -227,7 +227,7 @@ extension SystemSetupFlowModel {
             target.outputDeviceProfile = .captured(trimmed)
         }
         // G199: the pair's trims too; the levels kept from what plays are the earlier ones after a Close.
-        if group == nil, (target.outputDeviceProfile.value ?? nil) == nil,
+        if group == nil, (target.outputDeviceProfile.value ?? nil) == nil, (target.routing.value ?? nil)?.enabled != true,
            let trimmed = puttingBackByEarPairTrims(speakers.arrangement) {
             speakers.arrangement = trimmed
             target.arrangement = .captured(trimmed)
@@ -235,6 +235,11 @@ extension SystemSetupFlowModel {
                 (feeds.left.trimDB, feeds.right.trimDB) = (trims.left.trimDB, trims.right.trimDB)
                 target.stereoAlignment = .captured(feeds)
             }
+        }
+        // E38 S53: and the drivers of a group or an active crossover, for the same reason.
+        if let routing = target.routing.value ?? nil,
+           let trimmed = puttingBackByEarRoutingTrims(routing, layout: speakers.arrangement.layout) {
+            target.routing = .captured(trimmed)
         }
         let routing = target.routing.value ?? nil
 

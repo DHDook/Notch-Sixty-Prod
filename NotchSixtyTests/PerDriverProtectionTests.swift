@@ -183,6 +183,19 @@ final class PerDriverProtectionTests: XCTestCase {
         }
     }
 
+    /// E38 S53 (G266): a limiter on one lane and a power limit on a later one used to leave the stages out of position,
+    /// and the core refused the whole graph, so nothing played.
+    func testEveryLaneKeepsBothItsLimiterAndItsPowerLimitAtEveryRate() throws {
+        let power = RoutingPowerLimit(levelDB: -20, timeConstantMilliseconds: 100)
+        for rate in Self.rates {
+            let spec = try routed(rate: rate, limiter: RoutedWay.defaultLimiter(role: .tweeter), power: power).makeSpec()
+            XCTAssertEqual(spec.stages.filter { $0.kind == N60_STAGE_THERMAL_LIMIT.rawValue }.count, 2, "at \(rate)")
+            XCTAssertGreaterThanOrEqual(spec.stages.filter { $0.kind == N60_STAGE_PROTECTION.rawValue }.count, 2, "at \(rate)")
+            let out = try render(try UnifiedGraphHost(spec: spec), rate: rate, seconds: 1.6, amp: 0.5)
+            XCTAssertEqual(settledRMSDB(out[2]), -20, accuracy: 0.6, "plays, held at the power limit at \(rate)")
+        }
+    }
+
     func testPowerLimitHoldsItsLevelAndIsAbsentWhenOff() throws {
         let power = RoutingPowerLimit(levelDB: -20, timeConstantMilliseconds: 100)
         for rate in Self.rates {

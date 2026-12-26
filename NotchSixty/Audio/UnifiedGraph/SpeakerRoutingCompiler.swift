@@ -337,7 +337,7 @@ extension UnifiedGraphConfiguration {
         for output in routing.outputs {
             let id = UInt32(output.lane)
             if let x = output.crossover {
-                guard (-60.0...24.0).contains(x.trimDB) else { throw UnifiedGraphError.invalidConfiguration("way trim") }
+                guard RoutedWay.trimRangeDB.contains(x.trimDB) else { throw UnifiedGraphError.invalidConfiguration("way trim") }
                 let eq = try Self.peqParameters(x.eq)
                 let p: [Float] = filter(x.highPass) + filter(x.lowPass)
                     + [Float(x.trimDB), x.polarityInverted ? 1 : 0,
@@ -387,6 +387,9 @@ extension UnifiedGraphConfiguration {
                     kind: N60_STAGE_THERMAL_LIMIT.rawValue, stageId: Self.thermalLimitStageBase + id, laneA: id,
                     params: [Float(limit.levelDB), Float(limit.timeConstantMilliseconds)]))
             }
+        }
+        // A second pass: the core refuses stages out of position, so every lane's power limit comes before any limiter.
+        for output in routing.outputs {
             guard let protection = output.protection else { continue }
             let id = UInt32(output.lane)
             // E9 S5c (G16): a routed output keeps its own limiter, but with output protection on its ceiling never exceeds the
