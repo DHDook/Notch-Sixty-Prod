@@ -575,6 +575,7 @@ struct SystemSetupSessionStore: Sendable {
             before.played = before.played?.map(\.numberingLanesWithLFE)
             session.before = before
         }
+        if let snapshot = session.parked?.snapshot { session.parked?.rebase(on: snapshot.numberingLanesWithLFE) }
         return session
     }
 

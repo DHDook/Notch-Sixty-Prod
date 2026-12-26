@@ -53,8 +53,11 @@ final class E39SetupChangePagesTests: XCTestCase {
     private final class Volume: MasterVolumeDeviceControlling {
         var onExternalChange: (() -> Void)?
         var muted: Set<AudioDeviceID> = []
+        /// false: a device with no volume or mute control of its own.
+        var hardware = true
         func inspect(deviceID: AudioDeviceID) throws -> MasterVolumeDeviceSnapshot {
-            MasterVolumeDeviceSnapshot(
+            guard hardware else { return MasterVolumeDeviceSnapshot(capabilities: .softwareOnly, level: nil, muted: nil) }
+            return MasterVolumeDeviceSnapshot(
                 capabilities: MasterVolumeDeviceCapabilities(
                     volumeReadable: true, volumeWritable: true, muteReadable: true, muteWritable: true),
                 level: 0.7, muted: muted.contains(deviceID))
@@ -438,6 +441,8 @@ final class E39SetupChangePagesTests: XCTestCase {
     /// A leader that drives no speaker gives only the clock (G119): the group plays, one device is refused as before.
     func testAGroupWhoseLeaderDrivesNoSpeakerPlays() async throws {
         let app = try launch()
+        app.volume.hardware = false
+        try app.engine.syncMasterVolumeMonitorToSelectedOutput()
         var pair = Self.pair()
         pair.speakers[0].ways[0].endpoint = Self.ep("other", 1)
         var state = SpeakerSetupState()
@@ -448,6 +453,20 @@ final class E39SetupChangePagesTests: XCTestCase {
         try app.engine.start()
         XCTAssertTrue(app.playing)
         XCTAssertEqual(app.engine.routeConfiguration.selectedOutputUID, "dac")
+        // The app's own gain carries Volume and Mute, so they reach the speakers on the other device.
+        var mute = app.engine.masterVolumeConfiguration
+        mute.muted = true
+        try app.engine.applyMasterVolumeConfiguration(mute, writeDevice: true)
+        XCTAssertEqual(app.engine.currentMasterSoftwareGain, 0)
+
+        // A leader with its own volume or mute would take them for itself, so the start says so.
+        app.engine.stop()
+        app.volume.hardware = true
+        try app.engine.syncMasterVolumeMonitorToSelectedOutput()
+        XCTAssertThrowsError(try app.engine.start()) { error in
+            XCTAssertTrue(error.localizedDescription.contains("The dac drives no speaker"), error.localizedDescription)
+        }
+        XCTAssertFalse(app.playing)
 
         let single = try launch()
         try single.engine.replaceSpeakerRoutingConfiguration(pair)

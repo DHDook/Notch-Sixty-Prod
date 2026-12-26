@@ -590,8 +590,27 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
         saved.system.bassManagement.enabled = compiled.bassManagementEnabled
         store.add(saved)
         _ = try snapshots.restore(saved.id)
+        var ignored: AuditionOverride?
         XCTAssertEqual(rig.engine.speakerRoutingConfiguration, routing)
         XCTAssertEqual(rig.profiles.selectedSystemProfile?.state.speakerRouting, routing)
+
+        // Compared without restoring, it is read in the same numbers.
+        let context = SystemAuditionContext(
+            running: try XCTUnwrap(rig.profiles.selectedSystemProfile?.state), speakerRouting: routing,
+            programLanes: 6, subwoofers: 1, refusal: nil)
+        let side = SnapshotSideEligibility.reason(
+            saved, context: context, outputUID: saved.outputDeviceUID, rack: saved.content.audioUnitRack,
+            resolve: { _ in nil }, override: &ignored)
+        XCTAssertNil(side)
+
+        // A run that waits for a device keeps its own snapshot, read in today's numbers too.
+        var state = saved.system
+        state.speakerRouting = old
+        var waiting = SystemSetupFlow()
+        waiting.rebase(on: state)
+        let sessions = SystemSetupSessionStore(directory: rig.root.appendingPathComponent("parked"))
+        try sessions.save(SystemSetupSession(playbackSystemKey: "wide", updatedAt: Date(), flow: waiting, parked: waiting))
+        XCTAssertEqual(sessions.load(key: "wide")?.parked?.snapshot?.speakerRouting, routing)
     }
 
     /// A file imported while a wide layout is edited keeps that layout; its lanes were read by it.

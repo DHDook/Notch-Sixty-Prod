@@ -195,6 +195,11 @@ extension AudioIOEngine {
             bassManagementEnabled: routing.subwooferSourceCount > 0,
             allowsSilentReference: activeOutputGroup != nil  // the leader may only give the clock (E39 S6c, G119)
         )
+        // Volume and Mute act on the selected output: a silent leader that has its own would keep them from the speakers.
+        if !routing.outputEndpoints.contains(where: { $0.deviceUID == output.uid }),
+           masterVolumeCapabilities.controlMode == .device || masterVolumeCapabilities.usesDeviceMute {
+            throw OutputDeviceProfileError.silentLeaderHasOwnVolume(output.name)
+        }
         let renderGraph = try LiveNChannelRenderGraphCompiler.makeGraphStorage(
             routePlan: routePlan,
             sampleRate: output.nominalSampleRate,
