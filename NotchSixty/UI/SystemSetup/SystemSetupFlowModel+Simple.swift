@@ -63,8 +63,12 @@ extension SystemSetupFlowModel {
     func raiseByEarTone() { raiseLevel() }
     func lowerByEarTone() { lowerByEarLevel() }
 
-    /// Whether the left and right trim nudge is available: a two-channel pair carries per-feed trims.
-    var simpleCanTrim: Bool { SystemSetupAdaptiveSteps.isFeedSession(arrangement, outputGroups: outputGroupsEnabled) }
+    /// Whether the left and right trim nudge is available: a two-channel pair carries per-feed trims. With an active
+    /// crossover the pair's trims do not play, so the speakers' rows of the routing show instead (E38 S53).
+    var simpleCanTrim: Bool {
+        engine.speakerRoutingConfiguration?.enabled != true
+            && SystemSetupAdaptiveSteps.isFeedSession(arrangement, outputGroups: outputGroupsEnabled)
+    }
 
     func simpleTrimDB(_ side: SpeakerFeedRow.Side) -> Double {
         let alignment = arrangement?.stereoAlignment ?? StereoBassAlignment()

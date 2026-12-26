@@ -127,6 +127,8 @@ struct RoutedWay: Identifiable, Codable, Equatable, Sendable {
     var realisation: RoutingRealisation = .iir
     var eq: [RoutingEQSection] = []
     var trimDB: Double = 0
+    /// What the compiler accepts for `trimDB`.
+    static let trimRangeDB: ClosedRange<Double> = -60...24
     var polarityInverted = false
     /// User delay for this driver, on top of the latency alignment the compiler adds.
     var delayMilliseconds: Double = 0

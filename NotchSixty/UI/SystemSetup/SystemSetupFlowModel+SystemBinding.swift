@@ -108,7 +108,10 @@ extension SystemSetupFlowModel {
     /// Cancel or Close while another system plays: the run's own system gets the parts a setup writes back from
     /// `snapshot`, in its stored state only. Returns what remains to be done when that fails, or nil. A deleted system has
     /// nothing to put back.
-    func storeEarlierSettings(_ snapshot: PlaybackSystemState, for system: StartingSystem, before: SystemSetupEarlierSetup? = nil) -> String? {
+    func storeEarlierSettings(
+        _ snapshot: PlaybackSystemState, for system: StartingSystem, before: SystemSetupEarlierSetup? = nil,
+        byEarTrims: [SystemSetupByEarTrim] = []
+    ) -> String? {
         guard let id = system.id, let stored = profiles.systemProfiles.first(where: { $0.id == id })?.state else { return nil }
         var state = stored
         state.outputDeviceProfile = snapshot.outputDeviceProfile
@@ -124,6 +127,10 @@ extension SystemSetupFlowModel {
             if let own = before.stored { state.takeSetup(from: own) }
         }
         state.takeSetupRecords(from: snapshot)  // G109
+        if let routing = state.speakerRouting {  // E38 S53: by-ear trims of a crossover's drivers go back too
+            state.speakerRouting = Self.undoingByEarRoutingTrims(
+                routing, layout: state.outputDeviceProfile?.programLayout ?? .stereo, trims: byEarTrims)
+        }
         do {
             try profiles.storeSystemState(state, for: id, keepOnFailure: false)
             return nil
