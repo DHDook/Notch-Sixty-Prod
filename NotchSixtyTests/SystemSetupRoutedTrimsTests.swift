@@ -334,7 +334,7 @@ final class SystemSetupRoutedTrimsTests: XCTestCase {
         let rig = try rig()
         defer { rig.tearDown() }
         var wide = try XCTUnwrap(rig.engine.speakerRoutingConfiguration)
-        wide.programLayout = .fivePointOne
+        wide.programLayout = .fiveOne
         wide.speakers[1].source.index = 2
         let way = wide.speakers[1].ways[0]
         let record = SystemSetupByEarTrim(
