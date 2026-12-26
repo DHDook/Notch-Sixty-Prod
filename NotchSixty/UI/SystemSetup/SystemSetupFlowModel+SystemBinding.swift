@@ -128,8 +128,11 @@ extension SystemSetupFlowModel {
         }
         state.takeSetupRecords(from: snapshot)  // G109
         if let routing = state.speakerRouting {  // E38 S53: by-ear trims of a crossover's drivers go back too
+            // E38 S54 (G235): a routing's lanes are numbered by the layout of the profile it was stored with, which for the
+            // run's own routing is not the earlier profile just put into `state`.
+            let numbered = routing == stored.speakerRouting ? stored.outputDeviceProfile : snapshot.outputDeviceProfile
             state.speakerRouting = Self.undoingByEarRoutingTrims(
-                routing, layout: state.outputDeviceProfile?.programLayout ?? .stereo, trims: byEarTrims)
+                routing, layout: numbered.flatMap { $0.enabled ? $0.programLayout : nil } ?? .stereo, trims: byEarTrims)
         }
         do {
             try profiles.storeSystemState(state, for: id, keepOnFailure: false)

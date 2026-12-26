@@ -2282,6 +2282,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         // E38 S52 (G201): by-ear trims go back while the layout plays. Another layout needs playback stopped, with its
         // fade; it stays stopped, so nothing starts on speakers the user did not start.
         earlierSettingsAreBack = false
+        let runLayout = byEarRunLayout  // E38 S54 (G235): read before the earlier profile is put back
         let live = engine.takesLiveSpeakerTrims(from: snapshot.outputDeviceProfile)
         // Processing off holds the output silent: it stays held (the profile write rebuilds the hold), never stopped.
         let stops = !live && engine.transportActive && !engine.processingOffHoldBuilt
@@ -2296,7 +2297,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             try profiles.replaceSelectedSystemRoomCorrection(
                 snapshot.roomCorrection, calibrationSummary: snapshot.roomCorrectionCalibration)
             try profiles.putBackSetupRecords(from: snapshot)
-            try restoreByEarRoutingTrims(trims)
+            try restoreByEarRoutingTrims(trims, layout: runLayout)
             guard stops else { return nil }
             earlierSettingsAreBack = true
             return "Playback was stopped so that your earlier speakers could be put back. Press Start to play."

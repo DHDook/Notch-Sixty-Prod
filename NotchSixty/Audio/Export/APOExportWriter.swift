@@ -213,7 +213,8 @@ enum APOExportWriter {
                 if covered != 0 && covered != group.count { return nil }
                 if covered == 0 && !group.contains(lane) && applies(stage, lane: lane) { return nil }
                 if covered == group.count, stage.kind != N60_STAGE_GAIN.rawValue, stage.kind != N60_STAGE_OUTPUT_GAIN.rawValue,
-                   stage.kind != N60_STAGE_PEQ.rawValue, stage.kind != N60_STAGE_DELAY.rawValue, stage.kind != N60_STAGE_LANE_DELAY.rawValue {
+                   stage.kind != N60_STAGE_PEQ.rawValue, stage.kind != N60_STAGE_DELAY.rawValue, stage.kind != N60_STAGE_LANE_DELAY.rawValue,
+                   stage.kind != N60_STAGE_SOURCE_DELAY.rawValue {
                     return nil
                 }
                 if covered == 0 { continue }
@@ -257,7 +258,7 @@ enum APOExportWriter {
                     guard let band = band(type: stage.params[s], hz: stage.params[s + 1], gainDB: stage.params[s + 2], q: stage.params[s + 3]) else { return nil }
                     chain.bands.append(band)
                 }
-            case N60_STAGE_DELAY.rawValue, N60_STAGE_LANE_DELAY.rawValue:
+            case N60_STAGE_DELAY.rawValue, N60_STAGE_LANE_DELAY.rawValue, N60_STAGE_SOURCE_DELAY.rawValue:
                 guard touches else { continue }
                 chain.delayFrames += Int(stage.params.first ?? 0)
             case N60_STAGE_XOVER.rawValue:

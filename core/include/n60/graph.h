@@ -35,7 +35,7 @@ extern "C" {
 #endif
 
 /* Bumped on any incompatible change to a struct or function below. */
-#define N60_GRAPH_ABI_VERSION 72u
+#define N60_GRAPH_ABI_VERSION 73u
 
 typedef struct n60_graph n60_graph; /* opaque */
 
@@ -143,7 +143,13 @@ typedef enum n60_stage_kind {
     /* 58 (DYN_RESTORE, the dynamics restore's gain engine, ABI v62 to v64) was retired in ABI v65 (E38 S20); a description
      * naming it is refused. */
     /* ABI v64 (E38 S18). The HPR engine of the dynamics restore: see "Dynamics restore, HPR engine" below. */
-    N60_STAGE_DYN_RESTORE_HPR = 59   /* position 11.2: after the EXPANDER, before ANALYSER_TAP_DYN and METER_OUT. laneMask only. */
+    N60_STAGE_DYN_RESTORE_HPR = 59,  /* position 11.2: after the EXPANDER, before ANALYSER_TAP_DYN and METER_OUT. laneMask only. */
+    /* ABI v73 (E38 S54). Source-lane delays of a routed graph: a ROUTE stage sums its source lanes into the output lanes and
+     * clears them, so a program or sub lane's delay has to run ahead of it. Same parameters, state, crossfade and latency as
+     * N60_STAGE_DELAY and N60_STAGE_FRAC_DELAY. An output lane carries the worst latency of the source lanes ROUTE sums into it
+     * (n60_graph_describe_latency). */
+    N60_STAGE_SOURCE_DELAY = 60,      /* position 23.4: after PAUSE_GATE, before ROUTE. Integer delay (DELAY rules). */
+    N60_STAGE_SOURCE_FRAC_DELAY = 61  /* position 23.4, with SOURCE_DELAY. Fractional delay (FRAC_DELAY rules). */
 } n60_stage_kind;
 
 /* Dynamics restore (E38; docs/epics/E38.md design notes I7 and I7b). Since ABI v65 one engine, the HPR engine below; the
@@ -449,7 +455,8 @@ typedef struct n60_upmix_readback {
  * contents on entry to the stage (so swaps and splits are exact; a destination may also be a source). A source
  * lane that is not a destination is cleared after the sum; lanes that are neither are untouched. A gain edit ramps
  * linearly over the 5 ms ramp window. The entry set, the destination set and each source lane are topology
- * (UNSUPPORTED live; publish a new snapshot, which fades). Latency 0.
+ * (UNSUPPORTED live; publish a new snapshot, which fades). Latency 0 of its own: since ABI v73 n60_graph_describe_latency
+ * reports each destination lane at the worst latency of its sources, and a source-only lane at 0.
  *
  * XOVER (position 23.6). Lanes: laneMask, or laneA (one lane or N60_LANE_ALL); every selected lane runs the same
  * parameters with its own filter state. Chain per lane: high-pass, low-pass, Linkwitz transform, EQ sections,
