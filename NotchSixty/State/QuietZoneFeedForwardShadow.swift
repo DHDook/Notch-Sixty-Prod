@@ -120,6 +120,7 @@ struct QuietZoneFeedForwardShadowWatch: Equatable, Sendable {
 /// Channels: two inputs of one device (reference, error), sample-aligned.
 /// Reset: a jump in sample time marks a gap; a device, rate, channel or
 /// survey change makes a new engine.
+/// `@unchecked Sendable`: the core, the capture and every mutable field are touched only on the serial `queue`.
 final class QuietZoneFeedForwardShadowEngine: @unchecked Sendable {
     struct Snapshot: Sendable {
         var status: N60FeedForwardShadowStatus
@@ -744,6 +745,7 @@ final class QuietZoneFeedForwardShadow: ObservableObject {
 
 /// Hands a freshly made capture to the worker that starts it; nothing else
 /// touches it until the engine owns it.
+/// `@unchecked Sendable`: one owner at a time, handed on by the task that made it.
 private struct UncheckedCapture: @unchecked Sendable {
     let capture: QuietZoneFeedForwardPairCapturing
     init(_ capture: QuietZoneFeedForwardPairCapturing) { self.capture = capture }

@@ -26,7 +26,7 @@ enum RoomCorrectionTrialError: Error, Equatable, LocalizedError {
 /// Plays one sweep through the running graph and returns what the microphone heard. The Core Audio boundary:
 /// the harness replaces it with a reference-room render.
 @MainActor
-protocol TrialSweepPlaying: AnyObject {
+protocol TrialSweepPlaying: AnyObject, Sendable {
     /// Throws `RoomCorrectionTrialError` when the sweep cannot be played now.
     func prepare() throws
     func playSweep(_ candidate: RoomCorrectionDeployCandidate) async throws -> [Float]
@@ -40,7 +40,7 @@ extension TrialSweepPlaying {
     var keptWarning: String? { nil }
 }
 
-final class EngineRoomCorrectionTrialHost: RoomCorrectionTrialHost, @unchecked Sendable {
+final class EngineRoomCorrectionTrialHost: RoomCorrectionTrialHost {
     private let playback: TrialSweepPlaying
 
     init(playback: TrialSweepPlaying) { self.playback = playback }

@@ -1,40 +1,60 @@
 import CoreAudio
 import Foundation
 import os
+import Synchronization
 
 /// E23 S7b (design note 1, Q16): counts Core Audio's `kAudioDeviceProcessorOverload` notices for one output device. A
 /// diagnostic only, shown beside the engine's late-block count: the notice cannot say whether our processing caused the
 /// miss and cannot be produced in a test, so it never triggers the step-down. The E22 bench compares the two counts.
 ///
-/// Control plane, main thread only: the listener block is registered on the main queue and `attach`, `stop` and `count` are
-/// used from the main actor, so every mutation happens on one thread. No realtime involvement. `attach` moves the listener
-/// to another device (or none); `stop` removes it.
+/// Realtime: Core Audio dispatches the block synchronously from the IO context (`AudioHardware.h`), so it may run on the IO
+/// thread, and the IO thread waits for it. It must stay one relaxed atomic add: no lock, allocation, log or hop. It runs on
+/// the listener's own serial queue, which nothing else may use (E40 S4, G7: on the main queue, a busy main thread could hold up
+/// audio during an overload). It touches only the `Tally` of its own registration, never this object, so it needs no
+/// lifetime check either.
+///
+/// Everything else here is main thread only: `attach`, `stop` and `count` are used from the main actor, and whoever shows a
+/// notice (the overload step-down's poll, the dropout watcher at the end of a take) reads `count` there. `attach` moves the
+/// listener to another device (or none); `stop` removes it.
 final class ProcessorOverloadListener {
     private(set) var deviceID: AudioObjectID?
     /// Identity of the transport session the listener belongs to (its graph host's never-reused ID, G82). A restarted
     /// session can get the same `AudioObjectID`, so the pair (device, session) decides whether to re-register (E23 S9 part 2,
     /// G94).
     private(set) var session: GraphHostInstanceID?
-    private(set) var count: UInt64 = 0
+    /// Notices since this object was made, over every device it listened on.
+    var count: UInt64 { banked &+ (tally?.notices.load(ordering: .relaxed) ?? 0) }
+
+    /// The notices of one registration. Core Audio does not wait for a running block when a listener is removed, so a late
+    /// block adds to the tally of a registration that is already banked, where nobody reads it.
+    private final class Tally: Sendable {
+        let notices = Atomic<UInt64>(0)
+    }
+
+    private var tally: Tally?
+    /// The notices of the registrations that ended.
+    private var banked: UInt64 = 0
     /// The (device, session) pair whose registration Core Audio refused. It is not retried every poll; a new device or
     /// session clears it (G94).
     private var refused: (device: AudioObjectID, session: GraphHostInstanceID?)?
     private static let log = Logger(subsystem: "com.notchsixty.app", category: "overload")
     private var block: AudioPropertyListener?
-    private let queue = DispatchQueue.main
+    private let queue = DispatchQueue(label: "com.notchsixty.processor-overload", qos: .userInitiated)
 
     /// Adds and removes the Core Audio property listener. Production uses the real calls; tests inject counters (G83).
     struct Registration {
         var add: (AudioObjectID, AudioPropertyListener, DispatchQueue) -> Bool
         var remove: (AudioObjectID, AudioPropertyListener, DispatchQueue) -> Void
 
-        static let coreAudio = Registration(
-            add: { device, block, queue in
-                AudioPropertyListeners.coreAudio.add(device, ProcessorOverloadListener.address, queue, block) == noErr
-            },
-            remove: { device, block, queue in
-                AudioPropertyListeners.coreAudio.remove(device, ProcessorOverloadListener.address, queue, block)
-            })
+        static var coreAudio: Registration {
+            Registration(
+                add: { device, block, queue in
+                    AudioPropertyListeners.coreAudio.add(device, ProcessorOverloadListener.address, queue, block) == noErr
+                },
+                remove: { device, block, queue in
+                    AudioPropertyListeners.coreAudio.remove(device, ProcessorOverloadListener.address, queue, block)
+                })
+        }
     }
 
     private let registration: Registration
@@ -62,11 +82,13 @@ final class ProcessorOverloadListener {
         }
         if let refused, refused.device == deviceID, refused.session == session { return }
         stop()
-        let block = AudioPropertyListener { [weak self] _, _ in self?.count &+= 1 }
+        let tally = Tally()
+        let block = AudioPropertyListener { _, _ in tally.notices.add(1, ordering: .relaxed) }
         if registration.add(deviceID, block, queue) {
             self.deviceID = deviceID
             self.session = session
             self.block = block
+            self.tally = tally
             refused = nil
         } else {
             refused = (deviceID, session)
@@ -77,11 +99,15 @@ final class ProcessorOverloadListener {
     func stop() {
         guard let deviceID, let block else { return }
         registration.remove(deviceID, block, queue)
+        banked = count
+        tally = nil
         self.deviceID = nil
         self.session = nil
         self.block = nil
     }
 
     /// Test seam: what one notice does.
-    func noteOverloadForTesting() { count &+= 1 }
+    func noteOverloadForTesting() {
+        if let tally { tally.notices.add(1, ordering: .relaxed) } else { banked &+= 1 }
+    }
 }

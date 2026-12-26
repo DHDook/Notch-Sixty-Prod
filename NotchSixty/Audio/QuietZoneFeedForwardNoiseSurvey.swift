@@ -85,6 +85,7 @@ final class QuietZoneFeedForwardNoiseSurvey {
 
 /// One timed noise survey: owns the capture and the survey, on a serial
 /// queue. `pump` drains whatever the capture holds.
+/// `@unchecked Sendable`: the capture and the survey are touched only on the serial `queue`.
 final class QuietZoneFeedForwardNoiseSurveyRun: @unchecked Sendable {
     let targetFrames: Int
     let sampleRate: Double

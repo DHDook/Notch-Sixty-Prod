@@ -18,7 +18,7 @@ final class CoreAudioDefaultOutputChangeObserver: DefaultOutputChangeObserving {
     private let listeners: AudioPropertyListeners
     private var block: AudioPropertyListener?
     private let queue = DispatchQueue(label: "com.notchsixty.default-output-listener", qos: .utility)
-    private static var address = AudioObjectPropertyAddress(
+    private static let address = AudioObjectPropertyAddress(
         mSelector: kAudioHardwarePropertyDefaultOutputDevice,
         mScope: kAudioObjectPropertyScopeGlobal,
         mElement: kAudioObjectPropertyElementMain)

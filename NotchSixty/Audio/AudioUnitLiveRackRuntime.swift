@@ -1073,6 +1073,8 @@ final class AudioUnitLivePairStage: AudioUnitLiveRackStageProcessing {
     }
 }
 
+/// `@unchecked Sendable`: the units and buffers are fixed at `init` and rendered by the one Core Audio callback; the fault
+/// counts are touched only on `monitorQueue`; `faultTimer` only by the control plane that owns the runtime.
 final class AudioUnitLiveRackRuntime: @unchecked Sendable {
     static let maximumDelayMemoryBytes = 128 * 1_024 * 1_024
 
@@ -1310,10 +1312,14 @@ final class AudioUnitLiveRackRuntime: @unchecked Sendable {
         guard faultTimer == nil else { return }
         let snapshot =
             N60AudioUnitLiveRackFaultLatchGetSnapshot(faultLatch)
-        observedFaultCount =
-            includeExistingFaults ? 0 : snapshot.faultCount
-        emittedFaultCount = 0
-        reportedControlPlaneFaultSlots.removeAll(keepingCapacity: true)
+        let observed = includeExistingFaults ? 0 : snapshot.faultCount
+        // On the monitor's queue: a check of the timer stopped before may still be running there.
+        monitorQueue.async { [weak self] in
+            guard let self else { return }
+            self.observedFaultCount = observed
+            self.emittedFaultCount = 0
+            self.reportedControlPlaneFaultSlots.removeAll(keepingCapacity: true)
+        }
 
         let timer = DispatchSource.makeTimerSource(queue: monitorQueue)
         timer.schedule(

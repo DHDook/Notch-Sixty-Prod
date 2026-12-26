@@ -234,13 +234,15 @@ final class AudioHardwareEventMonitor {
     private func installPowerNotifications() {
         guard notificationTokens.isEmpty else { return }
         let center = NSWorkspace.shared.notificationCenter
+        // Both blocks run on the main queue, in step with the post.
+        let owner = MainThreadWeak(self)
         notificationTokens.append(
             center.addObserver(
                 forName: NSWorkspace.willSleepNotification,
                 object: nil,
                 queue: .main
-            ) { [weak self] _ in
-                self?.onWillSleep?()
+            ) { _ in
+                MainActor.assumeIsolated { owner.value?.onWillSleep?() }
             }
         )
         notificationTokens.append(
@@ -248,8 +250,8 @@ final class AudioHardwareEventMonitor {
                 forName: NSWorkspace.didWakeNotification,
                 object: nil,
                 queue: .main
-            ) { [weak self] _ in
-                self?.onDidWake?()
+            ) { _ in
+                MainActor.assumeIsolated { owner.value?.onDidWake?() }
             }
         )
     }

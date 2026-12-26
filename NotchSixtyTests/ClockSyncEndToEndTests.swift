@@ -453,7 +453,7 @@ final class ClockSyncEndToEndTests: XCTestCase {
         let rate = 48_000.0
         let run = try Self.start(rate: rate)
         defer { run.engine.removeTestingNChannelSession() }
-        var made = 0
+        nonisolated(unsafe) var made = 0  // read only once the measurement has returned
         let factory: AggregateOffsetTransportFactory = { program, a, b, master, satellite in
             made += 1
             return try ReferenceLoopbackTransport(
@@ -486,7 +486,7 @@ final class ClockSyncEndToEndTests: XCTestCase {
         // A good pass: playback stops for it, the record (on the live plan's reference) lands in the profile.
         let channels = (try XCTUnwrap(run.output.probeChannel(deviceUID: "main", channel: 3)),
                         try XCTUnwrap(run.output.probeChannel(deviceUID: "sat", channel: 3)))
-        var seen: (UInt32, UInt32)?
+        nonisolated(unsafe) var seen: (UInt32, UInt32)?
         let checking: AggregateOffsetTransportFactory = { program, a, b, master, satellite in
             seen = (master, satellite.outputChannelIndex)
             return try factory(program, a, b, master, satellite)

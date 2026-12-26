@@ -26,7 +26,7 @@ final class UserDefaultsPreviousOutputStore: PreviousOutputStoring {
 }
 
 final class CoreAudioSystemOutputController: SystemOutputControlling {
-    private static var defaultOutputAddress = AudioObjectPropertyAddress(
+    private static let defaultOutputAddress = AudioObjectPropertyAddress(
         mSelector: kAudioHardwarePropertyDefaultOutputDevice,
         mScope: kAudioObjectPropertyScopeGlobal,
         mElement: kAudioObjectPropertyElementMain)

@@ -3,6 +3,7 @@ import Foundation
 /// E6 S9c: loads and rate-converts binaural profile assets off the main actor, keeping the few most recent
 /// (asset, rate) pairs so switching back and forth, or starting a session after a live preview, does not repeat the
 /// conversion. Thread-safe; the lock is never held while loading or resampling.
+/// `@unchecked Sendable`: `lock` guards the entries and the count.
 final class BinauralResampledAssetCache: @unchecked Sendable {
     private struct Key: Hashable {
         var assetID: UUID

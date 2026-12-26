@@ -9,6 +9,7 @@ import Vision
 /// `NSCameraUsageDescription`. Started only when the `e4.head-position-camera` flag is on and the
 /// listener has chosen "follow" (the caller decides; this type never reads flags). Control plane
 /// only, never an audio thread. Needs a Mac with a camera; bench-checked, not unit-tested.
+/// `@unchecked Sendable`: `lastFrameTime` is touched only on `queue`; the one owner starts and stops the thread-safe `session`.
 final class QuietZoneCameraHeadSource: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
     enum Failure: Error { case denied, noCamera, cannotConfigure }
 

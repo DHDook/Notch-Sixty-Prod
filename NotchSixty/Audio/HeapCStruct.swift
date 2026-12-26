@@ -15,6 +15,7 @@ import Foundation
 /// audio callback. Not synchronised: one owner at a time, like the value it replaces.
 /// Prefer `&box.value` to `box.pointer` in a call: if a call that takes `box.pointer` is the box's last use, Swift may
 /// release the box before the callee runs; wrap such a call in `withExtendedLifetime(box)`.
+/// `@unchecked Sendable`: one owner at a time, as above; the pointer never changes.
 final class HeapCStruct<Value>: @unchecked Sendable {
     let pointer: UnsafeMutablePointer<Value>
 

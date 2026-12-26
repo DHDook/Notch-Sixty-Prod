@@ -204,10 +204,10 @@ final class ProductionInformationArchitectureTests: XCTestCase {
     }
 
     func testVolumePopupLayoutPlacesGlassPopupBesideOrOverTheSystemPopup() {
-        // 1920 × 1080 display with a 30 pt menu bar, as measured on macOS 27.
+        // 1920 × 1080 display with a 30 pt menu bar.
         let visible = CGRect(x: 0, y: 0, width: 1920, height: 1050)
         let system = SystemVolumePopupGeometry.frame(in: visible)
-        XCTAssertEqual(system, CGRect(x: 1481, y: 901, width: 352, height: 149))
+        XCTAssertEqual(system, CGRect(x: 1451, y: 899, width: 382, height: 151))
 
         let bottom = VolumePopupLayoutFixture.make(.bottomCenter, cover: false, visible)
         XCTAssertEqual(bottom.style, .glass)
@@ -236,6 +236,64 @@ final class ProductionInformationArchitectureTests: XCTestCase {
         XCTAssertTrue(system.contains(cover.frame))
         XCTAssertGreaterThan(cover.level.rawValue, SystemVolumePopupGeometry.windowLevel.rawValue)
         XCTAssertGreaterThan(cover.displayDuration, SystemVolumePopupGeometry.displayDuration)
+    }
+
+    /// Both measured system popups, in AppKit coordinates of a 1920 × 1080
+    /// display with a 30 pt menu bar: earlier macOS 27 and macOS 27.3.1.
+    func testCoverPopupCoversBothMeasuredSystemPopups() {
+        let visible = CGRect(x: 0, y: 0, width: 1920, height: 1050)
+        let earlier = CGRect(x: 1481, y: 901, width: 352, height: 149)
+        let macOS27Point3 = CGRect(x: 1451, y: 899, width: 368, height: 151)
+        XCTAssertEqual(SystemVolumePopupGeometry.earlierMacOS27.frame(in: visible), earlier)
+        XCTAssertEqual(SystemVolumePopupGeometry.macOS27Point3.frame(in: visible), macOS27Point3)
+
+        let cover = VolumePopupLayoutFixture.make(.topRight, cover: true, visible)
+        for (measured, level, seconds) in [(earlier, 101, 1.44), (macOS27Point3, 2005, 1.51)] {
+            XCTAssertLessThanOrEqual(cover.frame.minX, measured.minX)
+            XCTAssertGreaterThanOrEqual(cover.frame.maxX, measured.maxX)
+            XCTAssertEqual(
+                cover.frame.maxY, measured.maxY - VolumeFeedbackPopupLayout.coverTopInset,
+                accuracy: 2.001, "just under the menu bar"
+            )
+            XCTAssertGreaterThan(cover.level.rawValue, level)
+            XCTAssertGreaterThan(cover.displayDuration, seconds)
+        }
+        XCTAssertEqual(cover.level.rawValue, 2006)
+
+        let beside = VolumePopupLayoutFixture.make(.topRight, cover: false, visible)
+        XCTAssertFalse(beside.frame.intersects(earlier))
+        XCTAssertFalse(beside.frame.intersects(macOS27Point3))
+        XCTAssertEqual(beside.level, .floating)
+
+        XCTAssertEqual(
+            VolumePopupLayoutFixture.make(.bottomCenter, cover: false, visible),
+            VolumeFeedbackPopupLayout(
+                frame: CGRect(x: 828, y: 84, width: 264, height: 88),
+                style: .glass,
+                level: .floating,
+                displayDuration: 1.4
+            ),
+            "Bottom Center is unchanged"
+        )
+    }
+
+    /// The window on screen really gets the cover level and lets clicks
+    /// through.
+    @MainActor
+    func testVolumePopupPanelTakesTheCoverLevelAndIgnoresTheMouse() throws {
+        try XCTSkipIf(NSScreen.screens.isEmpty, "needs a screen")
+        let level = NSWindow.Level(rawValue: SystemVolumePopupGeometry.windowLevel.rawValue + 1)
+        let controller = VolumeFeedbackHUDController()
+        defer { controller.dismiss() }
+        controller.show(
+            MasterVolumeConfiguration(),
+            position: .topRight,
+            coverSystemPopup: true,
+            decibels: false,
+            alwaysTenths: false
+        )
+        let panel = try XCTUnwrap(NSApp.windows.first { $0.isVisible && $0.level == level })
+        XCTAssertTrue(panel.ignoresMouseEvents)
     }
 
     /// While another app is full screen, Follow macOS Popup moves to the top

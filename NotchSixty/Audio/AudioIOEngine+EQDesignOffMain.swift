@@ -227,14 +227,14 @@ extension AudioIOEngine {
     }
 
     /// The settled rate-change rebuild (`scheduleSampleRateReconfiguration`'s work item) with the design off main.
-    func performSampleRateReconfigurationAfterEQDesign(countsAsSampleRateChange: Bool) {
+    func performSampleRateReconfigurationAfterEQDesign(countsAsSampleRateChange: Bool, isRetry: Bool = false) {
         guard lifecycle.state == .reconfiguring else { return }
         let item = recovery.reconfigurationWorkItem
         rebuildAfterEQFIRDesignOffMain(stillWanted: { [weak self] in
             guard let self, let item, !item.isCancelled else { return false }
             return self.lifecycle.state == .reconfiguring && self.recovery.reconfigurationWorkItem === item
         }) { [weak self] in
-            self?.performSampleRateReconfiguration(countsAsSampleRateChange: countsAsSampleRateChange)
+            self?.performSampleRateReconfiguration(countsAsSampleRateChange: countsAsSampleRateChange, isRetry: isRetry)
         }
     }
 

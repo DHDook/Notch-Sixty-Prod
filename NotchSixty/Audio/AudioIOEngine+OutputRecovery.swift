@@ -56,13 +56,16 @@ extension AudioIOEngine {
         }
     }
 
+    /// How long a device gets to settle after a rate change before a session is built on it.
+    static let rateSettleDelay: TimeInterval = 0.15
+
     /// `fadeOut` ramps the live session to silence before teardown (about 20 ms, bridge-owned) so a
     /// user-initiated session rebuild never steps the output; device-driven rebuilds cannot fade
     /// because the device is already changing. `settleDelay` is the wait before the rebuild.
     func scheduleSampleRateReconfiguration(
         countsAsSampleRateChange: Bool = true,
         fadeOut: Bool = false,
-        settleDelay: TimeInterval = 0.15,
+        settleDelay: TimeInterval = AudioIOEngine.rateSettleDelay,
         cause: TransportTeardownCause = .reconfiguration
     ) {
         guard lifecycle.state == .running else { return }
@@ -78,15 +81,23 @@ extension AudioIOEngine {
             return
         }
 
-        let workItem = DispatchWorkItem { [weak self] in
-            self?.performSampleRateReconfigurationAfterEQDesign(countsAsSampleRateChange: countsAsSampleRateChange)
-        }
-        recovery.scheduleReconfiguration(workItem)
-        DispatchQueue.main.asyncAfter(deadline: .now() + settleDelay, execute: workItem)
+        scheduleReconfigurationAttempt(countsAsSampleRateChange: countsAsSampleRateChange, isRetry: false, after: settleDelay)
     }
 
-    func performSampleRateReconfiguration(countsAsSampleRateChange: Bool) {
+    private func scheduleReconfigurationAttempt(countsAsSampleRateChange: Bool, isRetry: Bool, after delay: TimeInterval) {
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.performSampleRateReconfigurationAfterEQDesign(
+                countsAsSampleRateChange: countsAsSampleRateChange, isRetry: isRetry)
+        }
+        recovery.scheduleReconfiguration(workItem)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
+    }
+
+    /// E40 S4 (G8): a build that fails because a device's rate moved after the device list was read is tried once more, at
+    /// the new rate (`isRetry`). Any other failure, and a second one, ends in `.failed` as before.
+    func performSampleRateReconfiguration(countsAsSampleRateChange: Bool, isRetry: Bool = false) {
         guard lifecycle.state == .reconfiguring else { return }
+        recovery.noteBuiltRates([:])  // a failure before this build notes its own rates has nothing to compare
         do {
             try refreshOutputDevices()
             guard let output = selectedOutputDevice, absentGroupMemberUIDs().isEmpty else {
@@ -111,6 +122,14 @@ extension AudioIOEngine {
             setLastError(exclusiveRestoreMessageAfterRebuild())
             requestAudioUnitRackRebuildIfPending()
         } catch {
+            if !isRetry, lifecycle.state == .reconfiguring, builtRateHasMoved() {
+                eventMonitor.removeSelectedOutputSampleRateMonitor()
+                // This cause keeps the mute a device behind a crossover carries between sessions.
+                tearDownTransport(fadeOut: false, cause: .reconfiguration)
+                scheduleReconfigurationAttempt(
+                    countsAsSampleRateChange: countsAsSampleRateChange, isRetry: true, after: Self.rateSettleDelay)
+                return
+            }
             tearDownTransport(fadeOut: false)
             forceFailedState(error)
         }

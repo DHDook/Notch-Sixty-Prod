@@ -71,7 +71,9 @@ enum ClockOffsetProbeSignal {
     }
 }
 
-final class ClockOffsetMeasurer {
+/// `@unchecked Sendable`: every field is immutable; the probe's calls take the satellite path's own lock, and the recorder
+/// belongs to the one `measure` the caller awaits.
+final class ClockOffsetMeasurer: @unchecked Sendable {
     static let defaultRepeats: UInt32 = 8
     /// One capture window: the chirp (50 ms) plus both devices' latencies and the satellite path, with room to spare.
     static let windowSeconds = 0.4

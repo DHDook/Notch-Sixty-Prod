@@ -106,7 +106,9 @@ struct DriverControlWriter {
 
 /// The driver path's capture source. It has no capture device: the DAC's callback reads the ring directly, so
 /// `captureDeviceID` is always unknown.
-final class VirtualDeviceCaptureSource: CaptureSource {
+/// `@unchecked Sendable`: `lock` guards every mutable field (the steering timer runs on its own queue); `mapper` and `control`
+/// are immutable and hold no state.
+final class VirtualDeviceCaptureSource: CaptureSource, @unchecked Sendable {
     enum OpenError: Error, Equatable {
         /// The selected output is the virtual device itself.
         case outputIsVirtualDevice
@@ -138,9 +140,15 @@ final class VirtualDeviceCaptureSource: CaptureSource {
     private var steer = n60_vd_steer()
     private var previousSum: UInt64 = 0
     private var previousSamples: UInt64 = 0
-    private(set) var pump: OpaquePointer?
-    private(set) var lastScalar = 1.0
-    private(set) var lastScalarStatus: OSStatus = noErr
+    private var openPump: OpaquePointer?
+    private var clockScalar = 1.0
+    private var clockScalarStatus: OSStatus = noErr
+
+    /// The ring reader while the source is open (the IOProc's client data). It lives until `close`.
+    var pump: OpaquePointer? { lock.lock(); defer { lock.unlock() }; return openPump }
+    /// The last clock scalar steered to, and what the driver answered.
+    var lastScalar: Double { lock.lock(); defer { lock.unlock() }; return clockScalar }
+    var lastScalarStatus: OSStatus { lock.lock(); defer { lock.unlock() }; return clockScalarStatus }
 
     var captureDeviceID: AudioDeviceID { AudioDeviceID(kAudioObjectUnknown) }
 
@@ -155,7 +163,7 @@ final class VirtualDeviceCaptureSource: CaptureSource {
 
     var isOpen: Bool {
         lock.lock(); defer { lock.unlock() }
-        return pump != nil
+        return openPump != nil
     }
 
     /// Maps the ring, pins the driver to the DAC's rate and layout, and attaches the reader to the bridge. The IOProc to
@@ -170,7 +178,7 @@ final class VirtualDeviceCaptureSource: CaptureSource {
     func open(_ configuration: Configuration, clientData: UnsafeMutableRawPointer, captureProc: AudioDeviceIOProc,
               outputProc: AudioDeviceIOProc, pumpChannels: Int? = nil) throws {
         lock.lock(); defer { lock.unlock() }
-        guard pump == nil else { throw OpenError.alreadyOpen }
+        guard openPump == nil else { throw OpenError.alreadyOpen }
         guard !VirtualDeviceOutputGuard.refuses(outputUID: configuration.outputUID) else { throw OpenError.outputIsVirtualDevice }
         guard let name = VirtualRingNaming.shmName(appGroupID: configuration.appGroupID) else { throw OpenError.ringNameInvalid }
 
@@ -193,32 +201,32 @@ final class VirtualDeviceCaptureSource: CaptureSource {
             throw OpenError.ringInvalid(N60_VD_ERR_MAGIC)
         }
         mapping = mapped
-        pump = created
+        openPump = created
         plugIn = configuration.plugIn
         N60VirtualRingPumpConfigureForward(created, configuration.dacRate)
         n60_vd_steer_init(&steer, configuration.dacRate, prime)
         previousSum = 0
         previousSamples = 0
-        lastScalar = 1.0
+        clockScalar = 1.0
     }
 
     /// One steering step: mean fill since the last step in, the clock scalar out and written to the driver. Control plane.
     @discardableResult
     func steerOnce(dt: Double) -> Double? {
         lock.lock(); defer { lock.unlock() }
-        guard let pump else { return nil }
+        guard let pump = openPump else { return nil }
         let mean = n60_vd_ring_reader_mean_fill(N60VirtualRingPumpReader(pump), &previousSum, &previousSamples)
         guard mean >= 0 else { return nil }  // nothing played in the window (priming): leave the clock alone
-        lastScalar = n60_vd_steer_update(&steer, mean, dt)
-        lastScalarStatus = control.writeClockScalar(plugIn: plugIn, lastScalar)
-        return lastScalar
+        clockScalar = n60_vd_steer_update(&steer, mean, dt)
+        clockScalarStatus = control.writeClockScalar(plugIn: plugIn, clockScalar)
+        return clockScalar
     }
 
     /// E36 S8: processing-off forward. A gain (0...1) makes the DAC callback pass the ring unprocessed at that gain; nil ends
     /// it (the callback slews to zero first). Control plane; a relaxed atomic store, no lock on the audio thread.
     func setForwardGain(_ gain: Double?) {
         lock.lock(); defer { lock.unlock() }
-        guard let pump else { return }
+        guard let pump = openPump else { return }
         N60VirtualRingPumpSetForwardGain(pump, gain.map { Float(min(max($0, 0), 1)) } ?? -1)
     }
 
@@ -226,20 +234,20 @@ final class VirtualDeviceCaptureSource: CaptureSource {
     /// (the pump copies the routes into a fixed array the DAC callback reads).
     func setForwardRoutes(_ routes: [n60_vd_forward_route]) {
         lock.lock(); defer { lock.unlock() }
-        guard let pump else { return }
+        guard let pump = openPump else { return }
         routes.withUnsafeBufferPointer { N60VirtualRingPumpConfigureForwardRoutes(pump, $0.baseAddress, UInt32($0.count)) }
     }
 
     /// The forward gain the callback last applied (tests, status).
     var forwardGainApplied: Float {
         lock.lock(); defer { lock.unlock() }
-        return pump.map { N60VirtualRingPumpForwardGain($0) } ?? 0
+        return openPump.map { N60VirtualRingPumpForwardGain($0) } ?? 0
     }
 
     /// Steers every 250 ms from a control-plane timer (the lease timer's scheduler; never an audio callback).
     func startSteering(scheduler: any LeaseScheduler) {
         lock.lock(); defer { lock.unlock() }
-        guard steerTimer == nil, pump != nil else { return }
+        guard steerTimer == nil, openPump != nil else { return }
         let interval = VirtualDeviceProtocol.leaseRenewMs
         steerTimer = scheduler.schedule(everyMs: interval) { [weak self] in
             self?.steerOnce(dt: Double(interval) / 1000.0)
@@ -249,7 +257,7 @@ final class VirtualDeviceCaptureSource: CaptureSource {
     /// Counters for the signal-path display and tests.
     var counters: (underrunFrames: UInt64, droppedFrames: UInt64, overruns: UInt64, fillFrames: UInt32)? {
         lock.lock(); defer { lock.unlock() }
-        guard let pump else { return nil }
+        guard let pump = openPump else { return nil }
         let reader = N60VirtualRingPumpReader(pump).pointee
         return (reader.underrunFrames, reader.droppedFrames, reader.overruns, reader.fillFrames)
     }
@@ -258,15 +266,16 @@ final class VirtualDeviceCaptureSource: CaptureSource {
         lock.lock()
         let timer = steerTimer
         steerTimer = nil
-        let oldPump = pump
-        pump = nil
+        let oldPump = openPump
+        openPump = nil
+        let driver = plugIn
         let oldMapping = mapping
         mapping = nil
         lock.unlock()
         // Order: stop steering, then the reader, then the memory it reads. The caller has already stopped the IOProc.
         timer?.cancel()
         if let oldPump { N60VirtualRingPumpDestroy(oldPump) }
-        if oldPump != nil { _ = control.writeClockScalar(plugIn: plugIn, 1.0) }  // leave the driver's clock nominal
+        if oldPump != nil { _ = control.writeClockScalar(plugIn: driver, 1.0) }  // leave the driver's clock nominal
         _ = oldMapping
     }
 }

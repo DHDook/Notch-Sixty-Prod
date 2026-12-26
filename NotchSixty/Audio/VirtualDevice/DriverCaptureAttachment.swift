@@ -12,6 +12,7 @@ import Security
 // reset: the reader re-primes on attach, epoch change and underrun).
 
 /// What a session needs to build the ring source. Nil `current` means the process tap, which is the default.
+/// `@unchecked Sendable`: `lock` guards the request, the only state.
 final class DriverCaptureSelection: @unchecked Sendable {
     struct Request {
         var plugIn: AudioObjectID

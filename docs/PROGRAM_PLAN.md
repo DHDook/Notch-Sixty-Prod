@@ -828,6 +828,8 @@ graduated in its last slice, and is added to this section by its first slice PR.
     - [x] S37 `e38/measure-with-music-core` (low-risk: offline measure maths, measure ABI append-only): dual-channel FFT H1, coherence, confidence, noise verdicts, offline resampler
     - [x] S38 `e38/measure-with-music-take` (needs-owner: program material through the calibration transport): Measure with music sheet, take, save; `e38.measure-with-music` added off
     - [x] S39 `e38/measure-with-music-ship` (low-risk): shading in library and analysis, correction-source rule, end-to-end test, flag graduated
+  - Volume popup on macOS 27.3.1 (owner report, 26 Dec 2026)
+    - [x] S55 `e38/volume-popup-level` (low-risk): the covering popup sits above the system popup's new level and frame
 
 ### E39 Multi-DAC output groups and output routing page (owner, 13 Dec 2026)
 
@@ -867,7 +869,7 @@ complete checking (app 195, tests 229, widgets 0). No feature flag: a language m
 - [x] S1 `e40/warning-ratchet` (needs-owner): complete checking on; CI fails on any warning above a baseline that only falls; widgets to Swift 6
 - [x] S2 `e40/app-and-test-diagnostics`: UI, State, Diagnostics, App and test diagnostics fixed
 - [x] S3 `e40/runtime-isolation` (needs-owner): callbacks safe off the main thread, tested without hardware; runtime isolation checks on
-- [ ] S4 `e40/engine-sendability` (needs-owner): engine, transport, ANC and MIMO diagnostics; every `@unchecked Sendable` removed or explained
+- [x] S4 `e40/engine-sendability` (needs-owner): engine, transport, ANC and MIMO diagnostics; every `@unchecked Sendable` removed or explained
 - [ ] S5 `e40/swift-6-mode` (needs-owner): `SWIFT_VERSION` 6.0 for all targets, full suite with graduated flags on and off
 
 ### E23 Legacy engine removal

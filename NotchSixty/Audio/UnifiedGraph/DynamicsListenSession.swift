@@ -77,6 +77,7 @@ struct DynamicsListener: Equatable, Sendable {
 /// The session state of dynamics listening (design 13): at most one listener in the whole graph, never encoded in a profile
 /// and never persisted. A request replaces the current listener. `clear()` runs on a profile switch, Stop, an output
 /// change and Quit. Control plane only; the engine reads the parameter the host posts, never this object.
+/// `@unchecked Sendable`: `lock` guards both fields.
 final class DynamicsListenSession: @unchecked Sendable {
     private let lock = NSLock()
     private var current: DynamicsListener?

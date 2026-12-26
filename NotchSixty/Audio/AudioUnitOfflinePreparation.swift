@@ -128,7 +128,7 @@ struct AudioUnitOfflinePreparationReport: Codable, Equatable, Sendable {
     }
 }
 
-protocol AudioUnitOfflinePreparing {
+protocol AudioUnitOfflinePreparing: Sendable {
     func prepare(
         component: AudioUnitComponentDescriptor,
         format: AudioUnitRackProcessingFormat,
