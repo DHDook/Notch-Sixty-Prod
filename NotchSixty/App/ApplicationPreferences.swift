@@ -162,16 +162,63 @@ enum VolumeFeedbackPopupPosition: String, CaseIterable, Identifiable {
     }
 }
 
-/// Where macOS draws its own volume popup. Measured on macOS 27 from the
-/// on-screen window list (owner MenuBarAgent, level 101): a 352 × 149 pt
-/// window flush under the menu bar, 87 pt in from the screen's right edge,
-/// shown for about 1.44 s per key press. The window frame includes its
+/// Where macOS draws its own volume popup, from the on-screen window list
+/// (owner MenuBarAgent, flush under the menu bar). The window includes a
 /// transparent shadow margin, so covering the whole frame covers the popup.
+///
+/// Two measurements on a 1920 x 1080 display with a 30 pt menu bar:
+/// - earlier macOS 27: 352 x 149 pt, 87 pt in from the right edge, level 101,
+///   up about 1.44 s per key press.
+/// - macOS 27.3.1 (26 Dec 2026): 368 x 151 pt, 101 pt in, level 2005, up
+///   1.47 to 1.51 s.
+///
+/// Which release made the change is unknown, so there is no version check:
+/// the values below cover both (the union of the frames, the higher level and
+/// the longer time).
 enum SystemVolumePopupGeometry {
-    static let size = CGSize(width: 352, height: 149)
-    static let trailingInset: CGFloat = 87
-    static let windowLevel = NSWindow.Level.popUpMenu
-    static let displayDuration: TimeInterval = 1.44
+    struct Measurement {
+        let size: CGSize
+        let trailingInset: CGFloat
+        let windowLevel: NSWindow.Level
+        let displayDuration: TimeInterval
+
+        func frame(in visibleFrame: CGRect) -> CGRect {
+            CGRect(
+                x: visibleFrame.maxX - trailingInset - size.width,
+                y: visibleFrame.maxY - size.height,
+                width: size.width,
+                height: size.height
+            )
+        }
+    }
+
+    static let earlierMacOS27 = Measurement(
+        size: CGSize(width: 352, height: 149),
+        trailingInset: 87,
+        windowLevel: .popUpMenu,
+        displayDuration: 1.44
+    )
+    static let macOS27Point3 = Measurement(
+        size: CGSize(width: 368, height: 151),
+        trailingInset: 101,
+        windowLevel: NSWindow.Level(rawValue: 2005),
+        displayDuration: 1.51
+    )
+
+    static let trailingInset = min(earlierMacOS27.trailingInset, macOS27Point3.trailingInset)
+    static let size = CGSize(
+        width: max(
+            earlierMacOS27.trailingInset + earlierMacOS27.size.width,
+            macOS27Point3.trailingInset + macOS27Point3.size.width
+        ) - trailingInset,
+        height: max(earlierMacOS27.size.height, macOS27Point3.size.height)
+    )
+    static let windowLevel = NSWindow.Level(
+        rawValue: max(earlierMacOS27.windowLevel.rawValue, macOS27Point3.windowLevel.rawValue)
+    )
+    static let displayDuration = max(
+        earlierMacOS27.displayDuration, macOS27Point3.displayDuration
+    )
 
     static func frame(in visibleFrame: CGRect) -> CGRect {
         CGRect(
@@ -183,7 +230,7 @@ enum SystemVolumePopupGeometry {
     }
 
     /// While another app is full screen, macOS moves its popup to the top
-    /// centre of that screen. UNMEASURED: assumes the same window size, centred
+    /// centre of that screen. UNMEASURED: assumes a window of `size`, centred
     /// on the full screen frame and flush with its top edge. Replace with the
     /// bench measurement (docs/epics/E5.md, "Bench checks").
     static func fullScreenFrame(in screenFrame: CGRect) -> CGRect {
@@ -299,7 +346,9 @@ struct VolumeFeedbackPopupLayout: Equatable {
                 ?? SystemVolumePopupGeometry.frame(in: visibleFrame)
             if coverSystemPopup {
                 // One level above the system popup, and up longer than it, so
-                // it never peeks out before or after ours.
+                // it never peeks out before or after ours. On 27.3.1 that
+                // level is above menus and alerts too; the panel is brief and
+                // passes clicks through.
                 return VolumeFeedbackPopupLayout(
                     frame: CGRect(
                         x: system.minX,

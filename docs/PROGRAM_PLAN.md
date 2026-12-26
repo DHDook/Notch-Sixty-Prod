@@ -828,6 +828,8 @@ graduated in its last slice, and is added to this section by its first slice PR.
     - [x] S37 `e38/measure-with-music-core` (low-risk: offline measure maths, measure ABI append-only): dual-channel FFT H1, coherence, confidence, noise verdicts, offline resampler
     - [x] S38 `e38/measure-with-music-take` (needs-owner: program material through the calibration transport): Measure with music sheet, take, save; `e38.measure-with-music` added off
     - [x] S39 `e38/measure-with-music-ship` (low-risk): shading in library and analysis, correction-source rule, end-to-end test, flag graduated
+  - Volume popup on macOS 27.3.1 (owner report, 26 Dec 2026)
+    - [x] S55 `e38/volume-popup-level` (low-risk): the covering popup sits above the system popup's new level and frame
 
 ### E39 Multi-DAC output groups and output routing page (owner, 13 Dec 2026)
 
