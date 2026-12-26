@@ -143,6 +143,16 @@ extension AudioIOEngine {
             legacyRoutingOn: multiOutputRoutingConfiguration?.enabled == true)
     }
 
+    /// Volume and Mute act on the selected output: a group's silent leader that has its own would keep them from the
+    /// speakers. Asked of the device, not of the cache, which says software-only until a sync has succeeded.
+    private func requireSpeakersHearVolume(leader: AudioOutputDevice, routing: SpeakerRoutingConfiguration) throws {
+        guard !routing.outputEndpoints.contains(where: { $0.deviceUID == leader.uid }) else { return }
+        let capabilities = try masterVolumeController.inspect(deviceID: leader.deviceID).capabilities
+        if capabilities.controlMode == .device || capabilities.usesDeviceMute {
+            throw OutputDeviceProfileError.silentLeaderHasOwnVolume(leader.name)
+        }
+    }
+
     /// E8 S4: sets (or, with nil, clears) the speaker routing. Idle, it just stores it. Running, an edit that keeps
     /// the same outputs and subwoofer sources (crossover corners, gains, trims, delays, EQ) is republished to the
     /// graph, which posts gain changes over 5 ms and fades a family or order change; any other change is a
@@ -158,6 +168,18 @@ extension AudioIOEngine {
             transport.setSpeakerRoutingConfiguration(configuration)
             refreshExclusiveHold()
             return
+        }
+        // G144: an edit that would be refused at the rebuild is refused now, while the old routing still plays. An edit
+        // of the same outputs cannot silence the leader. The group and leader are the new routing's.
+        if let configuration, active, lifecycle.state != .idle, lifecycle.state != .failed,
+           !wasActive || configuration.outputEndpoints != speakerRoutingConfiguration?.outputEndpoints
+            || configuration.outputGroup != speakerRoutingConfiguration?.outputGroup,
+           FeatureFlags().isEnabled(.multiDAC),
+           let group = OutputGroupTransportPlanner.group(
+               published: recovery.publishedOutputGroup, routing: configuration,
+               selectedUID: routeConfiguration.selectedOutputUID),
+           let leader = outputDevices.first(where: { $0.uid == group.leaderUID }) {
+            try requireSpeakersHearVolume(leader: leader, routing: configuration)
         }
         guard lifecycle.state != .idle, active || wasActive else {
             transport.setSpeakerRoutingConfiguration(configuration)
@@ -195,11 +217,8 @@ extension AudioIOEngine {
             bassManagementEnabled: routing.subwooferSourceCount > 0,
             allowsSilentReference: activeOutputGroup != nil  // the leader may only give the clock (E39 S6c, G119)
         )
-        // Volume and Mute act on the selected output: a silent leader that has its own would keep them from the speakers.
-        if !routing.outputEndpoints.contains(where: { $0.deviceUID == output.uid }),
-           masterVolumeCapabilities.controlMode == .device || masterVolumeCapabilities.usesDeviceMute {
-            throw OutputDeviceProfileError.silentLeaderHasOwnVolume(output.name)
-        }
+        // E39 S6c (G144), before anything plays.
+        if activeOutputGroup != nil { try requireSpeakersHearVolume(leader: output, routing: routing) }
         let renderGraph = try LiveNChannelRenderGraphCompiler.makeGraphStorage(
             routePlan: routePlan,
             sampleRate: output.nominalSampleRate,

@@ -468,10 +468,48 @@ final class E39SetupChangePagesTests: XCTestCase {
         }
         XCTAssertFalse(app.playing)
 
+        // The device is asked, also when the cache still says it has no control of its own.
+        app.engine.stop()  // the refused start left it failed, and a failed engine ignores Start
+        app.volume.hardware = false
+        try app.engine.syncMasterVolumeMonitorToSelectedOutput()
+        app.volume.hardware = true
+        XCTAssertThrowsError(try app.engine.start()) { error in
+            XCTAssertTrue(error.localizedDescription.contains("The dac drives no speaker"), error.localizedDescription)
+        }
+        XCTAssertFalse(app.playing)
+
         let single = try launch()
         try single.engine.replaceSpeakerRoutingConfiguration(pair)
         XCTAssertThrowsError(try single.engine.start())
         XCTAssertFalse(single.playing)
+    }
+
+    /// G144: moving the last speaker off the leader while playing is refused before anything is stored or torn down.
+    func testAnEditThatWouldSilenceALeaderWithItsOwnVolumeKeepsTheOldRoutingPlaying() async throws {
+        let app = try launch()
+        var pair = Self.pair()
+        pair.speakers[1].ways[0].endpoint = Self.ep("other", 1)
+        var state = SpeakerSetupState()
+        state.group = .captured(Self.group(["dac", "other"]))
+        state.routing = .captured(pair)
+        let made = await app.profiles.commit(state)
+        XCTAssertEqual(made.outcome, .committed)
+        try app.engine.start()
+        XCTAssertTrue(app.playing)
+        let playing = try XCTUnwrap(app.engine.speakerRoutingConfiguration)
+
+        var moved = playing
+        moved.speakers[0].ways[0].endpoint = Self.ep("other", 0)
+        XCTAssertThrowsError(try app.engine.replaceSpeakerRoutingConfiguration(moved)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("The dac drives no speaker"), error.localizedDescription)
+        }
+        XCTAssertEqual(app.engine.speakerRoutingConfiguration, playing)
+        XCTAssertTrue(app.playing)
+
+        // A leader with no control of its own may be left silent.
+        app.volume.hardware = false
+        try app.engine.replaceSpeakerRoutingConfiguration(moved)
+        XCTAssertEqual(app.engine.speakerRoutingConfiguration, moved)
     }
 
     func testAnUndoThatDoesNotStartAgainSaysWhy() async throws {
