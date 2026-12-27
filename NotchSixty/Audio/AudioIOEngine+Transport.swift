@@ -64,9 +64,7 @@ extension AudioIOEngine {
         noteBuiltRates(leader: output)
         masterVolume.setBuiltGroupUIDs(activeOutputGroup.map { Set($0.deviceUIDs) })  // E39 S8 (G145)
         applyVolumeSafetyBeforeBuild()  // E30 S5
-        if groupVolumeMembers != nil || usesAppVolumeForGroup, !exclusiveRestorePendingForSelectedOutput, !exclusiveHoldProtectsSelectedOutput {
-            try? synchronizeMasterVolumeFromSelectedDevice()  // app gain before the build
-        }
+        try synchronizeGroupVolumeBeforeBuild()  // app gain before the build
         #if DEBUG
         try transport.buildTransportInterceptorForTesting?(output)
         #endif
@@ -754,6 +752,7 @@ extension AudioIOEngine {
             try? syncMasterVolumeMonitorToSelectedOutput()
         }
         retryPendingExclusiveRestore()
+        releasePendingGroupMutes()  // E39 S8: a member that was away at Unmute
         holdGroupWaitMutes()  // E39 S6i (G112): a device that came back while another one is still away
         // E23 G76: a device that re-enumerated while held (new AudioDeviceID) is watched and protected again.
         if selectedIsPresent, lifecycle.state == .outputHeldByAnotherApp { refreshExclusiveHold() }

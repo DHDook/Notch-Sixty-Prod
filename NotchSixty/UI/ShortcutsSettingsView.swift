@@ -8,11 +8,12 @@ enum ShortcutsSettingsContent {
     static let inputMonitoringURL = URL(
         string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")
 
-    static func statusText(_ state: GlobalVolumeKeyMonitoringState) -> String {
+    static func statusText(_ state: GlobalVolumeKeyMonitoringState, groups: Bool = false) -> String {
+        let orGroup = groups ? ", or plays a device group" : ""
         switch state {
-        case .active: return "Media keys are on. They change Notch Sixty's volume while this output has no volume control of its own, or plays a device group."
+        case .active: return "Media keys are on. They change Notch Sixty's volume while this output has no volume control of its own\(orGroup)."
         case .permissionRequired: return "Input Monitoring is off for Notch Sixty. Turn it on in System Settings > Privacy & Security > Input Monitoring."
-        case .stopped: return "Media keys are used only when the selected output has no volume control of its own, or plays a device group."
+        case .stopped: return "Media keys are used only when the selected output has no volume control of its own\(orGroup)."
         }
     }
 
@@ -79,7 +80,8 @@ struct ShortcutsSettingsView: View {
             }
         }
         card("Media Keys", "speaker.wave.2") {
-            Text(ShortcutsSettingsContent.statusText(volumeKeys.monitoringState))
+            Text(ShortcutsSettingsContent.statusText(
+                volumeKeys.monitoringState, groups: FeatureFlags().isEnabled(.multiDAC)))
                 .fixedSize(horizontal: false, vertical: true)
             if volumeKeys.monitoringState == .permissionRequired, let url = ShortcutsSettingsContent.inputMonitoringURL {
                 Link("Open Input Monitoring Settings", destination: url)

@@ -248,9 +248,13 @@ enum OutputDeviceProfileError: Error, Equatable, LocalizedError {
     case physicalChannelCountOverflow
     case realtimeOutputMapCompilationFailed
     case legacyPhysicalRoutingConflict
+    /// E39 S8: the app volume could not be put over the group.
+    case groupVolumeNotTaken(String)
 
     var errorDescription: String? {
         switch self {
+        case .groupVolumeNotTaken(let name):
+            return "Notch Sixty could not take over the volume of \(name), so it did not start the device group."
         case .profileDisabled:
             return "Enable the Output Device Profile before compiling a live N-channel route plan."
         case .missingSpeaker(let role):

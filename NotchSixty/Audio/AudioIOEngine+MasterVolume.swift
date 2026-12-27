@@ -58,7 +58,7 @@ extension AudioIOEngine {
             }
         }
 
-        if masterVolumeConfiguration.muted, !configuration.muted { releaseGroupHardwareMutes() }
+        let unmuting = masterVolumeConfiguration.muted && !configuration.muted
         let oldSoftwareGain = currentMasterSoftwareGain
         let newSoftwareGain = configuration.softwareGain(for: masterVolumeCapabilities)
         if let session = transportSession, abs(oldSoftwareGain - newSoftwareGain) > 0.000_001 {
@@ -74,6 +74,7 @@ extension AudioIOEngine {
         if let uid = selectedOutputDevice?.uid, masterVolume.owedGroupVolume[uid] != nil {
             masterVolume.setOwedGroupVolume(configuration, for: uid)
         }
+        if unmuting { releaseGroupHardwareMutes() } else if configuration.muted { masterVolume.setGroupUnmutePending([]) }
         persistSoftwareMasterVolumeIfNeeded()
         refreshSeatLevelContour()
         if rises { setWideOutputGain(newSoftwareGain, from: oldSoftwareGain) }
@@ -217,6 +218,8 @@ extension AudioIOEngine {
             setWideOutputGain(newGain, from: oldGain)
         }
         if limited || returned || handover != nil { persistSoftwareMasterVolumeIfNeeded() }
+        masterVolume.keepGroupMutes(on: (masterVolume.groupVolumeUIDs ?? []).union([output.uid]))
+        releasePendingGroupMutes()
     }
 
     func handleMasterVolumeDeviceChange() {

@@ -19,6 +19,18 @@ extension AudioIOEngine {
         activeOutputGroup.map { Set($0.deviceUIDs) } ?? masterVolume.builtGroupUIDs
     }
 
+    /// A session for a group app volume does not cover yet is never built: it would play at the old gain, members
+    /// that should be muted among them. Leaving a group is safe without the read, since app volume then stays on.
+    func synchronizeGroupVolumeBeforeBuild() throws {
+        guard groupVolumeMembers != nil || usesAppVolumeForGroup else { return }
+        var failure: Error?
+        if !exclusiveRestorePendingForSelectedOutput, !exclusiveHoldProtectsSelectedOutput {
+            do { try synchronizeMasterVolumeFromSelectedDevice() } catch { failure = error }
+        }
+        guard let members = groupVolumeMembers, masterVolume.groupVolumeUIDs != members else { return }
+        throw failure ?? OutputDeviceProfileError.groupVolumeNotTaken(selectedOutputDevice?.name ?? "the output")
+    }
+
     /// The group's membership changed: settle the volume before the next build, and show the right controls while stopped.
     func resyncVolumeAfterGroupChange(from before: OutputGroup?) {
         guard activeOutputGroup != before, let output = selectedOutputDevice, outputDevices.contains(where: { $0.uid == output.uid }),
@@ -74,12 +86,18 @@ extension AudioIOEngine {
 
     /// The user unmuted in the app: the mutes it had written to devices, or taken over, come off too.
     func releaseGroupHardwareMutes() {
-        for uid in masterVolume.groupMutedUIDs.sorted() where recovery.exclusiveHoldRestores[uid] == nil {
+        masterVolume.setGroupUnmutePending(masterVolume.groupMutedUIDs)
+        releasePendingGroupMutes()
+    }
+
+    /// A mute comes off the list only once its device reads unmuted; one that is away, held or refusing is tried again.
+    func releasePendingGroupMutes() {
+        guard !masterVolumeConfiguration.muted else { return masterVolume.setGroupUnmutePending([]) }
+        for uid in masterVolume.groupUnmutePending.sorted() where recovery.exclusiveHoldRestores[uid] == nil {
             guard let device = outputDevices.first(where: { $0.uid == uid }) else { continue }
             try? masterVolumeController.setMuted(false, deviceID: device.deviceID)
-            if (try? masterVolumeController.inspect(deviceID: device.deviceID))?.muted != true {
-                masterVolume.removeGroupMutedUID(uid)
-            }
+            guard let after = try? masterVolumeController.inspect(deviceID: device.deviceID), after.muted != true else { continue }
+            masterVolume.removeGroupMutedUID(uid)
         }
     }
 
@@ -106,20 +124,35 @@ extension AudioIOEngine {
         // differ, or one whose range ends above the level keeps app volume.
         guard let level = latest.level, let readingDB = latest.levelDB,
               (latest.loudestLevel ?? level) - level <= VolumeSafetyState.deviceTolerance,
-              let appDB = MasterVolumeConfiguration.softwareTaperDB(forLevel: volume.level),
-              case let deviceDB = max(readingDB, masterVolume.handoverBaselineDB[output.uid] ?? readingDB),
-              let target = masterVolumeController.volumeLevel(forDecibels: deviceDB + appDB, deviceID: output.deviceID),
-              target.isFinite else { return refusedHandover(output) }
-        masterVolume.setHandoverBaselineDB(deviceDB, for: output.uid)
+              let appDB = MasterVolumeConfiguration.softwareTaperDB(forLevel: volume.level) else { return refusedHandover(output) }
+        // After a try that did not work, the level is still counted from the earlier reading only while the device reads what
+        // that try left it at, or what it was asked for (a write that landed late). Anyone else's change counts from now.
+        let deviceDB = masterVolume.failedHandovers[output.uid].flatMap { failed in
+            abs(readingDB - failed.readDB) <= Self.sameReadingDB || abs(readingDB - failed.goalDB) <= Self.handoverToleranceDB
+                ? failed.baselineDB : nil
+        } ?? readingDB
+        let goalDB = deviceDB + appDB
+        guard let target = masterVolumeController.volumeLevel(forDecibels: goalDB, deviceID: output.deviceID), target.isFinite
+        else { return refusedHandover(output) }
         let goal = min(max(target, 0), level)
-        latest = bringingDown(latest, to: goal, output: output)
+        // One write unless the device rounds up: lower writes to one that has not followed yet would end it too low.
+        latest = bringingDown(latest, to: goal, output: output, onlyIfNear: true)
         guard (latest.loudestLevel ?? latest.level ?? 1) <= goal + VolumeSafetyState.deviceTolerance,
-              let nowDB = latest.levelDB, nowDB <= deviceDB + appDB + Self.handoverToleranceDB else { return refusedHandover(output) }
+              let nowDB = latest.levelDB, nowDB <= goalDB + Self.handoverToleranceDB else {
+            if let readDB = latest.levelDB {
+                masterVolume.setFailedHandover(
+                    FailedHandover(baselineDB: deviceDB, readDB: readDB, goalDB: goalDB), for: output.uid)
+            }
+            return refusedHandover(output)
+        }
+        masterVolume.setFailedHandover(nil, for: output.uid)
         return latest
     }
 
     /// Coarse device steps: less than anyone hears as a change of level.
     static let handoverToleranceDB = 0.5
+    /// A device nobody touched reads the same value again.
+    static let sameReadingDB = 0.01
 
     private func refusedHandover(_ output: AudioOutputDevice) -> MasterVolumeDeviceSnapshot? {
         let message = "Notch Sixty could not turn \(output.name) itself down to the level that was playing, so it keeps using its own volume for it."
