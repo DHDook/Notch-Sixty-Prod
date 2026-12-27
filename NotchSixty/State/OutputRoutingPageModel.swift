@@ -21,7 +21,7 @@ final class OutputRoutingPageModel: ObservableObject {
         var channelsInUse: Int
         var ratesText: String
         var clockText: String
-        /// Wired by S8; "not running" until then.
+        /// From the playing group's health (S8); "not running" without one.
         var driftText: String
         var delayText: String
     }
@@ -80,6 +80,14 @@ final class OutputRoutingPageModel: ObservableObject {
     /// E39 S6a: each member's start offset state (empty without a running group); fills the delay column.
     @Published private(set) var offsets: [String: OutputGroupOffsetStatus] = [:]
 
+    /// E39 S8 (G8, G18): the playing group's state by device; fills the drift and delay columns while it exists.
+    @Published private(set) var health: [String: OutputGroupDeviceHealth] = [:]
+
+    func setHealth(_ devices: [OutputGroupDeviceHealth]) {
+        let next = Dictionary(devices.map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
+        if next != health { health = next }
+    }
+
     var group: OutputGroup? { document?.group }
 
     var deviceRows: [DeviceRow] {
@@ -96,7 +104,8 @@ final class OutputRoutingPageModel: ObservableObject {
                 ratesText: device.map { OutputGroupRateCandidate($0).ratesText } ?? "not connected",
                 clockText: Self.clockText(
                     device: device, isLeader: member.deviceUID == document.group.leaderUID, leaderDomain: leaderDomain),
-                driftText: Self.notRunningText, delayText: offsets[member.deviceUID]?.delayText ?? Self.notRunningText)
+                driftText: health[member.deviceUID]?.driftText ?? Self.notRunningText,
+                delayText: health[member.deviceUID]?.delayText ?? offsets[member.deviceUID]?.delayText ?? Self.notRunningText)
         }
         rows += devices.filter { document.group.member($0.uid) == nil }.map { device in
             DeviceRow(
@@ -240,12 +249,15 @@ final class OutputRoutingPageModel: ObservableObject {
     }
 
     /// The arrangement edits: a sub is added to or removed from the arrangement; everything else is refused with its reason.
-    private func editArrangement(_ document: OutputSetupDocument, _ edit: (inout SystemArrangement) throws -> Void) {
+    private func editArrangement(
+        _ document: OutputSetupDocument, whenStored: @escaping () -> Void = {},
+        _ edit: (inout SystemArrangement) throws -> Void
+    ) {
         guard var arrangement = document.arrangement else { return }
         do { try edit(&arrangement) } catch { return fail(error) }
         var next = document
         next.arrangement = arrangement
-        commit(next)
+        commit(next, whenStored: whenStored)
     }
 
     private static let arrangementMainsText = "The main speakers follow the speaker layout. Change it on the Speakers step of Full setup."
@@ -512,9 +524,44 @@ final class OutputRoutingPageModel: ObservableObject {
     func applyConnections() {
         guard canEditConnections, let document, hasUnappliedConnections else { return }
         if let first = connectionIssues.first { return errorText = first.text }
+        // E39 S8 (G10): wiring that the speaker layout made is changed in the layout, so both stay in step and the change
+        // is Full setup's, with its mute and its crossover questions.
+        if let moved = Self.arrangement(of: document, moving: draft) {
+            return editArrangement(document, whenStored: { [weak self] in self?.draft = [:] }) { $0 = moved }
+        }
         var next = document
         next.routing = effectiveRouting
         commit(next) { [weak self] in self?.draft = [:] }
+    }
+
+    /// A group's arrangement with the edited ways' outputs moved: each main speaker and sub keeps its place in the
+    /// layout. nil when the stored routing is not the one the layout made (no layout, one device, or wiring of its own).
+    private static func arrangement(
+        of document: OutputSetupDocument, moving draft: [UUID: PhysicalOutputEndpoint]
+    ) -> SystemArrangement? {
+        guard var arrangement = document.arrangement, !arrangement.outputs.group.isSingleDevice,
+              let routing = document.routing, routing.matrix.isEmpty,
+              case .success(let made) = SystemArrangementCompiler.compile(arrangement, allowsOutputGroups: true),
+              let compiled = made.speakerRouting, compiled.speakers.count == routing.speakers.count,
+              // Each speaker and sub is still on the output the layout gave it: swapped wiring is the user's own.
+              routing.speakers.allSatisfy({ speaker in
+                  speaker.ways.count == 1 && compiled.speakers.contains {
+                      $0.source == speaker.source && $0.ways.map(\.endpoint) == speaker.ways.map(\.endpoint)
+                  }
+              }) else { return nil }
+        let ways = routing.speakers.flatMap(\.ways)
+        // A managed LFE has no output of its own, whatever its entry says.
+        let managed = arrangement.bass == .dspToSubOutputs
+        func plays(_ speaker: ArrangedSpeaker) -> Bool { !(managed && speaker.role == .lowFrequencyEffects) }
+        let moves = Dictionary(
+            ways.compactMap { way in draft[way.id].map { (way.endpoint, $0) } }, uniquingKeysWith: { first, _ in first })
+        for index in arrangement.speakers.indices where plays(arrangement.speakers[index]) {
+            if let new = arrangement.speakers[index].directEndpoint.flatMap({ moves[$0] }) {
+                arrangement.speakers[index].feed = .direct(new)
+            }
+        }
+        arrangement.subOutputs = arrangement.subOutputs.map { moves[$0] ?? $0 }
+        return arrangement
     }
 
     // MARK: Old routing (E39 G4)

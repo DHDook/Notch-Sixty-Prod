@@ -429,6 +429,11 @@ final class OutputGroupTransportTests: XCTestCase {
         rig.engine.applyOutputGroupOffsetEstimates(estimate(0.0145), output: output)
         XCTAssertEqual(rig.engine.lifecycleState, .idle, "above 1 ms the group stops")
         XCTAssertTrue(rig.engine.lastErrorDescription?.contains("Re-measure offset") == true)
+        // E39 S8: the light keeps the reason after the session is gone, until the next start.
+        XCTAssertEqual(rig.engine.outputGroupDeviceHealth.map(\.state), [.stopped, .offsetStop])
+        try rig.engine.start()
+        XCTAssertFalse(rig.engine.outputGroupDeviceHealth.contains { $0.state == .offsetStop })
+        XCTAssertEqual(rig.engine.outputGroupDeviceHealth.map(\.uid), ["main", "sat"])
     }
 
     // MARK: Flags off
@@ -529,6 +534,7 @@ final class OutputGroupTransportTests: XCTestCase {
         let rig = try makeRig(
             devices: [Self.device(10, "main", rate: 96_000), Self.device(11, "sat", rate: 48_000)], leader: "sat")
         XCTAssertNil(rig.engine.activeOutputGroup)
+        XCTAssertTrue(rig.engine.outputGroupDeviceHealth.isEmpty)
         try rig.engine.start()
         defer { finish(rig) }
         XCTAssertEqual(rig.requests.all.first?.output.uid, "main", "the selected output is still the reference")
@@ -544,6 +550,7 @@ final class OutputGroupTransportTests: XCTestCase {
         let rig = try makeRig(devices: [Self.device(10, "main", rate: 96_000)], members: ["main"])
         try rig.engine.replaceSpeakerRoutingConfiguration(nil)
         XCTAssertNil(rig.engine.activeOutputGroup)
+        XCTAssertTrue(rig.engine.outputGroupDeviceHealth.isEmpty)
     }
 
     // MARK: Planner

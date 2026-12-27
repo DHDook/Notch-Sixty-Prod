@@ -345,6 +345,52 @@ final class E39SetupChangePagesTests: XCTestCase {
         XCTAssertTrue(app.playing, "a refusal does not stop playback")
     }
 
+    // E39 S8 (G10): a layout's wiring is changed in the layout, so Full setup and this page stay in step.
+    func testTheOutputRoutingPageMovesTheWiringOfAStoredLayout() async throws {
+        let app = try await app(.arrangedGroup)
+        installStart(app)
+        let model = page(app)
+        let ways = try XCTUnwrap(model.document?.routing?.speakers.flatMap(\.ways))
+        XCTAssertEqual(ways.map(\.endpoint), [Self.ep("dac", 0), Self.ep("dac", 1), Self.ep("other", 0)])
+        model.setWayChannel(ways[0].id, channelIndex: 1)  // left and right swapped
+        model.setWayChannel(ways[1].id, channelIndex: 0)
+        model.setWayChannel(ways[2].id, channelIndex: 4)  // the subwoofer moves along the second device
+        model.applyConnections()
+        XCTAssertNil(model.errorText)
+        await finished(app)
+        XCTAssertFalse(model.hasUnappliedConnections)
+        // E39 S8: a light per device of the group that plays.
+        XCTAssertEqual(app.engine.outputGroupDeviceHealth.map(\.uid), ["dac", "other"])
+        XCTAssertEqual(app.engine.outputGroupDeviceHealth.map(\.name), ["The dac", "The other"])
+
+        let stored = try XCTUnwrap(app.stored?.systemArrangement)
+        XCTAssertEqual(stored.speakers.map(\.directEndpoint), [Self.ep("dac", 1), Self.ep("dac", 0)])
+        XCTAssertEqual(stored.subOutputs, [Self.ep("other", 4)])
+        XCTAssertEqual(app.wiring, [Self.ep("dac", 1), Self.ep("dac", 0), Self.ep("other", 4)])
+        XCTAssertTrue(app.playing)
+        // Levels stay with their speaker or get quieter; a move never makes one louder.
+        let trims = try XCTUnwrap(app.engine.speakerRoutingConfiguration?.speakers.map { $0.ways[0].trimDB })
+        for (now, before) in zip(trims, [-3, -5, -8]) { XCTAssertLessThanOrEqual(now, Double(before) + 0.001) }
+    }
+
+    /// Left and right swapped in the routing alone: moving the sub must not swap them back.
+    func testMovingTheSubKeepsWiringThatDiffersFromTheStoredLayout() async throws {
+        let app = try await app(.arrangedGroup)
+        installStart(app)
+        var swapped = try XCTUnwrap(app.profiles.selectedOutputSetupDocument())
+        swapped.routing?.speakers[0].ways[0].endpoint = Self.ep("dac", 1)
+        swapped.routing?.speakers[1].ways[0].endpoint = Self.ep("dac", 0)
+        try app.profiles.replaceSelectedOutputSetupDocument(swapped, lowerHighPass: .confirmed)
+        await finished(app)
+        let model = page(app)
+        let sub = try XCTUnwrap(model.document?.routing?.speakers.last?.ways.first)
+        model.setWayChannel(sub.id, channelIndex: 4)
+        model.applyConnections()
+        XCTAssertNil(model.errorText)
+        await finished(app)
+        XCTAssertEqual(app.wiring, [Self.ep("dac", 1), Self.ep("dac", 0), Self.ep("other", 4)])
+    }
+
     // MARK: Speakers page
 
     func testTheSpeakersEditorKeepsTheGroupItsLevelsAndNeverLosesACrossover() async throws {

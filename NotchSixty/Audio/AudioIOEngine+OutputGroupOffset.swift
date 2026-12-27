@@ -101,6 +101,7 @@ extension AudioIOEngine {
         if let message = evaluation.stopMessage {
             let exposed = crossoverExposureWarning  // E39 S6h (G95): read while the crossover is still in use
             stop(cause: .other)
+            recovery.groupOffsetStop = output.offsetStatuses
             setLastError(exposed.map { "\(message) \($0)" } ?? message)
             return
         }

@@ -74,6 +74,7 @@ extension AudioIOEngine {
     func setOutputGroup(_ group: OutputGroup?) {
         let before = activeOutputGroup
         recovery.setPublishedOutputGroup(group)
+        if activeOutputGroup != before { recovery.groupOffsetStop = [:] }
         resyncVolumeAfterGroupChange(from: before)
         guard lifecycle.state == .running, activeOutputGroup != before else { return }
         scheduleSampleRateReconfiguration(countsAsSampleRateChange: false, fadeOut: true, settleDelay: 0.03)
@@ -120,6 +121,7 @@ extension AudioIOEngine {
         case .failure(let issue): throw OutputGroupTransportError.refused(issue)
         }
         let byUID = Dictionary(outputDevices.map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
+        recovery.groupOffsetStop = [:]
         var running: [AudioOutputDevice] = []
         for member in group.orderedForTransport {
             guard let device = byUID[member.deviceUID] else {

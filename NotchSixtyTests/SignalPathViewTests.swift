@@ -5,6 +5,8 @@ import XCTest
 /// A canned engine for the Signal path page: a snapshot to read and a live value to poll.
 @MainActor
 final class FakeSignalPathSource: SignalPathSource {
+    var health: [OutputGroupDeviceHealth] = []
+    func deviceHealth() -> [OutputGroupDeviceHealth] { health }
     var running = true
     var snap: SignalPathSnapshot?
     var liveValue: SignalPathLive?

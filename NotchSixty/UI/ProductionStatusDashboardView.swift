@@ -192,6 +192,7 @@ struct ProductionStatusDashboardView: View {
                 }
                 if !state.attention.isEmpty { attentionArea(state.attention) }
                 nowPlayingRow(state.nowPlaying)
+                if engine.activeOutputGroup != nil { OutputGroupHealthCard { engine.outputGroupDeviceHealth } }
                 entryCard
                 StereoSignatureVUMeterPanel(engine: engine)
                 if !FeatureFlags().isEnabled(.vuFaceplate) { loudnessLine }

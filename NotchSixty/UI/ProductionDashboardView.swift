@@ -55,6 +55,8 @@ struct ProductionDashboardView: View {
 
                 entryCard
 
+                if engine.activeOutputGroup != nil { OutputGroupHealthCard { engine.outputGroupDeviceHealth } }
+
                 StereoSignatureVUMeterPanel(engine: engine)
 
                 ProductionActionErrorBanner(message: $actionError)
