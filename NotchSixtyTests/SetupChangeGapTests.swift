@@ -2118,6 +2118,7 @@ final class SetupChangeGapTests: XCTestCase {
             let text = app.engine.lastErrorDescription ?? ""
             XCTAssertTrue(text.contains("dac is muted until then") && text.contains("Stop ends the mute"), text)
             XCTAssertFalse(text.contains("third"), text)
+            XCTAssertTrue(text.hasPrefix("Waiting for \(gone.name) to return."), "G117: \(text)")
             // Also while the group is whole again and only its program source is missing.
             XCTAssertTrue(app.engine.withGroupMuteText("Waiting.").hasPrefix("Waiting. dac is muted"))
             // The limit of a forgotten gap does not end a wait that can last for hours.
@@ -2427,6 +2428,47 @@ final class SetupChangeGapTests: XCTestCase {
         }
         XCTAssertNil(app.engine.speakerRoutingConfiguration?.speakers[0].ways[low].lowPass)
         XCTAssertEqual(app.engine.lifecycleState, .running)
+    }
+
+    /// E39 S8 (G118): with every output here and only the programme source gone, the crossover outputs are muted too.
+    func testAGroupWaitingOnlyForItsProgramSourceMutesTheOutputsThatNeedTheirCrossover() async throws {
+        let hardware = Volume()
+        hardware.levels = [70: 0.4, 71: 0.6, 72: 0.5]
+        let app = try await playingGroup(on: hardware)
+        var fold = ProgramFoldDown()
+        fold.programSourceDeviceUID = "elsewhere"
+        try app.engine.applyProgramFoldDown(try XCTUnwrap(ProgramFoldDownPlan(layout: .fiveOne, foldDown: fold)))
+        app.engine.beginOutputRecovery()
+        XCTAssertEqual(app.engine.lifecycleState, .recoveringOutput)
+        XCTAssertTrue(hardware.isSilent(70))
+        XCTAssertFalse(hardware.isSilent(72), "no crossover, no mute")
+        app.engine.performRecoveryAttempt(generation: app.engine.recoveryGeneration)
+        let text = app.engine.lastErrorDescription ?? ""
+        XCTAssertTrue(text.contains("dac is muted until then"), text)
+        app.engine.stop()
+        XCTAssertFalse(hardware.isSilent(70))
+        XCTAssertEqual(hardware.levels, [70: 0.4, 71: 0.6, 72: 0.5])
+    }
+
+    /// E39 S8 (G142): a woofer's output taken by a way that only has a subsonic high-pass is asked like the woofer.
+    func testASubsonicOnlyWayOnAWoofersOutputIsAskedAboutTheLowPass() throws {
+        let old = Self.active
+        let woofer = old.speakers[0].ways[0]
+        let corner = try XCTUnwrap(woofer.lowPass?.cornerHz)
+        func replaced(highPassHz: Double) throws -> SpeakerRoutingConfiguration {
+            var new = old
+            new.speakers[0].ways[0].id = UUID()
+            new.speakers[0].ways[0].role = .woofer
+            new.speakers[0].ways[0].lowPass = nil
+            var highPass = try XCTUnwrap(old.speakers[0].ways[1].highPass)
+            highPass.cornerHz = highPassHz
+            new.speakers[0].ways[0].highPass = highPass
+            return new
+        }
+        let asked = HighPassLoweringCheck.lowered(from: old, to: try replaced(highPassHz: 20), references: [:])
+        XCTAssertEqual(asked?.kind, .lowPass)
+        XCTAssertEqual(asked?.fromHz, corner)
+        XCTAssertNil(HighPassLoweringCheck.lowered(from: old, to: try replaced(highPassHz: corner), references: [:]))
     }
 
     /// A midrange counts; a tweeter's and a subwoofer's low-pass do not.

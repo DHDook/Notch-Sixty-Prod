@@ -290,30 +290,21 @@ final class SpeakerMeasurementLabController: ObservableObject {
         lastErrorDescription = nil
     }
 
-    /// G125: with one device a full-range Lab sweep never reaches an output whose routed driver nobody named, nor one named
-    /// as a tweeter or midrange. A group's route plan has already asked this.
+    /// G125: the shared rule, on the output this source sweeps. A group's route plan has already asked it.
     private func refuseUnnamedDriver(
         behind source: MultichannelCalibrationSource, profile: OutputDeviceProfileConfiguration
     ) throws {
-        guard engine.activeOutputGroup == nil, let routing = profiles.labSpeakerRouting, routing.enabled else { return }
+        guard engine.activeOutputGroup == nil else { return }
         let endpoint: PhysicalOutputEndpoint?
         switch source {
         case .speaker(let role): endpoint = profile.speakerAssignments.first { $0.role == role }?.destination
         case .subwoofer(let index): endpoint = profile.subwooferAssignments.first { $0.index == index }?.destination
         }
-        for speaker in routing.speakers {
-            for way in speaker.ways where way.endpoint == endpoint {
-                let refusal: Error
-                if !way.isDriverTypeKnown {
-                    refusal = SpeakerMeasurementLabRoutedWayError.driverTypeUnknown(SpeakerSetupPlanner.driverName(speaker, way))
-                } else if way.role == .tweeter || way.role == .midrange {
-                    refusal = OutputGroupMeasurementIssue.activeSpeaker(speaker.name)
-                } else { continue }
-                state = .blocked
-                lastErrorDescription = refusal.localizedDescription
-                throw refusal
-            }
-        }
+        guard let endpoint,
+              let refusal = DriverSweepRule.refusal(behind: [endpoint], routing: profiles.labSpeakerRouting) else { return }
+        state = .blocked
+        lastErrorDescription = refusal.localizedDescription
+        throw refusal
     }
 
     func beginNextMeasurement() throws {

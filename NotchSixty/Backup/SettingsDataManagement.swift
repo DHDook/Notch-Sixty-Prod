@@ -129,6 +129,7 @@ enum SettingsPreferenceKeys {
             PreferenceKeys.quietZoneMeasuredLatency, PreferenceKeys.quietZoneEarnedCaps,
             PreferenceKeys.quietZoneSurveys, PreferenceKeys.quietZoneFeedForwardReferenceChannel,
             PreferenceKeys.acousticsResultHistory, UserDefaultsMasterVolumeStore.deviceOffsetsKey,
+            UserDefaultsMasterVolumeStore.groupVolumeMemoryKey,
         ]
     }
 }

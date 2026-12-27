@@ -100,7 +100,7 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
                     }
                     environmentCard
                     ProductionMeasurementDriverTypeCard(
-                        profiles: profiles, measuring: lab.state == .measuring || lab.state == .analyzing, forLab: true)
+                        profiles: profiles, measuring: lab.state == .measuring || lab.state == .analyzing, includesOneDevice: true)
                     if tab == .measure {
                         levelAndNoiseSection
                     }

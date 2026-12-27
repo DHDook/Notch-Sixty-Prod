@@ -36,6 +36,8 @@ final class OutputRecoveryState {
     @ObservationIgnored var crossoverGap = (active: false, owned: false, generation: UInt64(0))
     /// E39 S6i (G112): recovery waits for a lost group member with these devices muted (or tried); nil when it does not.
     @ObservationIgnored var groupWait: (treated: Set<AudioDeviceID>, message: String?)?
+    /// E39 S8 (G117): each group member's name as last built, for the message once it is gone.
+    @ObservationIgnored var groupMemberNames: [String: String] = [:]
     /// E39 S6f (G98): the same records on disk, for those of a setup change; the app sets it, and nothing is kept without it.
     @ObservationIgnored var muteRecords: SetupMuteRecordStore?
     /// G98: records of the last run whose device is still as that run left it, or was not seen yet: each is checked again

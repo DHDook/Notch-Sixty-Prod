@@ -2,8 +2,8 @@ import SwiftUI
 
 // E39 S6c (G51): a measurement through an output group refuses a driver whose type nobody named, because a full-range
 // sweep would destroy a tweeter. This card appears beside the measurement whenever that is the reason, so the type can be
-// given there; the routing editor keeps its own picker. In the Speaker Lab the card also names the drivers of one device
-// (G125, owner 25 Dec 2026). Control plane only.
+// given there; the routing editor keeps its own picker. In the Speaker Lab and Room Correction the card also names the
+// drivers of one device (G125, G143). Control plane only.
 
 /// One driver that needs its type named before a group can be measured.
 struct UnnamedDriver: Identifiable, Equatable {
@@ -64,14 +64,14 @@ struct ProductionMeasurementDriverTypeCard: View {
     @ObservedObject var profiles: ProductProfileController
     /// A sweep is playing or being read: the speakers must not change under it.
     var measuring = false
-    /// The Speaker Lab names the drivers of one device too.
-    var forLab = false
+    /// The Speaker Lab and Room Correction name the drivers of one device too (G125, G143).
+    var includesOneDevice = false
     /// After a type was stored, for a page that caches what can be measured.
     var onNamed: () -> Void = {}
     @State private var refusal: String?
 
     var body: some View {
-        let drivers = forLab ? profiles.labUnnamedDrivers : profiles.unnamedGroupDrivers
+        let drivers = includesOneDevice ? profiles.labUnnamedDrivers : profiles.unnamedGroupDrivers
         if !drivers.isEmpty {
             GroupBox("Driver types") {
                 VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {

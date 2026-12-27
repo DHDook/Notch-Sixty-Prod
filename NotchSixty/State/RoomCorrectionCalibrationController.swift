@@ -369,6 +369,12 @@ final class RoomCorrectionCalibrationController: ObservableObject {
         // A group that cannot be measured is refused before playback stops.
         let route = try engine.measurementRoutePlan()
         try playbackControl.requireCrossover()  // E39 S6f (G56): also while playback is about to start again
+        // E39 S8 (G143): with one device the two sweeps go straight to its first two channels.
+        if route == nil, let refusal = DriverSweepRule.refusal(
+            behind: (0...1).map { PhysicalOutputEndpoint(deviceUID: output.uid, channelIndex: $0) },
+            routing: engine.speakerRoutingConfiguration) {
+            throw refusal
+        }
 
         do {
             if state == .idle {

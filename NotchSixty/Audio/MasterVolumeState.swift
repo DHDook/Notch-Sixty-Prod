@@ -1,13 +1,5 @@
 import Foundation
 
-/// E39 S8: a handover the device did not take, in dB of its own volume.
-struct FailedHandover: Equatable, Codable, Sendable {
-    /// What it read before the first try: the level the app volume was playing over.
-    var baselineDB: Double
-    /// What it read after the last try.
-    var readDB: Double
-}
-
 /// E23 S4 part 4 (G20): the master volume of `AudioIOEngine`: level and mute, what the selected output can do, the
 /// media-key step and the output whose stored volume was last restored. Fields are `private(set)`; they change only
 /// through these methods, called from `AudioIOEngine+MasterVolume.swift`, the output selection and the key-step setter.
@@ -26,12 +18,27 @@ final class MasterVolumeState {
     private(set) var groupVolumeUIDs: Set<String>?
     /// The group the built session plays; nil for a single device.
     @ObservationIgnored private(set) var builtGroupUIDs: Set<String>?
+    /// What the groups left on their members' own volumes (G148, G149). Once `connect` has a store it is read from and
+    /// written to it each time, so erasing the stored data is not undone by a copy kept here.
+    private(set) var memory: GroupVolumeMemory {
+        get { memoryStore?.storedGroupVolumeMemory() ?? unstoredMemory }
+        set {
+            guard newValue != memory else { return }
+            if let memoryStore { memoryStore.storeGroupVolumeMemory(newValue) } else { unstoredMemory = newValue }
+        }
+    }
+    @ObservationIgnored private var unstoredMemory = GroupVolumeMemory()
+    @ObservationIgnored private var memoryStore: (any GroupVolumePersisting)?
     /// Devices a group covered that have not taken its level onto their own controls yet, with the level and Mute owed.
-    /// For this run of the app.
-    @ObservationIgnored private(set) var owedGroupVolume: [String: MasterVolumeConfiguration] = [:]
+    var owedGroupVolume: [String: MasterVolumeConfiguration] { memory.owed.mapValues(\.configuration) }
     /// The last try to hand each owed device the level that did not work, so a retry never takes it off twice.
-    @ObservationIgnored private(set) var failedHandovers: [String: FailedHandover] = [:]
-    func setFailedHandover(_ value: FailedHandover?, for uid: String) { failedHandovers[uid] = value }
+    var failedHandovers: [String: FailedHandover] { memory.failed }
+    func setFailedHandover(_ value: FailedHandover?, for uid: String) { memory.failed[uid] = value }
+    var turnedDownDevices: [String: TurnedDownDevice] { memory.turnedDown }
+    func setTurnedDown(_ value: TurnedDownDevice?, for uid: String) { memory.turnedDown[uid] = value }
+    func connect(_ store: any GroupVolumePersisting) {
+        if memoryStore == nil { memoryStore = store }
+    }
     /// Devices whose own mute the app's Mute stands for, taken off again on unmute.
     @ObservationIgnored private(set) var groupMutedUIDs: Set<String> = []
     /// Those the user has unmuted in the app that have not taken it yet: absent, held or refusing.
@@ -58,19 +65,29 @@ final class MasterVolumeState {
     func setGroupVolumeUIDs(_ uids: Set<String>?) {
         // A member that drops out of a group that stays one is owed too.
         if let old = groupVolumeUIDs, let uids {
-            for uid in old.subtracting(uids) { owedGroupVolume[uid] = configuration }
+            for uid in old.subtracting(uids) { owe(configuration, to: uid, from: old) }
         }
         if groupVolumeUIDs != uids { groupVolumeUIDs = uids }
         guard let uids else { groupMutedUIDs = []; groupUnmutePending = []; return }
         for uid in uids { setOwedGroupVolume(nil, for: uid) }
     }
+    /// Notes what a member that left is owed, also while its volume cannot be settled yet: a quit must not forget it.
+    func owe(_ value: MasterVolumeConfiguration, to uid: String, from group: Set<String>) {
+        memory.owed[uid] = OwedGroupVolume(level: value.level, muted: value.muted, group: group)
+    }
+    /// Changes what a device already owed is owed, or clears it.
     func setOwedGroupVolume(_ value: MasterVolumeConfiguration?, for uid: String) {
-        owedGroupVolume[uid] = value
-        if value == nil { failedHandovers[uid] = nil }
+        guard let value else {
+            memory.owed[uid] = nil
+            memory.failed[uid] = nil
+            return
+        }
+        memory.owed[uid]?.level = value.level
+        memory.owed[uid]?.muted = value.muted
     }
     /// The group is gone: every member it covered now owes `value`.
     func endGroupVolume(owing value: MasterVolumeConfiguration) {
-        for uid in groupVolumeUIDs ?? [] { owedGroupVolume[uid] = value }
+        if let group = groupVolumeUIDs { for uid in group { owe(value, to: uid, from: group) } }
         setGroupVolumeUIDs(nil)
     }
     func setBuiltGroupUIDs(_ uids: Set<String>?) { builtGroupUIDs = uids }

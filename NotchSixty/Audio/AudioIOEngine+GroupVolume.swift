@@ -33,7 +33,14 @@ extension AudioIOEngine {
 
     /// The group's membership changed: settle the volume before the next build, and show the right controls while stopped.
     func resyncVolumeAfterGroupChange(from before: OutputGroup?) {
-        guard activeOutputGroup != before, let output = selectedOutputDevice, outputDevices.contains(where: { $0.uid == output.uid }),
+        guard activeOutputGroup != before else { return }
+        // G149: owed from the change itself; the sync below may not be possible now.
+        if let covered = masterVolume.groupVolumeUIDs {
+            for uid in covered.subtracting(activeOutputGroup?.deviceUIDs ?? []) {
+                masterVolume.owe(masterVolumeConfiguration, to: uid, from: covered)
+            }
+        }
+        guard let output = selectedOutputDevice, outputDevices.contains(where: { $0.uid == output.uid }),
               lifecycle.state != .outputHeldByAnotherApp, !exclusiveRestorePendingForSelectedOutput else { return }
         do { try syncMasterVolumeMonitorToSelectedOutput() } catch { setLastError(error.localizedDescription) }
     }
@@ -107,6 +114,7 @@ extension AudioIOEngine {
         _ volume: MasterVolumeConfiguration, device snapshot: MasterVolumeDeviceSnapshot, output: AudioOutputDevice
     ) -> MasterVolumeDeviceSnapshot? {
         guard recovery.exclusiveHoldRestores[output.uid] == nil, !exclusiveHoldProtectsSelectedOutput else { return nil }
+        forgetStaleFailedHandover(snapshot, outputUID: output.uid)
         var latest = snapshot
         if volume.muted, snapshot.capabilities.usesDeviceMute {
             // Noted first: whether it works out or not, the app's Mute has to be able to take it off.
@@ -128,9 +136,10 @@ extension AudioIOEngine {
         // After a try that did not work, the level is still counted from the earlier reading only while the device reads what
         // that try left it at. Any other reading counts from now: a write that landed late reads like the user turning the
         // device down, so it takes the level off again (quieter) rather than risk a rise.
-        let deviceDB = masterVolume.failedHandovers[output.uid].flatMap { failed in
-            abs(readingDB - failed.readDB) <= Self.sameReadingDB ? failed.baselineDB : nil
-        } ?? readingDB
+        let failed = masterVolume.failedHandovers[output.uid].flatMap { failed in
+            abs(readingDB - failed.readDB) <= Self.sameReadingDB ? failed : nil
+        }
+        let deviceDB = failed?.baselineDB ?? readingDB, deviceLevel = failed?.baselineLevel ?? level
         let goalDB = deviceDB + appDB
         guard let target = masterVolumeController.volumeLevel(forDecibels: goalDB, deviceID: output.deviceID), target.isFinite
         else { return refusedHandover(output) }
@@ -140,12 +149,23 @@ extension AudioIOEngine {
         guard (latest.loudestLevel ?? latest.level ?? 1) <= goal + VolumeSafetyState.deviceTolerance,
               let nowDB = latest.levelDB, nowDB <= goalDB + Self.handoverToleranceDB else {
             if let readDB = latest.levelDB {
-                masterVolume.setFailedHandover(FailedHandover(baselineDB: deviceDB, readDB: readDB), for: output.uid)
+                masterVolume.setFailedHandover(
+                    FailedHandover(baselineDB: deviceDB, baselineLevel: deviceLevel, readDB: readDB), for: output.uid)
             }
             return refusedHandover(output)
         }
         masterVolume.setFailedHandover(nil, for: output.uid)
+        noteTurnedDown(
+            before: (deviceLevel, deviceDB), read: (level, readingDB), after: latest, appLevel: volume.level, output: output)
         return latest
+    }
+
+    /// A failed try counts only while the device still reads what it left, whatever the next try is refused for.
+    private func forgetStaleFailedHandover(_ snapshot: MasterVolumeDeviceSnapshot, outputUID uid: String) {
+        guard let failed = masterVolume.failedHandovers[uid] else { return }
+        if let readDB = snapshot.levelDB, abs(readDB - failed.readDB) <= Self.sameReadingDB,
+           let level = snapshot.level, (snapshot.loudestLevel ?? level) - level <= VolumeSafetyState.deviceTolerance { return }
+        masterVolume.setFailedHandover(nil, for: uid)
     }
 
     /// Coarse device steps: less than anyone hears as a change of level.
