@@ -204,7 +204,7 @@ struct PlayedLevels {
     static func voicing(of way: RoutedWay) -> String? {
         if !way.eq.isEmpty { return "driver EQ" }
         if way.linkwitz != nil { return "Linkwitz transform" }
-        if way.linearisation != nil { return "driver linearisation" }
+        if way.linearisation != nil { return "driver linearization" }
         if way.importedFIR != nil { return "imported FIR filter" }
         return nil
     }

@@ -96,7 +96,7 @@ struct OutputHeadroom: Equatable, Sendable {
     var applySkipReason: String? {
         if !isComplete { return "the estimate is incomplete" }
         if !hasOwnTrim { return "a crossover output has no trim of its own" }
-        if isSilent || programmeIsSilent { return "no programme reaches it now" }
+        if isSilent || programmeIsSilent { return "no program reaches it now" }
         if includesOtherOutputs { return "part of this comes from other outputs, which its trim cannot lower" }
         return nil
     }

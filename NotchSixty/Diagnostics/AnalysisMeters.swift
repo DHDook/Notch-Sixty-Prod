@@ -175,7 +175,7 @@ struct HeadroomStripModel: Equatable, Sendable {
 
     private static var widePoints: [HeadroomPoint] {
         [
-            HeadroomPoint(id: "input", title: "Programme", peakDBFS: floorDB, holdDBFS: floorDB),
+            HeadroomPoint(id: "input", title: "Program", peakDBFS: floorDB, holdDBFS: floorDB),
             HeadroomPoint(id: "output", title: "Output", peakDBFS: floorDB, holdDBFS: floorDB),
         ]
     }
