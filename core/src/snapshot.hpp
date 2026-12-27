@@ -8,8 +8,10 @@
 #ifndef N60_CORE_SNAPSHOT_HPP
 #define N60_CORE_SNAPSHOT_HPP
 
+#include <algorithm>
 #include <atomic>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -295,6 +297,18 @@ inline void atomicMaxFloat(std::atomic<uint32_t> &a, float v) {
     uint32_t seen = a.load(std::memory_order_relaxed);
     while (nb > seen && !a.compare_exchange_weak(seen, nb, std::memory_order_relaxed)) {
     }
+}
+
+// E33 G125, G126: a changed Linkwitz design (a prepared PEQ pair, or a way's own transform) starts from zero state and
+// runs unheard on the programme until its start-up error has decayed by e^-6 (under 2 % even for a double pole), then
+// crossfades. The time constant is that of its slowest pole. Bounded to one second, so a very high target Q at a very low
+// corner cannot hold edits back for longer. c is {b0, b1, b2, a1, a2}.
+inline uint32_t peqWarmFrames(const double *c, double rate) N60_RT_NONBLOCKING {
+    const double a1 = c[3], a2 = c[4], disc = a1 * a1 - 4.0 * a2;
+    const double radius = disc < 0.0 ? std::sqrt(a2) : 0.5 * (std::fabs(a1) + std::sqrt(disc));
+    if (!(radius > 0.0)) return 0;
+    if (!(radius < 1.0)) return static_cast<uint32_t>(rate);
+    return static_cast<uint32_t>(std::min(-6.0 / std::log(radius), rate));
 }
 
 }  // namespace n60

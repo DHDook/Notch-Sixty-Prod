@@ -1389,17 +1389,6 @@ void runMSDecode(float *a, float *b, uint32_t frames) {
     }
 }
 
-// E33 G125: a changed prepared pair's incoming design starts from zero state and runs unheard on the programme until its
-// start-up error has decayed by e^-6 (under 2 % even for a double pole), then crossfades. The time constant is that of its
-// slowest pole. Bounded to one second, so a very high target Q at a very low corner cannot hold edits back for longer.
-uint32_t peqWarmFrames(const double *c, double rate) N60_RT_NONBLOCKING {
-    const double a1 = c[3], a2 = c[4], disc = a1 * a1 - 4.0 * a2;
-    const double radius = disc < 0.0 ? std::sqrt(a2) : 0.5 * (std::fabs(a1) + std::sqrt(disc));
-    if (!(radius > 0.0)) return 0;
-    if (!(radius < 1.0)) return static_cast<uint32_t>(rate);
-    return static_cast<uint32_t>(std::min(-6.0 / std::log(radius), rate));
-}
-
 // E20 R3 critical path: PEQ lane pairs are independent, so a stage with enough work runs them as jobs (mode kPeqMode).
 // peqPrepare starts the coefficient crossfades (control order, calling thread), peqPairRun renders lanes (2p, 2p+1), and
 // peqFinish advances the crossfade counters. runPeq is the three in a row.
@@ -1411,7 +1400,7 @@ void peqPrepare(SnapHeader *h, const StageRec &r) {
     // A changed section is rendered twice: old coefficients, and new coefficients with state
     // continued from the old section. The two outputs are crossfaded over the ramp window and the
     // old one is dropped. An edit that lands during a crossfade starts the next one afterwards.
-    // A prepared pair differs (E33 G125): see peqWarmFrames and peqPairRun.
+    // A prepared pair differs (E33 G125): see peqWarmFrames (snapshot.hpp) and peqPairRun.
     for (uint32_t s = 0; s < sections; ++s) {
         const float *p = params + 4 * s;
         PeqSec &q = sec[s];

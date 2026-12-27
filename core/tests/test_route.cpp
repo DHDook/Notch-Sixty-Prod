@@ -641,6 +641,169 @@ static void testBassSpecRejects() {
 
 // ---- allocation-free render ------------------------------------------------------------------------------------
 
+// E33 G126: a live change of a way's own Linkwitz transform. The transforms: f0, Q0, fp, Qp.
+struct Lt { double f0, q0, fp, qp; };
+
+static void setLt(XCfg &c, const Lt &t) {
+    c.p[8] = 1;
+    c.p[9] = float(t.f0); c.p[10] = float(t.q0); c.p[11] = float(t.fp); c.p[12] = float(t.qp);
+}
+
+static void postLt(n60_graph *g, const Lt &t) {
+    const double v[4] = {t.f0, t.q0, t.fp, t.qp};
+    n60_param_record r[4];
+    for (uint32_t i = 0; i < 4; ++i) r[i] = {5, 9 + i, float(v[i]), 0};
+    CHECK(n60_graph_post_params(g, r, 4) == N60_STATUS_OK, "Linkwitz edit");
+}
+
+// Peak over 0.01 after `steps` edits from a to b, `apartSeconds` apart, over the larger steady state on the way. DC at
+// hz 0. `cycles` is the phase of the tone at the first edit.
+static double ltOvershoot(double rate, const Lt &a, const Lt &b, double hz, int steps, double apartSeconds, double cycles) {
+    XCfg c;
+    setLt(c, a);
+    n60_stage_desc st[1] = {stg(N60_STAGE_XOVER, 5, N60_LANE_ALL, c.p, c.np)};
+    n60_graph *g = build(rate, 1, st, 1);
+    if (g == nullptr) return 0;
+    double steady = std::abs(predictX(c.p, rate, hz)), peak = 0;
+    uint64_t at = 0;
+    auto render = [&](double seconds) {
+        Lanes in = zeros(1, uint32_t(rate * seconds));
+        for (float &v : in[0]) {
+            v = hz == 0 ? 0.01f : float(0.01 * std::sin(2.0 * kPi * hz * double(at) / rate));
+            ++at;
+        }
+        double m = 0;
+        const Lanes out = run(g, in, kBlock);
+        for (float v : out[0]) m = std::max(m, std::fabs(double(v)));
+        return m / 0.01;
+    };
+    render(1.0 + (hz == 0 ? 0 : cycles / hz));
+    for (int k = 1; k <= steps; ++k) {
+        const double u = double(k) / steps;
+        const Lt t = {a.f0 + u * (b.f0 - a.f0), a.q0 + u * (b.q0 - a.q0), a.fp + u * (b.fp - a.fp), a.qp + u * (b.qp - a.qp)};
+        setLt(c, t);
+        steady = std::max(steady, std::abs(predictX(c.p, rate, hz)));
+        postLt(g, t);
+        peak = std::max(peak, render(k == steps ? 1.0 : apartSeconds));
+    }
+    n60_graph_retire(g);
+    return peak / steady;
+}
+
+static void testXoverLinkwitzDoesNotOvershoot(double rate) {
+    const struct { const char *name; Lt a, b; int steps; } cases[] = {
+        {"large down", {80, 0.7, 40, 0.7}, {20, 0.7, 10, 0.7}, 1},
+        {"large up", {20, 0.7, 10, 0.7}, {80, 0.7, 40, 0.7}, 1},
+        {"drag", {80, 0.7, 40, 0.7}, {20, 0.7, 10, 0.7}, 40},
+        {"target Q", {60, 0.7, 30, 0.7}, {60, 0.7, 30, 1.5}, 1},
+    };
+    for (const auto &c : cases) {
+        for (double hz : {0.0, 10.0, 40.0, 100.0}) {
+            double r = 0;  // the worst of two phases of the tone at the first edit
+            for (double cycles : {0.0, 0.25}) {
+                if (hz != 0 || cycles == 0) r = std::max(r, ltOvershoot(rate, c.a, c.b, hz, c.steps, 0.01, cycles));
+            }
+            if (std::getenv("N60_XOVER_REPORT")) std::printf("G126 %6.0f %-10s %3.0f Hz  %.3f\n", rate, c.name, hz, r);
+            CHECK(r < 1.02, "fs=%g Linkwitz %s %g Hz peaks %.3f of the steady state", rate, c.name, hz, r);
+        }
+    }
+}
+
+// A drag faster than a change can finish ends as a fresh graph of the last value does; the block size does not matter; a
+// way high-pass in front stays in force throughout (DC stays out).
+static void testXoverLinkwitzDragSettles(double rate) {
+    XCfg a, last;
+    setLt(a, {80, 0.7, 40, 0.7});
+    setLt(last, {20, 0.7, 10, 0.7});
+    n60_stage_desc st[1] = {stg(N60_STAGE_XOVER, 5, N60_LANE_ALL, a.p, a.np)};
+    n60_stage_desc want[1] = {stg(N60_STAGE_XOVER, 5, N60_LANE_ALL, last.p, last.np)};
+    n60_graph *g = build(rate, 1, st, 1), *reference = build(rate, 1, want, 1);
+    if (g == nullptr || reference == nullptr) return;
+    run(g, noise(1, 30 * 64, 3, 0.2f), 64, [&](uint32_t bi) {
+        postLt(g, {80.0 - 2 * (bi + 1), 0.7, 40.0 - (bi + 1), 0.7});
+    });
+    const Lanes silence = zeros(1, uint32_t(rate * 1.5));
+    run(g, silence, kBlock);
+    run(reference, silence, kBlock);
+    const Lanes in = noise(1, uint32_t(rate * 0.25), 11, 0.2f);
+    const Lanes got = run(g, in, kBlock), expect = run(reference, in, kBlock);
+    double worst = 0;
+    for (size_t i = 0; i < in[0].size(); ++i) worst = std::max(worst, std::fabs(double(got[0][i]) - double(expect[0][i])));
+    CHECK(worst < 1e-4, "fs=%g Linkwitz drag does not land on the last value: %.3g", rate, worst);
+    n60_graph_retire(g);
+    n60_graph_retire(reference);
+
+    Lanes out[2];
+    const uint32_t blocks[2] = {kBlock, 61};
+    for (int k = 0; k < 2; ++k) {
+        g = build(rate, 1, st, 1);
+        if (g == nullptr) return;
+        postLt(g, {20, 0.7, 10, 0.7});
+        out[k] = run(g, noise(1, uint32_t(rate * 0.25), 13, 0.2f), blocks[k]);
+        n60_graph_retire(g);
+    }
+    CHECK(out[0] == out[1], "fs=%g Linkwitz warm-up depends on the block size", rate);
+
+    XCfg hp;
+    hp.p[0] = 2; hp.p[1] = 4; hp.p[2] = 100;
+    setLt(hp, {80, 0.7, 40, 0.7});
+    n60_stage_desc guarded[1] = {stg(N60_STAGE_XOVER, 5, N60_LANE_ALL, hp.p, hp.np)};
+    g = build(rate, 1, guarded, 1);
+    if (g == nullptr) return;
+    Lanes dc = zeros(1, uint32_t(rate));
+    std::fill(dc[0].begin(), dc[0].end(), 0.5f);
+    run(g, dc, kBlock);
+    postLt(g, {20, 0.7, 10, 0.7});
+    double leak = 0;
+    const Lanes edited = run(g, dc, kBlock);
+    for (float v : edited[0]) leak = std::max(leak, std::fabs(double(v)));
+    CHECK(leak < 1e-4, "fs=%g way high-pass lets DC through during a Linkwitz edit: %.3g", rate, leak);
+    n60_graph_retire(g);
+}
+
+// Several lanes each render as a single lane does; a corner and trim edit posted while the Linkwitz warm-up runs is not
+// held back by it (bit for bit what the same edit does with no Linkwitz change, until the warm-up ends).
+static void testXoverLinkwitzLanesAndOtherEdits(double rate) {
+    XCfg c;
+    c.p[0] = 2; c.p[1] = 4; c.p[2] = 25;
+    setLt(c, {80, 0.7, 40, 0.7});
+    c.eq(0, 800, 3, 1.5f);
+    n60_stage_desc st[1] = {stg(N60_STAGE_XOVER, 5, N60_LANE_ALL, c.p, c.np)};
+    const uint32_t frames = uint32_t(rate * 0.3);
+    const Lanes in = noise(3, frames, 17, 0.2f);
+    n60_graph *g = build(rate, 3, st, 1);
+    if (g == nullptr) return;
+    const Lanes three = run(g, in, kBlock, [&](uint32_t bi) { if (bi == 1) postLt(g, {20, 0.7, 10, 0.7}); });
+    n60_graph_retire(g);
+    for (int l = 0; l < 3; ++l) {
+        g = build(rate, 1, st, 1);
+        if (g == nullptr) return;
+        const Lanes one = run(g, Lanes(1, in[l]), kBlock, [&](uint32_t bi) { if (bi == 1) postLt(g, {20, 0.7, 10, 0.7}); });
+        CHECK(one[0] == three[l], "fs=%g lane %d differs from a single lane during a Linkwitz edit", rate, l);
+        n60_graph_retire(g);
+    }
+    Lanes out[2];
+    for (int k = 0; k < 2; ++k) {
+        g = build(rate, 3, st, 1);
+        if (g == nullptr) return;
+        out[k] = run(g, in, 64, [&](uint32_t bi) {
+            if (bi == 1 && k == 0) postLt(g, {20, 0.7, 10, 0.7});
+            if (bi == 3) {
+                post(g, 5, 2, 60.0f);
+                post(g, 5, 6, -6.0f);
+                post(g, 5, 14 + 2, -3.0f);
+            }
+        });
+        n60_graph_retire(g);
+    }
+    // The warm-up of the 10 Hz pole is about 0.135 s; the first 0.1 s must not differ.
+    const size_t n = size_t(rate * 0.1);
+    for (int l = 0; l < 3; ++l) {
+        CHECK(std::equal(out[0][l].begin(), out[0][l].begin() + n, out[1][l].begin()),
+              "fs=%g lane %d: another edit is held back or changed by a Linkwitz warm-up", rate, l);
+    }
+}
+
 static void testNoAllocation(double rate) {
     float rp[32];
     entries(rp, {{0, 0.7f}, {1, 0.3f}});
@@ -658,6 +821,7 @@ static void testNoAllocation(double rate) {
     run(g, in, kBlock, [&](uint32_t bi) {
         if (bi % 7 == 1) post(g, 3, 2, 90.0f + float(bi));
         if (bi % 7 == 3) post(g, 3, 5, 2500.0f + float(10 * bi));
+        if (bi % 8 == 6) post(g, 3, 11, 30.0f + float(bi));
         if (bi % 11 == 2) post(g, 3, 14 + 2, float(bi % 5) - 2.0f);
         if (bi % 9 == 4) post(g, 2, 1, 0.1f * float(bi % 4));
         if (bi % 13 == 5) post(g, 1, 0, 70.0f + float(bi));
@@ -680,6 +844,9 @@ int main() {
         testXoverTrimPolarity(fs);
         testXoverRebuild(fs);
         testBassFilterSpec(fs);
+        testXoverLinkwitzDoesNotOvershoot(fs);
+        testXoverLinkwitzDragSettles(fs);
+        testXoverLinkwitzLanesAndOtherEdits(fs);
         testNoAllocation(fs);
     }
     if (failures) { std::fprintf(stderr, "%d failures\n", failures); return 1; }
