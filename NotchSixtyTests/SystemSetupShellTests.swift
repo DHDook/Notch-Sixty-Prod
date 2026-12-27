@@ -33,6 +33,14 @@ final class SystemSetupShellTests: XCTestCase {
         XCTAssertEqual(rows.filter { $0.canOpen }.count, 3)
     }
 
+    func testGoingBackLeavesNoLaterStepTicked() {
+        let listed = SystemSetupShell.listedSteps(presetSteps: SystemSetupPreset.simple.steps, bassIsListed: false)
+        let rows = SystemSetupShell.rows(
+            listed: listed, current: .topology, completed: [.output, .topology, .levels], skipped: [])
+        XCTAssertEqual(rows.map(\.state), [.done, .current, .upcoming, .upcoming])
+        XCTAssertEqual(rows.filter { $0.canOpen }.map(\.step), [.output])
+    }
+
     func testPositionFollowsTheListedStepsWhenBassIsLeftOut() {
         let listed = SystemSetupShell.listedSteps(presetSteps: SystemSetupPreset.full.steps, bassIsListed: false)
         XCTAssertEqual(listed.count, 9)

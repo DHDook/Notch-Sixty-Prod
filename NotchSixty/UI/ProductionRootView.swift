@@ -353,9 +353,9 @@ struct ProductionRootView: View {
     @State private var pageMessages = PageMessageHost()
     /// E12 S18 part 4: the Speaker tuning controllers shared by Measure (capture) and Calibrate (apply).
     @StateObject private var tuningHolder = SpeakerTuningSessionHolder()
-    @State private var showingGuidedSetup = false
-    @State private var guidedSetupPreset = SystemSetupPreset.full
-    @State private var guidedSetupEntry = SystemSetupEntry.fresh
+    @State private var setupRequest: SystemSetupRequest?
+    /// E38 S25: bumped when the banner store changes so the banner re-reads it.
+    @State private var bannerRevision = 0
     @State private var failsafeVerdict: ActiveSpeakerFailsafe.Verdict = .safe
     @ObservedObject private var defaultOutput = DefaultOutputMonitor.shared
     /// E30: the output whose full-level warning was dismissed, here or on the Dashboard.
@@ -528,10 +528,8 @@ struct ProductionRootView: View {
         .onChange(of: navigation.requestedGuidedSetup, initial: true) { _, request in
             guard let request else { return }
             navigation.requestedGuidedSetup = nil
-            guard FeatureFlags().isEnabled(.setupFlow), !showingGuidedSetup else { return }
-            guidedSetupPreset = request
-            guidedSetupEntry = .fresh
-            showingGuidedSetup = true
+            guard FeatureFlags().isEnabled(.setupFlow), setupRequest == nil else { return }
+            openSetup(request)
         }
         .task {
             // E4: shadow-mode adaptive Quiet Zone paths are always on; they never play.
@@ -548,15 +546,16 @@ struct ProductionRootView: View {
                 .interactiveDismissDisabled()
         }
         .designMessage("Processing Error", message: $commandError)
-        .sheet(isPresented: $showingGuidedSetup) {
+        .onChange(of: setupRequest?.id) { _, _ in bannerRevision += 1 }
+        .sheet(item: $setupRequest) { request in
             ProductionSystemSetupFlowView(
                 engine: engine,
                 profiles: product.profiles,
                 microphone: product.calibration,
                 calibration: product.multichannelCalibration,
                 advisor: product.roomTreatmentAdvisor,
-                preset: guidedSetupPreset,
-                entry: guidedSetupEntry,
+                preset: request.preset,
+                entry: request.entry,
                 onExit: { exit in
                     switch exit {
                     case .listen: navigation.navigate(to: .dashboard)
@@ -568,8 +567,19 @@ struct ProductionRootView: View {
         }
     }
 
+    private func openSetup(_ preset: SystemSetupPreset, entry: SystemSetupEntry = .fresh) {
+        setupRequest = SystemSetupRequest(preset: preset, entry: entry)
+    }
+
+    private var simpleSetupAction: (() -> Void)? {
+        FeatureFlags().isEnabled(.setupFlow) ? { openSetup(.simple) } : nil
+    }
+
+    private var bannerStore: SystemSetupBannerStore { SystemSetupBannerStore() }
+
     /// E12 S3: the "Set up my system" card.
     private var setupEntryCard: AnyView {
+        _ = bannerRevision
         let status = SystemCalibrationStatus.resolve(
             summary: product.profiles.selectedSystemProfile?.state.roomCorrectionCalibration,
             verifiedDesignID: product.profiles.selectedSystemProfile?.state.calibrationRecord?.verifiedDesignID)
@@ -578,13 +588,18 @@ struct ProductionRootView: View {
             outputUID: engine.selectedOutputDevice?.uid,
             state: product.profiles.selectedSystemProfile?.state,
             calibration: status,
-            offersShortcuts: FeatureFlags().isEnabled(.setupFlow))
+            offersShortcuts: FeatureFlags().isEnabled(.setupFlow),
+            bannerHidden: bannerStore.isHidden(systemID: product.profiles.selectedSystemProfileID))
         return AnyView(SystemSetupEntryCard(
             availability: availability,
-            start: { guidedSetupPreset = .full; guidedSetupEntry = .fresh; showingGuidedSetup = true },
-            startSimple: FeatureFlags().isEnabled(.setupFlow) ? { guidedSetupPreset = .simple; guidedSetupEntry = .fresh; showingGuidedSetup = true } : nil,
+            start: { openSetup(.full) },
+            startSimple: simpleSetupAction,
             openHeadphones: { navigation.navigate(to: .headphones) },
-            startEntry: { guidedSetupPreset = .full; guidedSetupEntry = $0; showingGuidedSetup = true }))
+            dismiss: {
+                bannerStore.dismiss(systemID: product.profiles.selectedSystemProfileID)
+                bannerRevision += 1
+            },
+            startEntry: { openSetup(.full, entry: $0) }))
     }
 
     @ViewBuilder
@@ -714,7 +729,9 @@ struct ProductionRootView: View {
         case .speaker3D:
             ProductionSpeaker3DView(engine: engine, profiles: product.profiles)
         case .speakers:
-            ProductionSpeakersView(engine: engine, profiles: product.profiles)
+            ProductionSpeakersView(
+                engine: engine, profiles: product.profiles,
+                setupActions: SystemSetupLaunchActions(startSimple: simpleSetupAction, startFull: { openSetup(.full) }))
         case .headphones:
             ProductionHeadphoneWorkspace(
                 engine: engine, profiles: product.profiles, calibration: product.multichannelCalibration)

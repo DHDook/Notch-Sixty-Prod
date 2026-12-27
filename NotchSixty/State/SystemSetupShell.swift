@@ -33,7 +33,7 @@ enum SystemSetupShell {
             let state: SystemSetupStepState
             if step == current || (offset == currentIndex && !listed.contains(current)) {
                 state = .current
-            } else if completed.contains(step) || skipped.contains(step) && step.index < current.index {
+            } else if (completed.contains(step) || skipped.contains(step)) && step.index < current.index {
                 state = .done
             } else {
                 state = .upcoming

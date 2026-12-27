@@ -5,7 +5,26 @@ import Foundation
 // crossover, and trims go through `SystemArrangementApplier.editStereoAlignment`. Swift only gathers choices; there is
 // no maths here.
 
+/// E38 S25: the Simple setup's bass wording by output channel count (a two-channel output has no sub output).
+enum SystemSetupSimpleWording {
+    static func hasSubOutput(channelCount: Int) -> Bool { channelCount >= 3 }
+
+    static func subOptionLabel(channelCount: Int) -> String {
+        hasSubOutput(channelCount: channelCount) ? "Stereo + sub" : "Stereo + mono bass"
+    }
+
+    static let monoBassExplanation = "This output has two channels, so there is no separate sub output. Bass below the crossover is summed to mono and played by both speakers; a sub wired to these outputs gets that same mono bass."
+
+    static func crossoverCaption(channelCount: Int) -> String {
+        hasSubOutput(channelCount: channelCount)
+            ? "Bass below this frequency goes to the subwoofer. 80 Hz suits most speakers."
+            : "Bass below this frequency is summed to mono and played by both speakers. 80 Hz suits most speakers."
+    }
+}
+
 extension SystemSetupFlowModel {
+    var simpleSubOptionLabel: String { SystemSetupSimpleWording.subOptionLabel(channelCount: detectedChannelCount) }
+
     /// True when the arrangement has a subwoofer (or mono bass sent to one): the crossover can be edited.
     var simpleHasSub: Bool {
         guard let arrangement else { return false }
@@ -37,7 +56,7 @@ extension SystemSetupFlowModel {
     /// The summary's extra lines for the simple setup: the crossover and any trims the user set.
     var simpleSummaryLines: [String] {
         var lines: [String] = []
-        if simpleHasSub { lines.append("Crossover: \(Int(topologyPreset.crossoverHz)) Hz (bass below it goes to the subwoofer)") }
+        if simpleHasSub { lines.append("Crossover: \(Int(topologyPreset.crossoverHz)) Hz (" + (simpleSubIsMonoBassOnPair ? "bass below it is summed to mono and played by both speakers" : "bass below it goes to the subwoofer") + ")") }
         for side in [SpeakerFeedRow.Side.left, .right] where simpleCanTrim && simpleTrimDB(side) != 0 {
             lines.append("\(side == .left ? "Left" : "Right") speaker trim: \(String(format: "%+.1f", simpleTrimDB(side))) dB")
         }
