@@ -18,9 +18,9 @@ final class USEnglishUITextTests: XCTestCase {
         var output = OutputHeadroom(lane: 0, peakGainDB: 3, peakHz: 100, ceilingDB: -1, neededDB: 4.5, currentTrimDB: 0, incomplete: [])
         output.programmeIsSilent = true
         XCTAssertEqual(output.applySkipReason, "no program reaches it now")
-        XCTAssertEqual(ProductionRoutedWayLimitersCard.trimsClearedText,
+        XCTAssertEqual(RoutedWayLimiterRow.trimsClearedText,
                        "Trims cleared. The program ahead of the crossover plays at its full level again.")
-        XCTAssertTrue(ProductionRoutedWayLimitersCard.headroomApplyText.contains("trims act on the program ahead of the crossover"))
+        XCTAssertTrue(RoutedWayLimiterRow.headroomApplyText.contains("trims act on the program ahead of the crossover"))
     }
 
     func testDriverVoicingSaysLinearization() {
