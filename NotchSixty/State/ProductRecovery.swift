@@ -138,14 +138,7 @@ struct ProductRecoveryStore: Sendable {
     }
 
     static func defaultStorageURL() -> URL {
-        let root = FileManager.default.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first ?? FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(
-                "Library/Application Support",
-                isDirectory: true
-            )
+        let root = ProductProcessEnvironment.applicationSupport
         return root
             .appendingPathComponent("Notch Sixty", isDirectory: true)
             .appendingPathComponent("Recovery", isDirectory: true)
@@ -160,6 +153,32 @@ enum ProductProcessEnvironment {
     static var isHostingTests: Bool {
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"]
             != nil
+    }
+
+    /// The folder every default store builds on (E40 G15): the user's Application Support, or, in an XCTest host, a
+    /// folder of this process's own. A test host shares the installed app's container (and an unsigned one the user's
+    /// real folder), so a store made without a folder must not reach it. A new store takes its default from here.
+    static let applicationSupport: URL = {
+        let process = ProcessInfo.processInfo
+        let folder = applicationSupport(
+            isHostingTests: isHostingTests,
+            processIdentifier: process.processIdentifier
+        )
+        // A reused process id starts with an empty folder.
+        if isHostingTests { try? FileManager.default.removeItem(at: folder) }
+        return folder
+    }()
+
+    /// The choice alone, without touching the disk.
+    static func applicationSupport(isHostingTests: Bool, processIdentifier: Int32) -> URL {
+        if isHostingTests {
+            return FileManager.default.temporaryDirectory
+                .appendingPathComponent("NotchSixty-xctest-support", isDirectory: true)
+                .appendingPathComponent(String(processIdentifier), isDirectory: true)
+        }
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Application Support", isDirectory: true)
     }
 }
 

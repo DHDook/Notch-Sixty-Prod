@@ -1642,7 +1642,7 @@ struct ProductionOutputProtectionSection: View {
                 set: { value in var next = settings; next.headroomStrict = value; apply(next) }
             ))
             .font(DesignType.caption.font)
-            Text("Apply trims each output just enough that a full-scale input stays under its ceiling, using the EQ, room correction, crossover and bass management in the graph. A trim never boosts. It skips an output it cannot fully count, one that carries no programme now, and one that also plays other outputs' room correction; the row says why.")
+            Text("Apply trims each output just enough that a full-scale input stays under its ceiling, using the EQ, room correction, crossover and bass management in the graph. A trim never boosts. It skips an output it cannot fully count, one that carries no program now, and one that also plays other outputs' room correction; the row says why.")
                 .font(DesignType.caption.font)
                 .foregroundStyle(.secondary)
         }
@@ -1670,7 +1670,7 @@ struct ProductionOutputProtectionSection: View {
                 + (result.peakIsAtBandTop ? "the top of the band" : String(format: "%.0f Hz", result.peakHz))
         if result.neededDB > 0.05 { text += String(format: "  ·  needs %.1f dB", result.neededDB) }
         if result.currentTrimDB < 0 { text += String(format: "  ·  trim %.1f dB", result.currentTrimDB) }
-        if result.programmeIsSilent && !result.isSilent { text += "  ·  no programme here now, only an added correction" }
+        if result.programmeIsSilent && !result.isSilent { text += "  ·  no program here now, only an added correction" }
         if result.limiterPredicted { text += "  ·  limiter will engage" }
         if result.injectionOverCeiling { text += "  ·  Quiet Zone's own signal is too loud for a trim to make room" }
         // A crossover output says it once for the whole card (`ProductionRoutedWayLimitersCard`).
