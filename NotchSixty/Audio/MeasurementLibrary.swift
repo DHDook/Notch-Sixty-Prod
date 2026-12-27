@@ -215,8 +215,7 @@ struct MeasurementLibrary: Sendable {
     init(root: URL) { self.root = root }
 
     static func defaultRoot() -> URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
+        let base = ProductProcessEnvironment.applicationSupport
         return base.appendingPathComponent("NotchSixty/Measurements", isDirectory: true)
     }
 

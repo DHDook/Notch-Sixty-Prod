@@ -461,11 +461,7 @@ struct SpeakerOptimizerCharacterizationSetStore: Sendable {
     }
 
     private static func defaultRootDirectory() -> URL {
-        let root = FileManager.default.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first ?? FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support", isDirectory: true)
+        let root = ProductProcessEnvironment.applicationSupport
         return root
             .appendingPathComponent("Notch Sixty", isDirectory: true)
             .appendingPathComponent(

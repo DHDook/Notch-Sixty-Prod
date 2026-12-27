@@ -178,8 +178,7 @@ final class TargetLibrary {
         if let directory {
             self.directory = directory
         } else {
-            let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-                ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+            let base = ProductProcessEnvironment.applicationSupport
             self.directory = base.appendingPathComponent("NotchSixty/Targets", isDirectory: true)
         }
     }

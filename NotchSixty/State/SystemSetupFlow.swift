@@ -548,7 +548,7 @@ struct SystemSetupSessionStore: Sendable {
 
     /// Default location: Application Support/NotchSixty/SystemSetup.
     static func defaultDirectory() -> URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let base = ProductProcessEnvironment.applicationSupport
         return base.appendingPathComponent("NotchSixty/SystemSetup", isDirectory: true)
     }
 
