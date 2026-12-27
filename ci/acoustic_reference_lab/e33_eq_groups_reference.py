@@ -54,7 +54,8 @@ def build_and_run():
         design_obj = Path(work) / "design.o"
         cc = shutil.which("clang")
         require(cc is not None, "clang not installed")
-        run = subprocess.run([cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-I" + str(ROOT / "NotchSixty/Audio/Realtime"),
+        run = subprocess.run([cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror=incompatible-pointer-types",
+                              "-I" + str(ROOT / "NotchSixty/Audio/Realtime"),
                               "-I" + str(ROOT / "core/include"), "-c",
                               str(ROOT / "ci/acoustic_reference_lab/e33_eq_groups_design.c"), "-o", str(design_obj)],
                              capture_output=True, text=True, timeout=300)
