@@ -456,7 +456,7 @@ struct ProductionOutputRoutingHost: View {
                 LegacyRoutingNotice.make(
                     routing: engine.multiOutputRoutingConfiguration, bassManagement: engine.bassManagementConfiguration,
                     driverProcessing: engine.speakerDriverProcessingConfiguration)
-            }))
+            }, resetNote: { profiles.setupResetNote }))
     }
 
     var body: some View {

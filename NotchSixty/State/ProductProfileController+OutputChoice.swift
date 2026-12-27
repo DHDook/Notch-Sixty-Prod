@@ -50,8 +50,13 @@ extension ProductProfileController {
 
     /// The confirmed choice: the same speakers on one device, with the levels they play with now. Refused when a speaker plays
     /// through a crossover or a high-pass: the pair on the new device has none, whatever is connected there (Q15).
-    func leaveOutputGroup(playingOn uid: String) throws {
-        guard engine.activeOutputGroup != nil else { return try engine.selectOutput(uid: uid) }
+    /// Returns the note about speakers that lose their delay and polarity on the new device, when one does.
+    @discardableResult
+    func leaveOutputGroup(playingOn uid: String) throws -> String? {
+        guard engine.activeOutputGroup != nil else {
+            try engine.selectOutput(uid: uid)
+            return nil
+        }
         guard let device = engine.outputDevices.first(where: { $0.uid == uid }) else {
             throw SpeakerSetupRefusal.deviceNotConnected(uid)
         }
@@ -60,15 +65,20 @@ extension ProductProfileController {
             throw SpeakerSetupRefusal.crossoverLost(speaker: driver)
         }
         guard let stored = selectedSystemProfile?.state.systemArrangement else {
-            return try changeSetup(try stereoPair(on: uid))
+            let live = SpeakerSetupState.capture(engine: engine, profiles: self)
+            let pair = try stereoPair(on: uid)
+            try changeSetup(pair)
+            return PlayedLevels(now: live, before: nil).resetNote(in: pair)
         }
         let base = captureSystemState()
         let arrangement = SystemSetupArrangementPlanner.arrangement(
             deviceUID: uid, detectedChannelCount: Int(device.outputChannelCount), channelsInUse: 2,
             choices: SystemSetupArrangementPlanner.choices(from: stored), keeping: stored)
-        try changeSetup(try SpeakerSetupTargets.speakers(
+        let speakers = try SpeakerSetupTargets.speakers(
             arrangement, base: base, topologyPreset: SystemSetupTopologyPreset.current(from: base), chosenOutput: uid,
-            followsSpeakers: false, engine: engine, profiles: self).target)
+            followsSpeakers: false, engine: engine, profiles: self)
+        try changeSetup(speakers.target)
+        return speakers.resetNote
     }
 
     /// A system whose group is only in its routing has no arrangement to move: the new device plays a stereo pair, with the

@@ -962,6 +962,8 @@ final class ProductProfileController: ObservableObject {
     /// E39 S6h: the last setup change a page made, and the one that still starts playback again.
     @Published var setupChangeStatus = SetupChangeStatus()
     var setupChangeTask: Task<Void, Never>?
+    /// The last Output Routing change's note about speakers that lost their delay and polarity (E39 G170).
+    var setupResetNote: String?
     /// E38 S29 (G124): counts system-profile switches that design off the main actor; a newer one supersedes an older.
     var systemSwitchRevision = 0
     /// E10 S11: counts each Off from the page, the remote or strength 0, so a strength raise that still runs stays off after it.

@@ -413,9 +413,11 @@ final class E39SetupChangeFlowTests: XCTestCase {
             var wanted = Self.arrangement([uid])  // left and right swapped, so that both move
             wanted.speakers[0].feed = .direct(Self.ep(uid, 1))
             wanted.speakers[1].feed = .direct(Self.ep(uid, 0))
-            let target = try SpeakerSetupTargets.speakers(
+            let speakers = try SpeakerSetupTargets.speakers(
                 wanted, base: base, topologyPreset: .current(from: base), chosenOutput: uid,
-                followsSpeakers: follows, engine: app.engine, profiles: app.profiles).target
+                followsSpeakers: follows, engine: app.engine, profiles: app.profiles)
+            let target = speakers.target
+            XCTAssertEqual(speakers.resetNote == nil, expected != 0, "\(uid) \(follows) \(speakers.resetNote ?? "")")
             let profile = try XCTUnwrap(target.outputDeviceProfile.value ?? nil, uid)
             XCTAssertEqual(profile.speakerAssignments[1].calibration?.delayMilliseconds ?? 0, expected, "\(uid) \(follows)")
         }

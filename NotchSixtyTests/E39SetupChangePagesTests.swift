@@ -379,6 +379,7 @@ final class E39SetupChangePagesTests: XCTestCase {
         let played = try XCTUnwrap(app.engine.speakerRoutingConfiguration).speakers.map { $0.ways[0] }
         XCTAssertEqual(played.map(\.delayMilliseconds), [1, 2, 3])
         XCTAssertEqual(played.map(\.polarityInverted), [true, false, true])
+        XCTAssertEqual(model.rebuildNotes, [], "nothing was lost")
         // Levels stay with their speaker or get quieter; a move never makes one louder.
         let trims = try XCTUnwrap(app.engine.speakerRoutingConfiguration?.speakers.map { $0.ways[0].trimDB })
         for (now, before) in zip(trims, [-3, -5, -8]) { XCTAssertLessThanOrEqual(now, Double(before) + 0.001) }
@@ -651,7 +652,12 @@ final class E39SetupChangePagesTests: XCTestCase {
         XCTAssertTrue(ways.allSatisfy { $0.limiter == Self.guardLimiter && $0.powerLimit == Self.guardPower })
 
         let arranged = try await self.app(.arrangedGroup, playing: false)
-        try arranged.profiles.leaveOutputGroup(playingOn: "third")
+        var aligned = try XCTUnwrap(arranged.engine.speakerRoutingConfiguration)
+        aligned.speakers[0].ways[0].delayMilliseconds = 1.5
+        try arranged.profiles.replaceSelectedSystemSpeakerRouting(aligned)
+        await finished(arranged)
+        let note = try XCTUnwrap(try arranged.profiles.leaveOutputGroup(playingOn: "third"))
+        XCTAssertTrue(note.contains(OutputProgramRole.frontLeft.displayName), note)
         let feeds = try XCTUnwrap(arranged.stored?.systemArrangement)
         XCTAssertNil(arranged.stored?.storedOutputGroup)
         XCTAssertEqual(feeds.outputs.deviceUID, "third")

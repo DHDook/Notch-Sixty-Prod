@@ -55,16 +55,18 @@ final class OutputRoutingPageModel: ObservableObject {
     private let store: (OutputSetupDocument) throws -> Void
     private let confirmedStore: ((OutputSetupDocument) throws -> Void)?
     private let legacy: () -> LegacyRoutingNotice?
+    private let resetNote: () -> String?
 
     init(
         load: @escaping () -> OutputSetupDocument?, store: @escaping (OutputSetupDocument) throws -> Void,
         confirmedStore: ((OutputSetupDocument) throws -> Void)? = nil,
-        legacy: @escaping () -> LegacyRoutingNotice? = { nil }
+        legacy: @escaping () -> LegacyRoutingNotice? = { nil }, resetNote: @escaping () -> String? = { nil }
     ) {
         self.load = load
         self.store = store
         self.confirmedStore = confirmedStore
         self.legacy = legacy
+        self.resetNote = resetNote
     }
 
     /// Re-reads the shared document and the device list (the page calls this when it appears and when either changes).
@@ -410,7 +412,9 @@ final class OutputRoutingPageModel: ObservableObject {
     /// E39 S6h: a change of the setup has ended; `failure` says why the earlier setup is in place again.
     func setupChanged(devices: [AudioOutputDevice], offsets: [String: OutputGroupOffsetStatus], failure: String?) {
         reload(devices: devices, offsets: offsets)
-        if let failure { errorText = failure }
+        guard let failure else { return }
+        errorText = failure
+        rebuildNotes = []  // The earlier setup is back, so nothing they report was changed.
     }
 
     func clearError() { errorText = nil }
@@ -431,7 +435,7 @@ final class OutputRoutingPageModel: ObservableObject {
         do {
             try store(next)
             errorText = nil
-            rebuildNotes = []
+            rebuildNotes = resetNote().map { [$0] } ?? []
             stored = true
         } catch SpeakerSetupRefusal.highPassLowered(let lowering) where confirmedStore != nil && !lowering.removesFilter {
             errorText = nil
@@ -527,7 +531,11 @@ final class OutputRoutingPageModel: ObservableObject {
         // E39 S8 (G10): wiring that the speaker layout made is changed in the layout, so both stay in step and the change
         // is Full setup's, with its mute and its crossover questions.
         if let moved = Self.arrangement(of: document, moving: draft) {
-            return editArrangement(document, whenStored: { [weak self] in self?.draft = [:] }) { $0 = moved }
+            var marked = document
+            for way in document.routing?.speakers.flatMap(\.ways) ?? [] {
+                if let new = draft[way.id] { marked.movedOutputs[new] = way.endpoint }
+            }
+            return editArrangement(marked, whenStored: { [weak self] in self?.draft = [:] }) { $0 = moved }
         }
         var next = document
         next.routing = effectiveRouting
