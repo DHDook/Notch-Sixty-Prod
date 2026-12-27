@@ -3,6 +3,7 @@
 // stages (more than 16 sections) matches the sections run one after another, and the pairing rules refuse stray halves.
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -212,6 +213,147 @@ void testPreparedIdleTail(double rate) {
         n60_graph_retire(g);
     }
 }
+
+// E33 G125: a live change of a prepared pair must not overshoot either steady state. The transforms: f0, Q0, fp, Qp.
+struct Lt { double f0, q0, fp, qp; };
+
+// The steady magnitude of the transform at `hz` (0 = DC), from the double biquad.
+double magnitude(double rate, const Lt &t, double hz) {
+    N60BiquadCoefficients c;
+    check(N60BiquadDesignLinkwitzTransform(rate, t.f0, t.q0, t.fp, t.qp, &c), "magnitude design", rate);
+    double d[5];
+    check(N60BiquadDesignLinkwitzTransformDeviation(rate, t.f0, t.q0, t.fp, t.qp, d), "magnitude deviation", rate);
+    // With y = 1 - 1/z the response is (n0 + n1 y + n2 y^2) / (d0 + d1 y + (1 - d0 - d1) y^2).
+    const double w = 2.0 * M_PI * hz / rate;
+    const double yr = 1.0 - std::cos(w), yi = std::sin(w);
+    const double y2r = yr * yr - yi * yi, y2i = 2.0 * yr * yi;
+    const double d2 = 1.0 - d[3] - d[4];
+    const double nr = d[0] + d[1] * yr + d[2] * y2r, ni = d[1] * yi + d[2] * y2i;
+    const double dr = d[3] + d[4] * yr + d2 * y2r, di = d[4] * yi + d2 * y2i;
+    return std::hypot(nr, ni) / std::hypot(dr, di);
+}
+
+void post(n60_graph *g, const float p[8], double rate) {
+    n60_param_record records[5];
+    const uint32_t indices[5] = {1, 2, 3, 5, 6};
+    for (int i = 0; i < 5; ++i) records[i] = {1, indices[i], p[indices[i]], 0};
+    check(n60_graph_post_params(g, records, 5) == N60_STATUS_OK, "pair edit", rate);
+}
+
+// Renders `frames` of the test signal (hz 0 = DC, amplitude 0.01) from sample `*at`, and returns the peak over the amplitude.
+double peakOf(n60_graph *g, double rate, double hz, uint64_t *at, size_t frames) {
+    std::vector<float> in(frames);
+    for (size_t i = 0; i < frames; ++i, ++*at) {
+        in[i] = hz == 0 ? 0.01f : 0.01f * (float)std::sin(2.0 * M_PI * hz * (double)*at / rate);
+    }
+    double peak = 0;
+    for (float v : run(g, in)) peak = std::fmax(peak, std::fabs((double)v));
+    return peak / 0.01;
+}
+
+// Settled on `a`, then `steps` edits evenly from `a` to `b`, `apartSeconds` apart. Returns the peak from the first edit on,
+// over the larger steady state of any transform on the way.
+double editOvershoot(double rate, const Lt &a, const Lt &b, double hz, int steps, double apartSeconds, double offset) {
+    float p[8];
+    linkwitz(rate, a.f0, a.q0, a.fp, a.qp, p);
+    n60_stage_desc st[1] = {stage(1, p, 8)};
+    n60_graph *g = nullptr;
+    if (build(rate, st, 1, &g) != N60_STATUS_OK) {
+        check(false, "build step", rate);
+        return 0;
+    }
+    uint64_t at = 0;
+    peakOf(g, rate, hz, &at, (size_t)(rate * (1.0 + offset)));
+    double steady = magnitude(rate, a, hz), peak = 0;
+    for (int k = 1; k <= steps; ++k) {
+        const double u = (double)k / steps;
+        const Lt t = {a.f0 + u * (b.f0 - a.f0), a.q0 + u * (b.q0 - a.q0), a.fp + u * (b.fp - a.fp), a.qp + u * (b.qp - a.qp)};
+        steady = std::fmax(steady, magnitude(rate, t, hz));
+        linkwitz(rate, t.f0, t.q0, t.fp, t.qp, p);
+        post(g, p, rate);
+        peak = std::fmax(peak, peakOf(g, rate, hz, &at, (size_t)(rate * (k == steps ? 1.0 : apartSeconds))));
+    }
+    n60_graph_retire(g);
+    return peak / steady;
+}
+
+void testPreparedStepDoesNotOvershoot(double rate) {
+    const struct { const char *name; Lt a, b; } cases[] = {
+        {"large down", {80, 0.7, 40, 0.7}, {20, 0.7, 10, 0.7}},
+        {"large up", {20, 0.7, 10, 0.7}, {80, 0.7, 40, 0.7}},
+        {"1 Hz", {40, 0.7, 20, 0.7}, {39, 0.7, 19, 0.7}},
+        {"5 percent", {60, 0.7, 30, 0.7}, {57, 0.7, 28.5, 0.7}},
+        {"target Q", {60, 0.7, 30, 0.7}, {60, 0.7, 30, 1.5}},
+    };
+    for (const auto &c : cases) {
+        for (double hz : {0.0, 10.0, 40.0, 100.0}) {
+            const double r = editOvershoot(rate, c.a, c.b, hz, 1, 0, hz == 0 ? 0 : 0.25 / hz);
+            if (std::getenv("N60_PEQ_REPORT")) std::printf("G125 %6.0f %-10s %3.0f Hz  %.3f\n", rate, c.name, hz, r);
+            check(r < 1.02, c.name, rate);
+        }
+    }
+}
+
+// A drag: an edit every 10 ms. It never overshoots, and it ends as a fresh graph of the last value does.
+void testPreparedDragLandsOnTheLast(double rate) {
+    const Lt a = {80, 0.7, 40, 0.7}, b = {20, 0.7, 10, 0.7};
+    for (double hz : {0.0, 40.0}) {
+        const double r = editOvershoot(rate, a, b, hz, 40, 0.01, 0);
+        if (std::getenv("N60_PEQ_REPORT")) std::printf("G125 %6.0f drag       %3.0f Hz  %.3f\n", rate, hz, r);
+        check(r < 1.02, "drag overshoot", rate);
+    }
+    float p[8], last[8];
+    linkwitz(rate, a.f0, a.q0, a.fp, a.qp, p);
+    linkwitz(rate, b.f0, b.q0, b.fp, b.qp, last);
+    n60_stage_desc st[1] = {stage(1, p, 8)};
+    n60_stage_desc want[1] = {stage(1, last, 8)};
+    n60_graph *g = nullptr, *reference = nullptr;
+    if (build(rate, st, 1, &g) != N60_STATUS_OK || build(rate, want, 1, &reference) != N60_STATUS_OK) {
+        check(false, "build drag", rate);
+        return;
+    }
+    for (int k = 1; k <= 30; ++k) {  // faster than a change can finish: only the newest value waits
+        float q[8];
+        linkwitz(rate, 80 - 2 * k, 0.7, 40 - k, 0.7, q);
+        post(g, q, rate);
+        run(g, std::vector<float>(64, 0.0f));
+    }
+    const std::vector<float> silence((size_t)(rate * 1.5), 0.0f);
+    run(g, silence);
+    run(reference, silence);
+    const auto in = noise((size_t)(rate * 0.25));
+    const auto expect = run(reference, in);
+    check(maxDiff(run(g, in), std::vector<double>(expect.begin(), expect.end())) < 1e-4, "drag lands on the last value", rate);
+    n60_graph_retire(g);
+    n60_graph_retire(reference);
+}
+// The warm-up and the fade are counted in frames: the block size does not change the output, wherever they end.
+void testPreparedWarmUpIgnoresBlockSize(double rate) {
+    float p[8], q[8];
+    linkwitz(rate, 80, 0.7, 40, 0.7, p);
+    linkwitz(rate, 20, 0.7, 10, 0.7, q);
+    const auto in = noise((size_t)(rate * 0.25));
+    std::vector<float> out[2];
+    const uint32_t blocks[2] = {512, 61};
+    for (int k = 0; k < 2; ++k) {
+        n60_stage_desc st[1] = {stage(1, p, 8)};
+        n60_graph *g = nullptr;
+        if (build(rate, st, 1, &g) != N60_STATUS_OK) {
+            check(false, "build blocks", rate);
+            return;
+        }
+        post(g, q, rate);
+        out[k].resize(in.size());
+        for (size_t off = 0; off < in.size(); off += blocks[k]) {
+            const uint32_t n = (uint32_t)std::fmin((double)blocks[k], (double)(in.size() - off));
+            const float *ip[1] = {in.data() + off};
+            float *op[1] = {out[k].data() + off};
+            n60_graph_process(g, ip, op, n);
+        }
+        n60_graph_retire(g);
+    }
+    check(out[0] == out[1], "warm-up independent of the block size", rate);
+}
 }  // namespace
 
 int main() {
@@ -221,6 +363,9 @@ int main() {
         testPreparedIdleTail(rate);
         testPreparedEditDuringFade(rate);
         testPreparedBatchIsNotCut(rate);
+        testPreparedStepDoesNotOvershoot(rate);
+        testPreparedDragLandsOnTheLast(rate);
+        testPreparedWarmUpIgnoresBlockSize(rate);
         const auto in = noise(4096);
         // Type 8: classic electrical Q, so the cookbook Q is Q / A.
         {
