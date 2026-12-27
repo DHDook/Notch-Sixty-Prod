@@ -197,7 +197,8 @@ extension AudioIOEngine {
     /// An output whose volume cannot be read for the first time: the level carried over from another output may belong to a
     /// device volume, where software gain is 1. Until a read works, software volume at the output's stored level applies.
     func holdStoredVolumeWhileUnreadable(_ output: AudioOutputDevice) {
-        guard volumeSafety.isEnabled, masterVolumeSynchronizedOutputUID != output.uid else { return }
+        // E39 S8: a group is already on app volume, at its own level; another leader's stored one must not replace it.
+        guard volumeSafety.isEnabled, masterVolumeSynchronizedOutputUID != output.uid, !usesAppVolumeForGroup else { return }
         masterVolume.setCapabilities(.softwareOnly)
         var held = masterVolumeConfiguration
         if let stored = masterVolumeStore?.restoredSoftwareVolume(forOutputUID: output.uid) {

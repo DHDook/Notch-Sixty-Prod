@@ -58,6 +58,7 @@ extension AudioIOEngine {
             }
         }
 
+        let unmuting = masterVolumeConfiguration.muted && !configuration.muted
         let oldSoftwareGain = currentMasterSoftwareGain
         let newSoftwareGain = configuration.softwareGain(for: masterVolumeCapabilities)
         if let session = transportSession, abs(oldSoftwareGain - newSoftwareGain) > 0.000_001 {
@@ -70,6 +71,10 @@ extension AudioIOEngine {
         if !rises { setWideOutputGain(newSoftwareGain, from: oldSoftwareGain) }
 
         masterVolume.setConfiguration(configuration)
+        if let uid = selectedOutputDevice?.uid, masterVolume.owedGroupVolume[uid] != nil {
+            masterVolume.setOwedGroupVolume(configuration, for: uid)
+        }
+        if unmuting { releaseGroupHardwareMutes() } else if configuration.muted { masterVolume.setGroupUnmutePending([]) }
         persistSoftwareMasterVolumeIfNeeded()
         refreshSeatLevelContour()
         if rises { setWideOutputGain(newSoftwareGain, from: oldSoftwareGain) }
@@ -125,16 +130,58 @@ extension AudioIOEngine {
             holdStoredVolumeWhileUnreadable(output)
             throw error
         }
-        snapshot = enforcingVolumeLimit(
-            takingBackReturnedVolume(withoutCrossoverGapMute(snapshot, outputUID: output.uid), output: output), output: output)
+        snapshot = takingBackReturnedVolume(withoutCrossoverGapMute(snapshot, outputUID: output.uid), output: output)
+        // E39 S8 (G145): a group plays at app volume; a device just out of one takes the level over first.
+        let device = snapshot
+        let members = groupVolumeMembers
+        let entering = members != nil && !usesAppVolumeForGroup
+        if members == nil, usesAppVolumeForGroup { masterVolume.endGroupVolume(owing: masterVolumeConfiguration) }
+        // A device the app volume is already playing on owes what plays now, another one what the group left.
+        let owed = members == nil ? masterVolume.owedGroupVolume[output.uid] : nil
+        let carried = owed.map { masterVolumeSynchronizedOutputUID == output.uid ? masterVolumeConfiguration : $0 }
+        var keepsAppVolume = false
+        if carried != nil, let carried, device.capabilities.controlMode == .device || device.capabilities.usesDeviceMute {
+            if let taken = handingVolumeToDevice(carried, device: device, output: output) {
+                snapshot = taken
+            } else {
+                keepsAppVolume = true
+            }
+        }
+        // The contour follows what the device itself attenuates.
         recordDeviceVolume(snapshot, outputUID: output.uid)
+        if let members {
+            masterVolume.setGroupVolumeUIDs(members)
+            noteHardwareMutes(previous: previousCapabilities, device: device, output: output)
+        }
+        if members != nil || keepsAppVolume {
+            snapshot = MasterVolumeDeviceSnapshot(capabilities: .softwareOnly, level: nil, muted: nil)
+        } else {
+            snapshot = enforcingVolumeLimit(snapshot, output: output)
+            recordDeviceVolume(snapshot, outputUID: output.uid)
+        }
+        var handover: MasterVolumeConfiguration?
+        if keepsAppVolume {
+            handover = carried
+            masterVolume.setOwedGroupVolume(carried, for: output.uid)
+        } else {
+            if members != nil {
+                handover = groupEntryVolume(entering: entering, previous: previousCapabilities, device: device, output: output)
+            } else if let carried {
+                masterVolume.setOwedGroupVolume(nil, for: output.uid)
+                clearVolumeSafetyMessage()
+                // A device without a volume of its own: never louder than the group was.
+                if device.capabilities.controlMode != .device { handover = softwareMemberVolume(carried, output: output) }
+            }
+        }
         masterVolume.setCapabilities(snapshot.capabilities)
 
         var updated = masterVolumeConfiguration
         // E30 S5: a device level says nothing about the software taper, so a lost device volume starts at the stored level.
         let firstSyncForOutput = masterVolumeSynchronizedOutputUID != output.uid
             || (volumeSafety.isEnabled && previousCapabilities.controlMode == .device)
-        if snapshot.capabilities.controlMode == .device, let level = snapshot.level {
+        if let handover {
+            updated = handover
+        } else if snapshot.capabilities.controlMode == .device, let level = snapshot.level {
             updated.level = min(max(level, 0), 1)
         } else if snapshot.capabilities.controlMode == .softwareDSP,
                   firstSyncForOutput,
@@ -145,6 +192,7 @@ extension AudioIOEngine {
                 updated.muted = restored.muted
             }
         }
+        if entering, device.muted == true { updated.muted = true }
         if snapshot.capabilities.usesDeviceMute, let muted = snapshot.muted {
             updated.muted = muted
         }
@@ -169,7 +217,9 @@ extension AudioIOEngine {
             refreshSeatLevelContour()
             setWideOutputGain(newGain, from: oldGain)
         }
-        if limited || returned { persistSoftwareMasterVolumeIfNeeded() }
+        if limited || returned || handover != nil { persistSoftwareMasterVolumeIfNeeded() }
+        masterVolume.keepGroupMutes(on: (masterVolume.groupVolumeUIDs ?? []).union([output.uid]))
+        releasePendingGroupMutes()
     }
 
     func handleMasterVolumeDeviceChange() {

@@ -459,24 +459,15 @@ final class E39SetupChangePagesTests: XCTestCase {
         try app.engine.applyMasterVolumeConfiguration(mute, writeDevice: true)
         XCTAssertEqual(app.engine.currentMasterSoftwareGain, 0)
 
-        // A leader with its own volume or mute would take them for itself, so the start says so.
+        // A leader with its own volume or mute changes nothing: the group's are still the app's (G145).
         app.engine.stop()
         app.volume.hardware = true
         try app.engine.syncMasterVolumeMonitorToSelectedOutput()
-        XCTAssertThrowsError(try app.engine.start()) { error in
-            XCTAssertTrue(error.localizedDescription.contains("The dac drives no speaker"), error.localizedDescription)
-        }
-        XCTAssertFalse(app.playing)
-
-        // The device is asked, also when the cache still says it has no control of its own.
-        app.engine.stop()  // the refused start left it failed, and a failed engine ignores Start
-        app.volume.hardware = false
-        try app.engine.syncMasterVolumeMonitorToSelectedOutput()
-        app.volume.hardware = true
-        XCTAssertThrowsError(try app.engine.start()) { error in
-            XCTAssertTrue(error.localizedDescription.contains("The dac drives no speaker"), error.localizedDescription)
-        }
-        XCTAssertFalse(app.playing)
+        try app.engine.start()
+        XCTAssertTrue(app.playing)
+        XCTAssertTrue(app.engine.usesAppVolumeForGroup)
+        XCTAssertEqual(app.engine.currentMasterSoftwareGain, 0, "still muted")
+        app.engine.stop()
 
         let single = try launch()
         try single.engine.replaceSpeakerRoutingConfiguration(pair)
@@ -484,8 +475,8 @@ final class E39SetupChangePagesTests: XCTestCase {
         XCTAssertFalse(single.playing)
     }
 
-    /// G144: moving the last speaker off the leader while playing is refused before anything is stored or torn down.
-    func testAnEditThatWouldSilenceALeaderWithItsOwnVolumeKeepsTheOldRoutingPlaying() async throws {
+    /// G145: the last speaker may leave a leader with its own volume; the app's volume reaches the other device.
+    func testAnEditThatSilencesALeaderWithItsOwnVolumeKeepsAppVolume() async throws {
         let app = try launch()
         var pair = Self.pair()
         pair.speakers[1].ways[0].endpoint = Self.ep("other", 1)
@@ -495,21 +486,11 @@ final class E39SetupChangePagesTests: XCTestCase {
         let made = await app.profiles.commit(state)
         XCTAssertEqual(made.outcome, .committed)
         try app.engine.start()
-        XCTAssertTrue(app.playing)
-        let playing = try XCTUnwrap(app.engine.speakerRoutingConfiguration)
-
-        var moved = playing
+        var moved = try XCTUnwrap(app.engine.speakerRoutingConfiguration)
         moved.speakers[0].ways[0].endpoint = Self.ep("other", 0)
-        XCTAssertThrowsError(try app.engine.replaceSpeakerRoutingConfiguration(moved)) { error in
-            XCTAssertTrue(error.localizedDescription.contains("The dac drives no speaker"), error.localizedDescription)
-        }
-        XCTAssertEqual(app.engine.speakerRoutingConfiguration, playing)
-        XCTAssertTrue(app.playing)
-
-        // A leader with no control of its own may be left silent.
-        app.volume.hardware = false
         try app.engine.replaceSpeakerRoutingConfiguration(moved)
         XCTAssertEqual(app.engine.speakerRoutingConfiguration, moved)
+        XCTAssertTrue(app.engine.usesAppVolumeForGroup)
     }
 
     func testAnUndoThatDoesNotStartAgainSaysWhy() async throws {

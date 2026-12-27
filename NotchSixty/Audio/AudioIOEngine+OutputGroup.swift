@@ -74,6 +74,7 @@ extension AudioIOEngine {
     func setOutputGroup(_ group: OutputGroup?) {
         let before = activeOutputGroup
         recovery.setPublishedOutputGroup(group)
+        resyncVolumeAfterGroupChange(from: before)
         guard lifecycle.state == .running, activeOutputGroup != before else { return }
         scheduleSampleRateReconfiguration(countsAsSampleRateChange: false, fadeOut: true, settleDelay: 0.03)
     }

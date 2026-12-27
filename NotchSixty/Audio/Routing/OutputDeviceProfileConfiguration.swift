@@ -243,15 +243,18 @@ enum OutputDeviceProfileError: Error, Equatable, LocalizedError {
     case sampleRateUnsupported(deviceUID: String, sampleRate: Double)
     case invalidSampleRate(Double)
     case selectedOutputNotRouted(String)
-    case silentLeaderHasOwnVolume(String)
     case referenceDeviceNotRouted(String)
     case softwarePLLSuperseded
     case physicalChannelCountOverflow
     case realtimeOutputMapCompilationFailed
     case legacyPhysicalRoutingConflict
+    /// E39 S8: the app volume could not be put over the group.
+    case groupVolumeNotTaken(String)
 
     var errorDescription: String? {
         switch self {
+        case .groupVolumeNotTaken(let name):
+            return "Notch Sixty could not take over the volume of \(name), so it did not start the device group."
         case .profileDisabled:
             return "Enable the Output Device Profile before compiling a live N-channel route plan."
         case .missingSpeaker(let role):
@@ -286,8 +289,6 @@ enum OutputDeviceProfileError: Error, Equatable, LocalizedError {
             return "Output Device Profile sample rate \(sampleRate) Hz is invalid."
         case .selectedOutputNotRouted(let uid):
             return "The selected output device \(uid) is not used by the Output Device Profile."
-        case .silentLeaderHasOwnVolume(let name):
-            return "\(name) drives no speaker and has its own volume control, so Volume and Mute would not reach your speakers. Choose a device that drives a speaker as the clock leader."
         case .referenceDeviceNotRouted(let uid):
             return "The synchronization reference device \(uid) is not used by the Output Device Profile."
         case .softwarePLLSuperseded:
