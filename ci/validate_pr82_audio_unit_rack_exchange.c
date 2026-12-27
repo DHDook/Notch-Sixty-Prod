@@ -293,6 +293,30 @@ int main(void) {
         return fail("latency-changing publish was accepted");
     }
 
+    // E33 G118: the match trim is finite and within 0...1 whatever the control plane sends.
+    const float trims[5][2] = {
+        {NAN, 1.0f}, {INFINITY, 1.0f}, {-0.5f, 0.0f}, {2.0f, 1.0f}, {0.5f, 0.5f}
+    };
+    for (size_t t = 0; t < 5u; ++t) {
+        N60AudioUnitRackExchangeSetNextTrim(exchange, trims[t][0]);
+        const int32_t slot = N60AudioUnitRackExchangeFindWritableSlot(exchange);
+        N60AudioUnitLiveRackProcessor unity = make_processor(&a, 0u);
+        if (slot < 0
+            || !N60AudioUnitRackExchangePublish(
+                exchange, (uint32_t)slot, &unity, 7u + t, 1u)
+            || !N60AudioUnitLiveRackProcess(&outer, input, output, 4u, 2u, 0.0)
+            || !N60AudioUnitLiveRackProcess(&outer, input, output, 4u, 2u, 4.0)) {
+            N60AudioUnitRackExchangeDestroy(exchange);
+            return fail("trimmed publish");
+        }
+        for (size_t i = 0; i < 8u; ++i) {
+            if (!near(output[i], trims[t][1])) {
+                N60AudioUnitRackExchangeDestroy(exchange);
+                return fail("trim not clamped");
+            }
+        }
+    }
+
     N60AudioUnitRackExchangeDestroy(exchange);
     N60AudioUnitLiveRackFaultLatchDestroy(softFaultLatch);
     puts("PR82 rack exchange: PASS");

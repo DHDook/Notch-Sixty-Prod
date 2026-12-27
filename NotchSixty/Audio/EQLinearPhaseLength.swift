@@ -131,12 +131,14 @@ struct EQLinearPhaseBand: Equatable, Sendable {
     var q = 0.0
     var usesPreparedCoefficients = true
     var preparedCoefficients = N60BiquadCoefficients()
+    /// The Linkwitz transform's double form (n0, n1, n2, d0, d1); nil for every other section.
+    var deviation: [Double]? = nil
 
     static func == (l: Self, r: Self) -> Bool {
         l.enabled == r.enabled && l.type == r.type && l.frequencyHz == r.frequencyHz && l.gainDB == r.gainDB && l.q == r.q
             && l.preparedCoefficients.b0 == r.preparedCoefficients.b0 && l.preparedCoefficients.b1 == r.preparedCoefficients.b1
             && l.preparedCoefficients.b2 == r.preparedCoefficients.b2 && l.preparedCoefficients.a1 == r.preparedCoefficients.a1
-            && l.preparedCoefficients.a2 == r.preparedCoefficients.a2
+            && l.preparedCoefficients.a2 == r.preparedCoefficients.a2 && l.deviation == r.deviation
     }
 }
 
@@ -158,14 +160,23 @@ enum EQLinearPhaseDesigner {
         let delay = length.groupDelayFrames(sampleRate: sampleRate)
         let tapCount = Int(delay) * 2 + 1
         guard delay > 0, tapCount <= Int(N60_EQ_LINEAR_PHASE_MAX_TAPS) else { throw EQConfigurationError.linearPhaseDesignFailed }
-        var sections: [Float] = []
+        var sections: [Double] = []
         sections.reserveCapacity(bands.count * 5)
         for band in bands where band.enabled {
             guard band.usesPreparedCoefficients, N60BiquadCoefficientsAreFinite(band.preparedCoefficients) else {
                 throw EQConfigurationError.linearPhaseDesignFailed
             }
             let c = band.preparedCoefficients
-            sections.append(contentsOf: [c.b0, c.b1, c.b2, c.a1, c.a2])
+            var precise = [Double](repeating: 0, count: 5)
+            let prepared = [c.b0, c.b1, c.b2, c.a1, c.a2]
+            let type = UInt32(band.type.rawValue)
+            let found: Int32 = if let deviation = band.deviation {
+                n60_eq_section_precise(type, sampleRate, band.frequencyHz, band.gainDB, band.q, prepared, deviation, &precise)
+            } else {
+                n60_eq_section_precise(type, sampleRate, band.frequencyHz, band.gainDB, band.q, prepared, nil, &precise)
+            }
+            guard found == 1 else { throw EQConfigurationError.linearPhaseDesignFailed }
+            sections.append(contentsOf: precise)
         }
         var taps = [Float](repeating: 0, count: tapCount)
         var report = n60_eq_linear_phase_report()
@@ -204,9 +215,16 @@ extension EQConfiguration {
             for section in try band.compiledSections(sampleRate: sampleRate) {
                 result.append(EQLinearPhaseBand(
                     type: section.type, frequencyHz: section.frequencyHz, gainDB: section.gainDB, q: section.q,
-                    preparedCoefficients: section.coefficients))
+                    preparedCoefficients: section.coefficients, deviation: section.linkwitzDeviationValues))
             }
         }
         return result
+    }
+}
+
+extension N60BiquadBandSnapshot {
+    /// The Linkwitz transform's double form, or nil when the section has none.
+    var linkwitzDeviationValues: [Double]? {
+        linkwitzDeviationValid ? withUnsafeBytes(of: linkwitzDeviation) { Array($0.bindMemory(to: Double.self)) } : nil
     }
 }

@@ -61,6 +61,7 @@ namespace {
 constexpr uint32_t kRetireSlots = 16;
 constexpr uint32_t kMailboxSlots = 1024;  // power of two
 constexpr uint32_t kDrainCap = 256;       // mailbox records applied per block
+constexpr uint32_t kJoinCap = 4 * N60_PEQ_MAX_SECTIONS;  // the most one PEQ stage's run may pass it by
 // Bulk clear / copy per callback (E9 S2, design note 5; scaled with the block length in S2b so the memset/memcpy share
 // of a callback is the same at 32 frames at 384 kHz as at 256 frames at 48 kHz): 1 KiB per frame, between 4 KiB and
 // 256 KiB. A block of 256 frames or more gets the full 256 KiB.
@@ -77,6 +78,7 @@ struct MailboxRecord {
     uint32_t paramIndex;
     float value;
     uint32_t epoch;
+    uint32_t joinsNext;  // 1 = the next record is of the same batch and PEQ stage
 };
 
 }  // namespace
@@ -443,7 +445,8 @@ void abandonCarry(n60_graph *g) {
 }
 
 // Realtime thread: coalesce the mailbox (latest wins), then the stages see only targets.
-// At most kDrainCap records are taken per block so a flood cannot stretch a callback; the rest wait.
+// At most kDrainCap records are taken per block so a flood cannot stretch a callback; the rest wait. A PEQ stage's run
+// of records is not cut there (E33 G124: the halves of a prepared biquad must arrive together), up to kJoinCap more.
 void drainMailbox(n60_graph *g) {
     uint32_t head = g->mailHead.load(std::memory_order_relaxed);
     const uint32_t tail = g->mailTail.load(std::memory_order_acquire);
@@ -453,12 +456,14 @@ void drainMailbox(n60_graph *g) {
     bool delayChanged = false;
     bool upstreamPost = false;  // E9 S2b: a post that changes what a lazily carried FIR stage hears
     uint32_t taken = 0;
-    while (head != tail && taken < kDrainCap) {
+    bool joined = false;
+    while (head != tail && (taken < kDrainCap || (joined && taken < kDrainCap + kJoinCap))) {
         const MailboxRecord &rec = g->mailbox[head % kMailboxSlots];
         // Aimed at a snapshot published after this block adopted one: leave it for the
         // block that adopts that snapshot.
         // (A record aimed at a refused or cancelled epoch is dead: it falls through and is dropped.)
         if (rec.epoch > newest && rec.epoch > g->failedEpoch.load(std::memory_order_relaxed)) break;
+        joined = rec.joinsNext != 0;
         ++head;
         ++taken;
         n60::SnapHeader *target = rec.epoch == g->current->epoch                         ? g->current
@@ -1029,8 +1034,10 @@ n60_status n60_graph_post_params(n60_graph *g, const n60_param_record *records, 
     uint32_t tail = g->mailTail.load(std::memory_order_relaxed);
     if (count > kMailboxSlots - (tail - head)) return N60_STATUS_QUEUE_FULL;
     for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t joins = i + 1 < count && records[i + 1].stageId == records[i].stageId
+            && n60::findStage(g->latest, records[i].stageId)->kind == N60_STAGE_PEQ;
         g->mailbox[tail % kMailboxSlots] = {records[i].stageId, records[i].paramIndex, records[i].value,
-                                            g->latest->epoch};
+                                            g->latest->epoch, joins};
         ++tail;
     }
     g->mailTail.store(tail, std::memory_order_release);

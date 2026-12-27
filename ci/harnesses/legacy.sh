@@ -11,7 +11,13 @@ done
 harness pr34_dynamic_domains "${STRICT[@]}" -I"$RT" -Icore/include ci/validate_pr34_dynamic_domains.c -lm
 
 harness pr34_mid_side "${STRICT[@]}" ci/validate_pr34_mid_side.c -lm
-harness pr43_driver_runtime "${STRICT[@]}" -include stddef.h -I"$RT" -Icore/include ci/validate_pr43_driver_runtime.c $ALL_RT_NO_BRIDGE -framework Accelerate
+# The rack exchange in $ALL_RT_NO_BRIDGE feeds the core's rack level tap (E33 G118), so these two link libn60core.
+if selected pr43_driver_runtime || selected pr38_denoiser_advanced; then
+    build_core_objs
+fi
+# shellcheck disable=SC2086
+harness pr43_driver_runtime "${STRICT[@]}" -include stddef.h -I"$RT" -Icore/include ci/validate_pr43_driver_runtime.c $ALL_RT_NO_BRIDGE \
+    ${CORE_OBJS[@]+"${CORE_OBJS[@]}"} -lc++ -framework Accelerate
 
 # Semantic N-channel engine (PR53-60, PR66): router, lanes, bass management,
 # headphone and binaural DSP, calibration, spatial, transport, head tracking.
@@ -54,7 +60,7 @@ harness e21_nchannel_gain "${STRICT[@]}" -O2 -include stddef.h -I"$RT" -Icore/in
     -Icore/include ${CORE_OBJS[@]+"${CORE_OBJS[@]}"} -lc++ -framework Accelerate -framework CoreAudio
 # shellcheck disable=SC2086
 harness pr38_denoiser_advanced "${STRICT[@]}" -O2 -include stddef.h -I"$RT" -Icore/include ci/validate_pr38_denoiser_advanced.c $ALL_RT_NO_BRIDGE \
-    -framework Accelerate
+    ${CORE_OBJS[@]+"${CORE_OBJS[@]}"} -lc++ -framework Accelerate
 # shellcheck disable=SC2086
 harness pr41_same_device_output_map "${STRICT[@]}" -O2 -include stddef.h -I"$RT" -Icore/include ci/validate_pr41_same_device_output_map.c $ALL_RT \
     -Icore/include ${CORE_OBJS[@]+"${CORE_OBJS[@]}"} -lc++ -framework Accelerate -framework CoreAudio
@@ -104,9 +110,15 @@ for name in pr59_advanced_spatial pr73_mimo_room_treatment pr74_mimo_fir_runtime
 done
 
 # Audio Unit rack exchange and stage-fault containment (PR82, PR84A).
+# The exchange feeds the core's rack level tap (E33 G118), so these link libn60core.
+if selected pr82_audio_unit_rack_exchange || selected pr84a_audio_unit_stage_fault_gate; then
+    build_core_objs
+fi
 for name in pr82_audio_unit_rack_exchange pr84a_audio_unit_stage_fault_gate; do
+    # shellcheck disable=SC2086
     harness "$name" "${STRICT[@]}" -O2 -I"$RT" -Icore/include "ci/validate_$name.c" \
-        "$RT/N60AudioUnitRackExchange.c" "$RT/N60AudioUnitLiveRackBridge.c" -lm
+        "$RT/N60AudioUnitRackExchange.c" "$RT/N60AudioUnitLiveRackBridge.c" \
+        ${CORE_OBJS[@]+"${CORE_OBJS[@]}"} -lc++ -framework Accelerate -lm
 done
 
 # SOFA/AES69 macOS bridge (PR85, E21 G66b): file read plus the core's in-house decoder; behaviour checked on the generated fixtures.

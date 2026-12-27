@@ -167,10 +167,8 @@ int main() {
         for (uint32_t L : {256u, 2048u}) {
             double co[5];
             n60_eq_design_section(0, rate, 1000.0, 3.0, 1.0, co);
-            const float sec[5] = {static_cast<float>(co[0]), static_cast<float>(co[1]), static_cast<float>(co[2]),
-                                  static_cast<float>(co[3]), static_cast<float>(co[4])};
             std::vector<float> taps(2 * L + 1);
-            if (n60_eq_linear_phase_design(rate, L, sec, 1, taps.data(), taps.size(), nullptr) != 1) {
+            if (n60_eq_linear_phase_design(rate, L, co, 1, taps.data(), taps.size(), nullptr) != 1) {
                 std::printf("ERROR %.0f lpeq %u 0 0\n", rate, L);
                 continue;
             }

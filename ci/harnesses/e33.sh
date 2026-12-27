@@ -30,3 +30,19 @@ if selected e33_exp_lookahead; then
         failed+=(e33_exp_lookahead)
     fi
 fi
+
+# E33 G118: the rack level tap (n60/rack_level.h): gain read to 0.01 dB with rack latency, gates and refusals, the
+# trim ramp, at the eight standard rates.
+if selected e33_rack_level; then
+    build_core_objs
+    if [ "$CORE_OK" = 1 ]; then
+        if clang++ -std=c++20 -O2 -Wall -Wextra -Werror -Icore/include -Icore/src core/tests/test_rack_level.cpp \
+            "${CORE_OBJS[@]}" -framework Accelerate -o "$OUT/e33_core_rack_level" && run_timed "$OUT/e33_core_rack_level"; then
+            passed+=(e33_core_rack_level)
+        else
+            failed+=(e33_core_rack_level)
+        fi
+    else
+        failed+=(e33_rack_level)
+    fi
+fi

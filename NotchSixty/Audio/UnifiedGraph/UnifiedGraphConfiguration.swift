@@ -23,6 +23,17 @@ struct UnifiedGraphPEQSection: Equatable, Sendable {
         self.linkwitzDeviation = linkwitzDeviation
     }
 
+    /// The graph section of one compiled `EQBand` section (b0, b1, b2, a1, a2). A first-order pass or shelf section
+    /// (b2 and a2 are zero) takes the core's first-order type (E33 G119); it would otherwise be redesigned as second order.
+    static func compiled(type: Int, frequencyHz: Double, gainDB: Double, q: Double, coefficients: [Float],
+                         linkwitzDeviation: [Double]? = nil) -> UnifiedGraphPEQSection {
+        let firstOrder = (1...4).contains(type) && coefficients.count == 5 && coefficients[2] == 0 && coefficients[4] == 0
+        return UnifiedGraphPEQSection(
+            type: firstOrder ? type + Int(N60_PEQ_SECTION_FIRST_ORDER_BASE) : type, frequencyHz: frequencyHz, gainDB: gainDB,
+            q: firstOrder ? 0.5.squareRoot() : q, coefficients: type == 9 ? coefficients : nil,
+            linkwitzDeviation: type == 9 ? linkwitzDeviation : nil)
+    }
+
     /// Core PEQ slots this section takes.
     var slotCount: Int { type == 9 ? 2 : 1 }
 }
@@ -733,6 +744,9 @@ struct UnifiedGraphConfiguration: Equatable, Sendable {
         return chunks
     }
 
+    /// E33 G119: the core's first-order section types (graph.h N60_PEQ_SECTION_FIRST_ORDER_BASE): 11 to 14.
+    static func isFirstOrderPEQType(_ type: Int) -> Bool { (11...14).contains(type) }
+
     /// E33 S26: the matched EQ section types (graph.h N60_PEQ_SECTION_MATCHED_BASE): 16 to 20, 23 and 24.
     static func isMatchedPEQType(_ type: Int) -> Bool { (16...20).contains(type) || type == 23 || type == 24 }
 
@@ -750,7 +764,7 @@ struct UnifiedGraphConfiguration: Equatable, Sendable {
             }
             return [9, c[0], c[1], c[2], 10, c[3], c[4], 0]
         }
-        guard (0...8).contains(section.type) || Self.isMatchedPEQType(section.type), (-24.0...24.0).contains(section.gainDB) else {
+        guard (0...8).contains(section.type) || Self.isFirstOrderPEQType(section.type) || Self.isMatchedPEQType(section.type), (-24.0...24.0).contains(section.gainDB) else {
             throw UnifiedGraphError.unsupportedConfiguration("EQ section type or gain")
         }
         return [Float(section.type), Float(section.frequencyHz), Float(section.gainDB), Float(section.q)]
@@ -764,10 +778,11 @@ struct UnifiedGraphConfiguration: Equatable, Sendable {
         return try sections.flatMap(peqSlots)
     }
 
-    /// E33 S20: one PEQ stage's parameters for a group list, which also allows the constant-Q peaking type (8) that the
-    /// program curves never carry. At most 16 sections.
+    /// E33 S20: one PEQ stage's parameters for the sections compiled from EQ bands (program curves and group lists), which
+    /// add the constant-Q peaking (8), first-order (E33 G119) and matched types. At most 16 sections.
     static func groupPEQParameters(_ sections: [UnifiedGraphPEQSection]) throws -> [Float] {
-        guard sections.count <= Int(N60_PEQ_MAX_SECTIONS), sections.allSatisfy({ (0...8).contains($0.type) || Self.isMatchedPEQType($0.type) }) else {
+        guard sections.count <= Int(N60_PEQ_MAX_SECTIONS), sections.allSatisfy({
+                  (0...8).contains($0.type) || Self.isFirstOrderPEQType($0.type) || Self.isMatchedPEQType($0.type) }) else {
             throw UnifiedGraphError.unsupportedConfiguration("more than 16 EQ sections")
         }
         return try sections.flatMap(peqSlots)

@@ -1,6 +1,7 @@
 #include "N60AudioUnitRackExchange.h"
 #include "n60/block_meter.h"
 
+#include <math.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +11,8 @@ typedef struct {
     bool passthrough;
     uint64_t generation;
     _Atomic uint32_t readers;
+    _Atomic float trimTarget;
+    float trimCurrent; // realtime-owned once published
 } N60AudioUnitRackExchangeSlot;
 
 struct N60AudioUnitStageFaultGate {
@@ -102,6 +105,8 @@ struct N60AudioUnitRackExchange {
     uint64_t latencyFrames;
     float *scratchOld;
     float *scratchNew;
+    n60_rack_level_tap *levelTap; // not owned
+    float nextTrim;               // control-plane only
 
     N60AudioUnitRackExchangeSlot
         slots[N60_AUDIO_UNIT_RACK_EXCHANGE_SLOT_COUNT];
@@ -155,6 +160,28 @@ static bool N60AudioUnitRackExchangeRunSlot(
         channelCount,
         sampleTime
     );
+}
+
+// RunSlot followed by the slot's match trim.
+static bool N60AudioUnitRackExchangeRunTrimmedSlot(
+    N60AudioUnitRackExchangeSlot *slot,
+    const float *inputInterleaved,
+    float *outputInterleaved,
+    uint32_t frameCount,
+    uint32_t channelCount,
+    double sampleTime
+) {
+    const bool ok = N60AudioUnitRackExchangeRunSlot(
+        slot, inputInterleaved, outputInterleaved,
+        frameCount, channelCount, sampleTime
+    );
+    if (ok) {
+        n60_trim_apply(
+            outputInterleaved, frameCount, channelCount, &slot->trimCurrent,
+            atomic_load_explicit(&slot->trimTarget, memory_order_relaxed)
+        );
+    }
+    return ok;
 }
 
 static N60AudioUnitRackExchangeSlot *
@@ -238,7 +265,10 @@ N60AudioUnitRackExchangeCreate(
         atomic_init(&exchange->slots[index].readers, 0u);
         exchange->slots[index].passthrough = true;
         exchange->slots[index].generation = 0u;
+        atomic_init(&exchange->slots[index].trimTarget, 1.0f);
+        exchange->slots[index].trimCurrent = 1.0f;
     }
+    exchange->nextTrim = 1.0f;
 
     if (initialProcessor != NULL) {
         exchange->slots[0].processor = *initialProcessor;
@@ -335,6 +365,10 @@ bool N60AudioUnitRackExchangePublish(
         slot->passthrough = true;
     }
     slot->generation = generation;
+    atomic_store_explicit(
+        &slot->trimTarget, exchange->nextTrim, memory_order_relaxed
+    );
+    slot->trimCurrent = exchange->nextTrim;
 
     atomic_store_explicit(
         &exchange->requestedTransitionFrames,
@@ -352,6 +386,49 @@ bool N60AudioUnitRackExchangePublish(
         memory_order_release
     );
     return true;
+}
+
+void N60AudioUnitRackExchangeAttachLevelTap(
+    N60AudioUnitRackExchange *exchange,
+    n60_rack_level_tap *tap
+) {
+    if (exchange != NULL) exchange->levelTap = tap;
+}
+
+static float N60AudioUnitRackExchangeClampTrim(float gain) {
+    if (!isfinite(gain) || gain > 1.0f) return 1.0f;
+    return gain < 0.0f ? 0.0f : gain;
+}
+
+void N60AudioUnitRackExchangeSetNextTrim(
+    N60AudioUnitRackExchange *exchange,
+    float gain
+) {
+    if (exchange != NULL) {
+        exchange->nextTrim = N60AudioUnitRackExchangeClampTrim(gain);
+    }
+}
+
+void N60AudioUnitRackExchangeSetActiveTrim(
+    N60AudioUnitRackExchange *exchange,
+    float gain
+) {
+    if (exchange == NULL) return;
+    const float trim = N60AudioUnitRackExchangeClampTrim(gain);
+    // Requested first: render stores the active slot before it clears the request, so this order cannot miss one.
+    const uint32_t requested = atomic_load_explicit(&exchange->requestedSlot, memory_order_acquire);
+    const uint32_t indices[2] = {
+        requested,
+        atomic_load_explicit(&exchange->activeSlot, memory_order_acquire)
+    };
+    for (uint32_t i = 0u; i < 2u; ++i) {
+        if (indices[i] >= N60_AUDIO_UNIT_RACK_EXCHANGE_SLOT_COUNT) continue;
+        atomic_store_explicit(
+            &exchange->slots[indices[i]].trimTarget,
+            trim,
+            memory_order_relaxed
+        );
+    }
 }
 
 bool N60AudioUnitRackExchangeCancelPending(
@@ -432,7 +509,8 @@ bool N60AudioUnitRackExchangeAtomicsAreLockFree(
     for (uint32_t index = 0u;
          index < N60_AUDIO_UNIT_RACK_EXCHANGE_SLOT_COUNT;
          ++index) {
-        if (!atomic_is_lock_free(&exchange->slots[index].readers)) {
+        if (!atomic_is_lock_free(&exchange->slots[index].readers)
+            || !atomic_is_lock_free(&exchange->slots[index].trimTarget)) {
             return false;
         }
     }
@@ -514,6 +592,10 @@ bool N60AudioUnitRackExchangeProcess(
     if (active == NULL) return false;
 
     if (requestedIndex == N60_AUDIO_UNIT_RACK_EXCHANGE_NO_SLOT) {
+        // The tap hears the input first: the stage may run in place.
+        n60_rack_level_tap_input(
+            exchange->levelTap, inputInterleaved, frameCount
+        );
         const bool ok = N60AudioUnitRackExchangeRunSlot(
             active,
             inputInterleaved,
@@ -522,9 +604,25 @@ bool N60AudioUnitRackExchangeProcess(
             channelCount,
             sampleTime
         );
+        if (ok) {
+            // Before the trim: the tap measures what the rack itself does.
+            n60_rack_level_tap_output(
+                exchange->levelTap, outputInterleaved, frameCount
+            );
+            n60_trim_apply(
+                outputInterleaved, frameCount, channelCount,
+                &active->trimCurrent,
+                atomic_load_explicit(
+                    &active->trimTarget, memory_order_relaxed)
+            );
+        } else {
+            n60_rack_level_tap_interrupt(exchange->levelTap);
+        }
         N60AudioUnitRackExchangeReleaseSlot(active);
         return ok;
     }
+
+    n60_rack_level_tap_interrupt(exchange->levelTap);
 
     N60AudioUnitRackExchangeSlot *requested =
         N60AudioUnitRackExchangeAcquireSlot(
@@ -540,7 +638,7 @@ bool N60AudioUnitRackExchangeProcess(
         memory_order_acquire
     );
     if (cancelledBeforeRender == requested->generation) {
-        const bool ok = N60AudioUnitRackExchangeRunSlot(
+        const bool ok = N60AudioUnitRackExchangeRunTrimmedSlot(
             active,
             inputInterleaved,
             outputInterleaved,
@@ -566,7 +664,7 @@ bool N60AudioUnitRackExchangeProcess(
         return ok;
     }
 
-    const bool oldOK = N60AudioUnitRackExchangeRunSlot(
+    const bool oldOK = N60AudioUnitRackExchangeRunTrimmedSlot(
         active,
         inputInterleaved,
         exchange->scratchOld,
@@ -574,7 +672,7 @@ bool N60AudioUnitRackExchangeProcess(
         channelCount,
         sampleTime
     );
-    bool newOK = N60AudioUnitRackExchangeRunSlot(
+    bool newOK = N60AudioUnitRackExchangeRunTrimmedSlot(
         requested,
         inputInterleaved,
         exchange->scratchNew,

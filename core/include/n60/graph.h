@@ -35,7 +35,7 @@ extern "C" {
 #endif
 
 /* Bumped on any incompatible change to a struct or function below. */
-#define N60_GRAPH_ABI_VERSION 73u
+#define N60_GRAPH_ABI_VERSION 75u
 
 typedef struct n60_graph n60_graph; /* opaque */
 
@@ -840,6 +840,10 @@ typedef int (*n60_external_process_fn)(void *context, const float *const *in, fl
 
 /* PEQ section types (params[4*s]): 0 peaking, 1 low shelf, 2 high shelf, 3 low pass,
  * 4 high pass, 5 notch, 6 all pass, 7 band pass. Gain is -24..+24 dB.
+ * ABI v75 (E33 G119): types 11..14 are the first-order designs of types 1..4 (11 low shelf, 12 high shelf, 13 low pass,
+ * 14 high pass; N60BiquadDesignFirstOrderShelf and N60BiquadDesignFirstOrderLowHighPass), for the 6 dB section of an
+ * odd-order slope. Same four parameters and limits; Q is checked but not used, and a pass ignores the gain. One slot,
+ * designed in double at the live rate, live like types 0..7.
  * ABI v27 (E6 S12f): PROTECTION with the limiter and clipper off runs the oversampling round trip (see PROTECTION).
  * ABI v26 (E6 S12e): 8 constant-Q peaking (Q is the classic electrical Q, so the cookbook Q is Q / A). Types 9 and 10 are
  * the two halves of one prepared biquad (the stereo kernel's Linkwitz transform): a type 9 section is the numerator
@@ -850,6 +854,11 @@ typedef int (*n60_external_process_fn)(void *context, const float *const *in, fl
  * d0 + d1 y + (1 - d0 - d1) y^2; the type 9 slots are (n0, n1, n2) and the type 10 slots (d0, d1, 1), and the core forms
  * b0 = n0 + n1 + n2, b1 = -n1 - 2 n2, b2 = n2, a1 = d1 + 2 d0 - 2, a2 = 1 - d0 - d1 in double. A zero fourth slot is the
  * original form; this adds no ABI version (a previously ignored slot). The form of a pair must not change in a live edit.
+ * Live edits (n60_graph_post_params, E33 G124): the value slots of types 9 and 10 are coefficients, checked only to be
+ * finite (slot 3 of type 10 stays 0 or 1), and a change of type to or from 9 or 10 is N60_STATUS_UNSUPPORTED. The halves
+ * of a pair change together; post both in one batch, with a stage's
+ * records next to each other. An unstable denominator is accepted by the call but never played:
+ * the old design stays.
  * Types 8 to 10 add no latency, reset like the other types and, for 9 and 10, ignore the sample rate: the prepared
  * coefficients belong to the rate they were designed at, so the caller re-prepares them on a rate change. A caller needing more than N60_PEQ_MAX_SECTIONS sections chains several PEQ stages. */
 #define N60_PEQ_MAX_SECTIONS 16u
@@ -860,6 +869,7 @@ typedef int (*n60_external_process_fn)(void *context, const float *const *in, fl
  * the band keeps its shape (docs/MATCHED_EQ_FILTERS.md). Where the matched design is not defined the stage uses the
  * cookbook design of the base type. Types 0..8 are bit-identical to ABI v46. Allocation-free; design on any thread. */
 #define N60_PEQ_SECTION_MATCHED_BASE 16u
+#define N60_PEQ_SECTION_FIRST_ORDER_BASE 10u
 #define N60_GRAPH_MAX_STAGES 256u
 #define N60_GRAPH_MAX_DELAY_FRAMES (1u << 22)
 #define N60_LANE_ALL 0xFFFFFFFFu /* stage runs on every output lane, each with its own state */
@@ -945,6 +955,12 @@ uint32_t n60_graph_abi_version(void);
  * (see N60_PEQ_SECTION_MATCHED_BASE). Writes b0, b1, b2, a1, a2 (a0 = 1). Returns 1, or 0 for an argument the stage
  * refuses. Pure, allocation-free, deterministic. */
 int32_t n60_eq_design_section(uint32_t type, double sampleRate, double hz, double gainDb, double q, double *coefficients5);
+/* ABI v74 (E33 G100): the double coefficients of one prepared EQ section, for designs that must not inherit the float
+ * rounding of `prepared5` (narrow low bands at high rates). `deviation5` (the Linkwitz transform's n0, n1, n2, d0, d1,
+ * else NULL) wins; otherwise the double design of (type, hz, gain, q) when it is the prepared filter, else `prepared5`
+ * widened. Returns 1, or 0 for null or non-finite input. Pure, allocation-free, deterministic. */
+int32_t n60_eq_section_precise(uint32_t type, double sampleRate, double hz, double gainDb, double q, const float *prepared5,
+                               const double *deviation5, double *out5);
 /* |H(e^jw)| of one prepared section at `hz`. */
 double n60_eq_section_magnitude(const double *coefficients5, double sampleRate, double hz);
 
@@ -965,7 +981,7 @@ typedef struct n60_eq_linear_phase_report {
     uint32_t reserved;
     double maxErrorDb;
 } n60_eq_linear_phase_report;
-int32_t n60_eq_linear_phase_design(double sampleRate, uint32_t groupDelayFrames, const float *sections, uint32_t sectionCount,
+int32_t n60_eq_linear_phase_design(double sampleRate, uint32_t groupDelayFrames, const double *sections, uint32_t sectionCount,
                                    float *taps, uint64_t tapCapacity, n60_eq_linear_phase_report *report);
 
 /* E21 S15 part 3b (G95): the Equalizer page's drawn response and headroom maths (no graph ABI bump: functions and two

@@ -205,7 +205,7 @@ namespace {
 // `next` is the section after p (the type 10 half of a type 9), or null at the end of the stage.
 bool designPeqSection(const float *p, const float *next, double rate, double out[5]) {
     const uint32_t type = static_cast<uint32_t>(p[0]);
-    if (type <= 8 || (type >= 16 && type <= 24)) return designEqSection(type, rate, p[1], p[2], p[3], out);
+    if (type <= 8 || (type >= 11 && type <= 24)) return designEqSection(type, rate, p[1], p[2], p[3], out);
     if (!std::isfinite(p[1]) || !std::isfinite(p[2]) || !std::isfinite(p[3])) return false;
     if (type == 9) {
         if (next != nullptr && next[3] == 1.0f) {
@@ -540,7 +540,7 @@ n60_status validateDesc(const n60_graph_desc &d) {
                 for (uint32_t k = 0; k < s.paramCount / 4; ++k) {
                     const float *p = s.params + 4 * k;
                     double c[5];
-                    if (!((p[0] >= 0.0f && p[0] <= 10.0f) || (p[0] >= 16.0f && p[0] <= 24.0f)) || p[0] != std::floor(p[0]) ||
+                    if (!(p[0] >= 0.0f && p[0] <= 24.0f && p[0] != 15.0f) || p[0] != std::floor(p[0]) ||
                         !designPeqSection(p, k + 1 < s.paramCount / 4 ? p + 4 : nullptr, d.sampleRate, c)) {
                         return N60_STATUS_BAD_ARGUMENT;
                     }
@@ -749,6 +749,8 @@ n60_status buildSnapshot(const n60_graph_desc &d, uint32_t epoch, SnapHeader **o
                 const float *p = s.params + 4 * k;
                 designPeqSection(p, k + 1 < s.paramCount / 4 ? p + 4 : nullptr, d.sampleRate, sec[k].cur);
                 for (int j = 0; j < 4; ++j) sec[k].seen[j] = p[j];
+                if (p[0] == 9.0f) r.preparedMask |= 1u << k;
+                if (p[0] == 10.0f) r.preparedMask |= 1u << (16u + k);
                 sec[k].form = (p[0] == 9.0f && k + 1 < s.paramCount / 4 && p[7] != 0.0f) ? 1u : 0u;
             }
         }
@@ -831,9 +833,18 @@ n60_status validateParam(const SnapHeader *snap, const StageRec &r, uint32_t par
             // values designs successfully (the realtime thread designs; it cannot report failure).
             if (paramIndex >= r.paramCount) return N60_STATUS_BAD_ARGUMENT;
             const double v = value;
+            // preparedMask is never written after the build (the FIR carry copies PeqSec, not StageRec), so this read is race-free.
+            const uint32_t section = paramIndex / 4;
+            const uint32_t prepared = (r.preparedMask >> section) & 1u ? 9u : (r.preparedMask >> (16u + section)) & 1u ? 10u : 0u;
+            // A section cannot become or stop being half of a prepared biquad live: publish instead.
+            if (paramIndex % 4 == 0 && (prepared != 0 || v == 9.0 || v == 10.0)) return N60_STATUS_UNSUPPORTED;
+            // E33 G124: the slots of a prepared biquad are coefficients, not Hz, dB and Q (finite is checked above).
+            // The designer refuses an unstable denominator, and the old design then stays.
+            if (prepared != 0) return (prepared == 10 && paramIndex % 4 == 3 && v != 0.0 && v != 1.0) ? N60_STATUS_BAD_ARGUMENT : N60_STATUS_OK;
             switch (paramIndex % 4) {
-                case 0: // E33 S26: 0..7 as before, plus the matched types 16..20, 23 and 24 (21 and 22 are unused)
-                    return (v == std::floor(v) && ((v >= 0.0 && v <= 7.0) || (v >= 16.0 && v <= 24.0 && v != 21.0 && v != 22.0)))
+                case 0: // 0..7, the first-order types 11..14 and the matched types 16..20, 23 and 24 (15, 21, 22 unused)
+                    return (v == std::floor(v) && ((v >= 0.0 && v <= 7.0) || (v >= 11.0 && v <= 14.0)
+                                                   || (v >= 16.0 && v <= 24.0 && v != 21.0 && v != 22.0)))
                                ? N60_STATUS_OK : N60_STATUS_BAD_ARGUMENT;
                 case 1: return (v > 0.0 && v < snap->sampleRate * 0.5) ? N60_STATUS_OK : N60_STATUS_BAD_ARGUMENT;
                 case 2: return (v >= -24.0 && v <= 24.0) ? N60_STATUS_OK : N60_STATUS_BAD_ARGUMENT;
@@ -1391,7 +1402,33 @@ void peqPrepare(SnapHeader *h, const StageRec &r) {
     for (uint32_t s = 0; s < sections; ++s) {
         const float *p = params + 4 * s;
         PeqSec &q = sec[s];
-        const uint32_t form = (p[0] == 9.0f && s + 1 < sections && p[7] != 0.0f) ? 1u : 0u;  // a flip redesigns the numerator
+        // E33 G124: the two halves of a prepared biquad are one design. They start their crossfades in the same call or
+        // not at all, so new poles never run with old zeros. An unstable denominator keeps both as they are.
+        if (p[0] == 9.0f && s + 1 < sections && p[4] == 10.0f) {
+            PeqSec &d = sec[s + 1];
+            const uint32_t pairForm = p[7] != 0.0f ? 1u : 0u;  // a flip redesigns the numerator
+            bool changed = pairForm != q.form;
+            for (int j = 0; j < 4; ++j) changed = changed || p[j] != q.seen[j] || p[4 + j] != d.seen[j];
+            if (changed && q.xfLeft == 0 && d.xfLeft == 0 && designPeqSection(p + 4, nullptr, h->sampleRate, d.nxt)
+                && designPeqSection(p, p + 4, h->sampleRate, q.nxt)) {
+                for (int j = 0; j < 4; ++j) {
+                    q.seen[j] = p[j];
+                    d.seen[j] = p[4 + j];
+                }
+                q.form = pairForm;
+                q.xfLeft = d.xfLeft = ramp;
+                for (uint32_t l = 0; l < r.laneCount; ++l) {
+                    PeqLane &st = *reinterpret_cast<PeqLane *>(laneState(h, r, l));
+                    for (uint32_t k = s; k < s + 2; ++k) {
+                        st.zn[k][0] = st.z[k][0];
+                        st.zn[k][1] = st.z[k][1];
+                    }
+                }
+            }
+            ++s;
+            continue;
+        }
+        const uint32_t form = (p[0] == 9.0f && s + 1 < sections && p[7] != 0.0f) ? 1u : 0u;
         if (q.xfLeft != 0 || (form == q.form && p[0] == q.seen[0] && p[1] == q.seen[1] && p[2] == q.seen[2] && p[3] == q.seen[3])) continue;
         if (!designPeqSection(p, s + 1 < sections ? p + 4 : nullptr, h->sampleRate, q.nxt)) {
             for (int j = 0; j < 4; ++j) q.seen[j] = p[j];  // unreachable for validated values; keep the old design

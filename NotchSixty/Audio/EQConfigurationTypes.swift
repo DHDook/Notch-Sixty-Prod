@@ -349,10 +349,14 @@ struct EQBand: Identifiable, Equatable, Codable, Sendable {
             }
             return try (0..<count).map { sectionIndex in
                 var coefficients = N60BiquadCoefficients()
-                guard N60BiquadDesignButterworthSection(
-                    type.cType, sampleRate, frequencyHz, order, sectionIndex, &coefficients
-                ) else { throw EQConfigurationError.invalidBand(index: Int(sectionIndex)) }
-                return snapshot(type: type.cType, gainDB: 0, q: q, coefficients: coefficients)
+                // A 12 dB pass is one section and follows the band's Q (G123); steeper ones are Butterworth.
+                let sectionQ = order == 2 ? q : N60BiquadButterworthSectionQ(order, sectionIndex)
+                guard order == 2
+                    ? N60BiquadDesign(type.cType, sampleRate, frequencyHz, 0, sectionQ, &coefficients)
+                    : N60BiquadDesignButterworthSection(
+                        type.cType, sampleRate, frequencyHz, order, sectionIndex, &coefficients) else { throw EQConfigurationError.invalidBand(index: Int(sectionIndex)) }
+                // E33 G119: the graph redesigns a section from its Q, so it carries the section's own.
+                return snapshot(type: type.cType, gainDB: 0, q: sectionQ, coefficients: coefficients)
             }
         }
 

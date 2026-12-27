@@ -11,6 +11,7 @@
 #include <cstring>
 #include <vector>
 
+#include "n60/biquad.h"
 #include "n60/graph.h"
 
 namespace {
@@ -142,8 +143,10 @@ n60_stage_desc peqStage(const float *p, uint32_t count) {
 
 // The stage built from matched types runs the biquad cascade n60_eq_design_section returns (double, transposed DF II).
 void checkStageRunsTheDesign() {
-    for (double rate : kRates) {
-        const float p[16] = {17, 120, 5, 0.9f, 16, 3000, -4, 1.4f, 18, 12000, 6, 0.7f, 24, 800, 3, 2.0f};
+    // Matched types, then the first-order types (E33 G119).
+    const float sets[2][16] = {{17, 120, 5, 0.9f, 16, 3000, -4, 1.4f, 18, 12000, 6, 0.7f, 24, 800, 3, 2.0f},
+                               {11, 120, 5, 0.7f, 12, 3000, -4, 0.7f, 13, 12000, 0, 0.7f, 14, 40, 0, 0.7f}};
+    for (double rate : kRates) for (const auto &p : sets) {
         n60_stage_desc st = peqStage(p, 16);
         n60_graph_desc d;
         std::memset(&d, 0, sizeof d);
@@ -185,6 +188,45 @@ void checkStageRunsTheDesign() {
     }
 }
 
+// E33 G119: types 11..14 are biquad.h's first-order designs, and a corner drag posts live, also at 20 Hz and 384 kHz.
+void checkFirstOrder() {
+    for (double rate : kRates) for (double f : {20.0, 1000.0}) for (uint32_t type = 11; type <= 14; ++type) {
+        N60BiquadCoefficients want;
+        const bool ok = type <= 12
+            ? N60BiquadDesignFirstOrderShelf(type == 11 ? N60BiquadFilterTypeLowShelf : N60BiquadFilterTypeHighShelf, rate, f, 9, &want)
+            : N60BiquadDesignFirstOrderLowHighPass(type == 13 ? N60BiquadFilterTypeLowPass : N60BiquadFilterTypeHighPass, rate, f, &want);
+        double c[5];
+        CHECK(ok && n60_eq_design_section(type, rate, f, 9, 0.7, c) == 1, "design first-order %u", type);
+        const double w[5] = {want.b0, want.b1, want.b2, want.a1, want.a2};
+        // The graph runs the design in double; biquad.h's float one is that rounded.
+        for (int i = 0; i < 5; ++i) CHECK(static_cast<float>(c[i]) == static_cast<float>(w[i]), "first-order %u is biquad.h's design at %.0f", type, rate);
+        const float p[4] = {(float)type, (float)f, 9, 0.7f};
+        n60_stage_desc st = peqStage(p, 4);
+        n60_graph_desc d;
+        std::memset(&d, 0, sizeof d);
+        d.structSize = sizeof d;
+        d.abiVersion = N60_GRAPH_ABI_VERSION;
+        d.sampleRate = rate;
+        d.maxBlockFrames = 256;
+        d.inputChannels = d.outputChannels = 1;
+        d.stages = &st;
+        d.stageCount = 1;
+        n60_graph *g = nullptr;
+        CHECK(n60_graph_build(&d, &g) == N60_STATUS_OK, "build first-order %u at %.0f", type, rate);
+        if (!g) continue;
+        n60_param_record r;
+        std::memset(&r, 0, sizeof r);
+        r.stageId = st.stageId;
+        r.paramIndex = 1;
+        r.value = (float)(f * 1.1);
+        CHECK(n60_graph_post_params(g, &r, 1) == N60_STATUS_OK, "live corner edit, type %u at %.0f", type, rate);
+        r.paramIndex = 0;
+        r.value = 15;
+        CHECK(n60_graph_post_params(g, &r, 1) != N60_STATUS_OK, "type 15 is not a section");
+        n60_graph_retire(g);
+    }
+}
+
 void checkRefusals() {
     double c[5];
     CHECK(n60_eq_design_section(16, 48000, 30000, 3, 1, c) == 0, "above Nyquist refused");
@@ -220,6 +262,7 @@ int main() {
     checkCookbookUnchanged();
     checkG51();
     checkStageRunsTheDesign();
+    checkFirstOrder();
     checkRefusals();
     if (failures) { std::fprintf(stderr, "%d failure(s)\n", failures); return 1; }
     std::puts("eq matched: ok");

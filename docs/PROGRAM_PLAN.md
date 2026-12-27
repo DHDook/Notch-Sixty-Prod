@@ -410,7 +410,8 @@ minimum-phase in blind ABX at three or more seats, and measurement results match
 - [~] S28 `e12/blind-files-history` (PR #667, built; not graduated by owner ruling G84, 22 Nov 2026; G79 remainder and graduation move to S28b; low-risk; owns G44, G48–G53): two-files mode on the selected output with loudness matching, loop and position keeping; level slider; history in the backup; plain wording; graduates `e12.blind-listening`
 - [x] S28b `e12/blind-system-sides` (needs-owner: engine override; owns G79 remainder; approach in `docs/epics/E12.md`, S28b1 engine override and level model, S28b2 page sides): system-profile sides, room correction and bass in the level match and an "Everything off" side; graduates `e12.blind-listening`
 - [x] E33 G80 compare entry (owner ruling 22 Nov 2026): the Plug-ins rack "Compare blind…" opens Blind Listening through `BlindListeningRequest` with the rack on against bypassed; may be built with the E33 G46 rack compare item
-- [~] E33 G46 rack compare (built in `e33/rack-blind-compare` without level matching; E33 G118 ruled 7 Dec 2026: measure the rack gain live, not built) (owner ruling 21 Nov 2026; after E12 S26 and E33 S24): before/after compare for the Plug-ins rack (rack on against whole rack bypassed) on the E12 S26 comparison service, level matched
+- [x] E33 G46 rack compare (built in `e33/rack-blind-compare`; level matching, E33 G118, in `e33/rack-level-match`; by-ear check in E22) (owner ruling 21 Nov 2026; after E12 S26 and E33 S24): before/after compare for the Plug-ins rack (rack on against whole rack bypassed) on the E12 S26 comparison service, level matched
+- [ ] E33 G125 `e33/linkwitz-fade` (owner approved 27 Dec 2026; needs-owner: engine): a live Linkwitz transform change crossfades to a settled new filter instead of carrying the old filter state; settled sound unchanged
 - [~] S29 `e12/setup-shell` (owner, 17 Nov 2026; low-risk; owns G56–G58, G60, G63–G65, G68): guided setup split into per-step files, step list, close and continue later, visible refusals, calibration import in the step, summary page, menu command; behind `e12.setup-flow` (added in S10); built, dark until S31 graduates the flag
 - [x] S30 `e12/setup-graphs-guidance` (low-risk; owns G59, G61, G66): graphs on Measure, Bass, Correction and Verify, placement diagrams, plain terms; behind `e12.setup-flow`, dark until S31 graduates it
 - [x] S31 `e12/setup-auto-level-rerun` (needs-owner: test-noise level; owns G62, G67): automatic level setting with the same ceiling, second-run shortcuts; graduates `e12.setup-flow`. Built behind `e12.setup-flow` (#707); wired and graduated by S31b (30 Nov 2026)
@@ -465,27 +466,27 @@ management (E4 question 18), so a system with a sub behind a receiver has no liv
 measures the path the anti-noise really takes, sub included, and designs, limits and arms against
 it, behind `e26.sub-aware-anc`. Live output stays behind the per-feature arm.
 
-- [~] Bass-path model, fingerprint and plain measurement record; receiver bass declaration (open preout or calibrated LFE out) with a setup note, refusing only when undeclared; mono bass on the pair no longer counts as a sub; acoustic twin with a sub
-- [~] Secondary path and leakage measured through the whole feed; anti-noise latency per band; echo set with a sub (absorbs E4 S22c). Built dark: per-band delay, per-band eligibility, open-preout check and sub-aware echo rule; S2b (#365) built dark the leakage sweep, its fingerprint stamp and the echo inputs under the flag. Remainder: S2c (secondary-path sweep, splitter rendering, position-model stamp, 20 dB echo twin test) and S5 (arming)
-  - [x] S2c `e26/through-feed-splitter-render` (#366): built dark the splitter-rendered through-feed sweep, position-model stamp and 20 dB echo twin test; not wired to hardware outputs (S6a built the transport dark; S6b wires it); bench: E22 — Merged (#366, wired by #372).
-- [ ] Conditioned L/R design where both channels share the sub (common-mode constraint), tonal and feed-forward
-  - [x] S3b `e26/rank-one-bass-wiring` (PR #377): built behind `e26.sub-aware-anc`; bench: E22 — Merged (#367, wired by #377).
-  - [x] S4 `e26/sub-safety` (#368): receiver excursion caps, measured summing law, bass-path watch and combined-leakage bound behind `e26.sub-aware-anc`; bench: E22 — Merged (#368).
-- [ ] Sub safety: receiver crossover in the excursion caps, path-gain watch that disarms, combined leakage stability bound
-- [~] Sub-aware readiness replaces the blanket refusal; setup UI; end-to-end twin harness at eight rates
-  - [x] S5 `e26/sub-aware-arming` (PR #377): `SubAwareAncReadiness` feeds tonal `setEnabled` and feed-forward stepWaiting/stepPlaying (`subAwareRefusal`); setup card `ProductionSubAwareQuietZoneCard`; missing plant and multi-seat sub refused; twin harness at eight rates through UI-model calls, survey-to-arm twin wired by S6; bench: E22 — Merged (#369).
-  - [x] S6a `e26/sub-multibus-transport` (#370) — Merged (#370).
-  - [x] S6b `e26/sub-readiness-from-sweeps` (#372): open-preout check, per-band eligibility and sub-band render verification feed readiness behind `e26.sub-aware-anc`; multi-bus profile-session passes and the `measureSubPath` harness move to S7 — Merged (#372).
-  - [x] S6c `e26/sub-multiseat-plant` (#373): measured per-seat 2x2 plant in the spatial planner, conditioning and the stricter-of rule in the controller, behind `e26.sub-aware-anc`; driving the multi-seat branch through production wiring moves to S7 (G12) — Merged (#373, driven through production wiring by #374).
-  - [x] S7b `e26/profile-anc-host-feed`: S7b1 (#376) built the N60AncLaneFeed host feed dark; S7b2 part 1 (#378) registers the feed and the engine routing; S7b2b part 1 (#379) built the engine profile branch; S7b2c part 1 (#380) built the reference taps, host time and tonal gate; S7b2c part 2 (#381) added the class A end-to-end, guard, revoke and latency tests; the S7 software leftovers (Room Correction output-gain stamp G17, G31, G32, multibus measure test) are in PR #464; remaining: E22 bench gaps and flag removal — Merged (#376, #378 to #381; software leftovers #382, #386).
-- [ ] Quiet Zone with a sub on its own output (profile session, sub lane as an actuator)
-  - [~] S6: run `OpenPreoutCheck` on measured sweeps and set `openPreoutRefusal` (S6b, behind the flag)
-  - [~] S6: feed `PerBandAncEligibility` (`feedForwardBandCount`) from `CombinedPathBandAnalyzer` into readiness (S6b, behind the flag)
-  - [~] S6: multi-seat sub support with a measured per-seat 2x2 plant (S6c, behind the flag; built dark)
-  - [ ] S6: full end-to-end twin harness from sweeps
-  - [~] S7 `e26/ship` (#374), part 1: `e26.sub-aware-anc` defaults on, G5 and G12 closed; G1 host feed open (G9 closed in S7c), so S7 is not ticked and the flag stays
+- [x] Bass-path model, fingerprint and plain measurement record; receiver bass declaration (open preout or calibrated LFE out) with a setup note, refusing only when undeclared; mono bass on the pair no longer counts as a sub; acoustic twin with a sub
+- [x] Secondary path and leakage measured through the whole feed; anti-noise latency per band; echo set with a sub (absorbs E4 S22c). Built: per-band delay, per-band eligibility, open-preout check and sub-aware echo rule; S2b (#365) built the leakage sweep, its fingerprint stamp and the echo inputs under the flag. Remainder: S2c (secondary-path sweep, splitter rendering, position-model stamp, 20 dB echo twin test) and S5 (arming)
+  - [x] S2c `e26/through-feed-splitter-render` (#366): built the splitter-rendered through-feed sweep, position-model stamp and 20 dB echo twin test; not wired to hardware outputs (S6a built the transport dark; S6b wires it); bench: E22
+- [x] Conditioned L/R design where both channels share the sub (common-mode constraint), tonal and feed-forward
+  - [x] S3b `e26/rank-one-bass-wiring` (PR #377): built behind `e26.sub-aware-anc`; bench: E22
+  - [x] S4 `e26/sub-safety` (#368): receiver excursion caps, measured summing law, bass-path watch and combined-leakage bound behind `e26.sub-aware-anc`; bench: E22
+- [x] Sub safety: receiver crossover in the excursion caps, path-gain watch that disarms, combined leakage stability bound
+- [x] Sub-aware readiness replaces the blanket refusal; setup UI; end-to-end twin harness at eight rates
+  - [x] S5 `e26/sub-aware-arming` (PR #377): `SubAwareAncReadiness` feeds tonal `setEnabled` and feed-forward stepWaiting/stepPlaying (`subAwareRefusal`); setup card `ProductionSubAwareQuietZoneCard`; missing plant and multi-seat sub refused; twin harness at eight rates through UI-model calls, survey-to-arm twin wired by S6; bench: E22
+  - [x] S6a `e26/sub-multibus-transport` (#370)
+  - [x] S6b `e26/sub-readiness-from-sweeps` (#372): open-preout check, per-band eligibility and sub-band render verification feed readiness behind `e26.sub-aware-anc`; multi-bus profile-session passes and the `measureSubPath` harness move to S7
+  - [x] S6c `e26/sub-multiseat-plant` (#373): measured per-seat 2x2 plant in the spatial planner, conditioning and the stricter-of rule in the controller, behind `e26.sub-aware-anc`; driving the multi-seat branch through production wiring moves to S7 (G12)
+  - [x] S7b `e26/profile-anc-host-feed`: S7b1 (#376) built the N60AncLaneFeed host feed dark; S7b2 part 1 (#378) registers the feed and the engine routing; S7b2b part 1 (#379) built the engine profile branch; S7b2c part 1 (#380) built the reference taps, host time and tonal gate; S7b2c part 2 (#381) added the class A end-to-end, guard, revoke and latency tests; the S7 software leftovers (Room Correction output-gain stamp G17, G31, G32, multibus measure test) are in PR #464; bench: E22
+- [x] Quiet Zone with a sub on its own output (profile session, sub lane as an actuator)
+  - [x] S6: run `OpenPreoutCheck` on measured sweeps and set `openPreoutRefusal` (S6b, behind the flag)
+  - [x] S6: feed `PerBandAncEligibility` (`feedForwardBandCount`) from `CombinedPathBandAnalyzer` into readiness (S6b, behind the flag)
+  - [x] S6: multi-seat sub support with a measured per-seat 2x2 plant (S6c, behind the flag)
+  - [x] S6: full end-to-end twin harness from sweeps (`SubShipWiringTests.testMeasureSubPathThroughProductionWiringAtEveryRate`, G5)
+  - [x] S7 `e26/ship` (#374), part 1: `e26.sub-aware-anc` defaults on, G5 and G12 closed; G1 host feed open (G9 closed in S7c), later closed by #376 to #382 and the S7 finish
   - [x] S7c `e26/profile-sub-measurement` (PR #377): class A sub measurement (two seat passes, nine leakage passes, per-output leakage, record schema 2) reachable from the sub button under `e26.sub-aware-anc`; class A arming waits for S7b; bench: E22
-- [ ] Flag graduated (E26 S7: `defaultEnabled` becomes `graduated: true`; software gaps closed, bench-only gaps moved to E22; owner decision 11 Nov 2026 replaces "removed after the E22 sub bench checks"); removal is the FC phase
+- [x] Flag graduated (E26 S7, 27 Dec 2026): `e26.sub-aware-anc` is `graduated: true`; software gaps closed, bench checks moved to E22; removal is the FC phase
 
 ### E27 Equalizer page world-class polish (owner, 7 Nov 2026)
 
@@ -672,6 +673,7 @@ it follows). One flag `e33.page-enhancements`, graduated in S11. K-System scales
 - [x] S26 `e33/eq-matched-filters` (owner, 17 Nov 2026; end-state review; needs-owner: engine core, graph ABI; owns G51): bells, shelves and pass filters keep their analogue shape up to 20 kHz at every rate, and the linear-phase design and the drawn curve use the same design; new bands use them, imports and saved EQs keep cookbook filters with an offer to switch. Built dark behind `e33.page-enhancements` (off); wiring: S11
 - [x] S27 `e33/eq-linear-phase-resolution` (owner, 17 Nov 2026; end-state review; needs-owner: engine core; owns G52 and the EQ half of E23 G11): linear-phase EQ designed in `core/` off the main actor, four lengths (about 21 ms default, 85, 170 and 340 ms), an accuracy readout and a suggested length; built dark behind `e33.page-enhancements` (off); wiring: S11
 - [x] S11 `e33/ship`: end-to-end tests, gaps closed, flag graduated (needs-owner); last slice, after S12–S27
+- [x] S29 `e33/live-pass-slopes` (E33 G119; needs-owner, engine): the live PEQ stage plays Butterworth pass slopes and first-order sections as drawn; done in the `e33/rack-level-match` PR
 
 ### E34 Design language and UI consistency (owner, 17 Nov 2026)
 

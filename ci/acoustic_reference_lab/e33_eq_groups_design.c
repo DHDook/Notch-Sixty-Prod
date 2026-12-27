@@ -4,12 +4,10 @@
 #include "n60/graph.h"
 
 uint32_t e33_lab_design(double rate, const double *bands, uint32_t count, float *taps, uint32_t capacity, uint32_t *latency) {
-    float sections[8 * 5];
+    double sections[8 * 5];
     if (count > 8) return 0;
     for (uint32_t i = 0; i < count; ++i) {
-        double c[5];
-        if (n60_eq_design_section(0, rate, bands[3 * i], bands[3 * i + 1], bands[3 * i + 2], c) != 1) return 0;
-        for (int k = 0; k < 5; ++k) sections[5 * i + k] = (float)c[k];
+        if (n60_eq_design_section(0, rate, bands[3 * i], bands[3 * i + 1], bands[3 * i + 2], sections + 5 * i) != 1) return 0;
     }
     /* The default length: rate / 46.875 frames, between 512 and 8192 (EQLinearPhaseLength.ms21). */
     double want = rate / 46.875 + 0.5;

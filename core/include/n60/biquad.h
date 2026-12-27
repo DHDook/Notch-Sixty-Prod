@@ -271,13 +271,14 @@ static inline uint32_t N60BiquadButterworthSectionCount(uint32_t order) {
     return (order + 1u) / 2u;
 }
 
-static inline bool N60BiquadDesignFirstOrderLowHighPass(
+// b0 b1 b2 a1 a2 (a0 = 1) of a first-order pass, in double: the graph's own design (eqmatched.cpp).
+static inline bool N60BiquadDesignFirstOrderLowHighPassDouble(
     N60BiquadFilterType type,
     double sampleRate,
     double frequencyHz,
-    N60BiquadCoefficients * N60_NONNULL coefficients
+    double * N60_NONNULL out
 ) {
-    if (coefficients == NULL
+    if (out == NULL
         || (type != N60BiquadFilterTypeLowPass && type != N60BiquadFilterTypeHighPass)
         || !isfinite(sampleRate) || sampleRate <= 0.0
         || !isfinite(frequencyHz) || frequencyHz <= 0.0 || frequencyHz >= sampleRate * 0.5) {
@@ -285,14 +286,35 @@ static inline bool N60BiquadDesignFirstOrderLowHighPass(
     }
     double c = tan(M_PI * frequencyHz / sampleRate);
     double a0 = 1.0 + c;
-    double b0 = type == N60BiquadFilterTypeLowPass ? c : 1.0;
-    double b1 = type == N60BiquadFilterTypeLowPass ? c : -1.0;
-    N60BiquadCoefficients normalized = N60BiquadNormalize(
-        b0, b1, 0.0, a0, c - 1.0, 0.0
-    );
-    if (!N60BiquadCoefficientsAreFinite(normalized)) return false;
-    *coefficients = normalized;
+    out[0] = (type == N60BiquadFilterTypeLowPass ? c : 1.0) / a0;
+    out[1] = (type == N60BiquadFilterTypeLowPass ? c : -1.0) / a0;
+    out[2] = 0.0;
+    out[3] = (c - 1.0) / a0;
+    out[4] = 0.0;
+    return isfinite(out[0]) && isfinite(out[1]) && isfinite(out[3]);
+}
+
+static inline bool N60BiquadDesignFirstOrderLowHighPass(
+    N60BiquadFilterType type,
+    double sampleRate,
+    double frequencyHz,
+    N60BiquadCoefficients * N60_NONNULL coefficients
+) {
+    double c[5];
+    if (coefficients == NULL || !N60BiquadDesignFirstOrderLowHighPassDouble(type, sampleRate, frequencyHz, c)) return false;
+    N60BiquadCoefficients result = { (float)c[0], (float)c[1], (float)c[2], (float)c[3], (float)c[4] };
+    if (!N60BiquadCoefficientsAreFinite(result)) return false;
+    *coefficients = result;
     return true;
+}
+
+// Q of one section of an order-N Butterworth cascade (the sections of N60BiquadDesignButterworthSection). The
+// first-order section of an odd order has no Q; it gets sqrt(1/2) so a stored section always carries a positive one.
+static inline double N60BiquadButterworthSectionQ(uint32_t order, uint32_t sectionIndex) {
+    const uint32_t first = order & 1u;
+    if (sectionIndex < first) return M_SQRT1_2;
+    double angle = ((2.0 * (double)(sectionIndex - first)) + 1.0) * M_PI / (2.0 * (double)order);
+    return 1.0 / (2.0 * sin(angle));
 }
 
 static inline bool N60BiquadDesignButterworthSection(
@@ -314,10 +336,33 @@ static inline bool N60BiquadDesignButterworthSection(
         return N60BiquadDesignFirstOrderLowHighPass(type, sampleRate, frequencyHz, coefficients);
     }
 
-    uint32_t pairIndex = sectionIndex - (hasFirstOrder ? 1u : 0u);
-    double angle = ((2.0 * (double)pairIndex) + 1.0) * M_PI / (2.0 * (double)order);
-    double q = 1.0 / (2.0 * sin(angle));
+    double q = N60BiquadButterworthSectionQ(order, sectionIndex);
     return N60BiquadDesign(type, sampleRate, frequencyHz, 0.0, q, coefficients);
+}
+
+static inline bool N60BiquadDesignFirstOrderShelfDouble(
+    N60BiquadFilterType type,
+    double sampleRate,
+    double frequencyHz,
+    double gainDB,
+    double * N60_NONNULL out
+) {
+    if (out == NULL
+        || (type != N60BiquadFilterTypeLowShelf && type != N60BiquadFilterTypeHighShelf)
+        || !isfinite(sampleRate) || sampleRate <= 0.0
+        || !isfinite(frequencyHz) || frequencyHz <= 0.0 || frequencyHz >= sampleRate * 0.5
+        || !isfinite(gainDB) || gainDB < N60_EQ_MIN_GAIN_DB || gainDB > N60_EQ_MAX_GAIN_DB) {
+        return false;
+    }
+    double c = tan(M_PI * frequencyHz / sampleRate);
+    double gain = pow(10.0, gainDB / 20.0);
+    double a0 = 1.0 + c;
+    out[0] = (type == N60BiquadFilterTypeLowShelf ? 1.0 + gain * c : gain + c) / a0;
+    out[1] = (type == N60BiquadFilterTypeLowShelf ? gain * c - 1.0 : c - gain) / a0;
+    out[2] = 0.0;
+    out[3] = (c - 1.0) / a0;
+    out[4] = 0.0;
+    return isfinite(out[0]) && isfinite(out[1]) && isfinite(out[3]);
 }
 
 static inline bool N60BiquadDesignFirstOrderShelf(
@@ -327,29 +372,11 @@ static inline bool N60BiquadDesignFirstOrderShelf(
     double gainDB,
     N60BiquadCoefficients * N60_NONNULL coefficients
 ) {
-    if (coefficients == NULL
-        || (type != N60BiquadFilterTypeLowShelf && type != N60BiquadFilterTypeHighShelf)
-        || !isfinite(sampleRate) || sampleRate <= 0.0
-        || !isfinite(frequencyHz) || frequencyHz <= 0.0 || frequencyHz >= sampleRate * 0.5
-        || !isfinite(gainDB) || gainDB < N60_EQ_MIN_GAIN_DB || gainDB > N60_EQ_MAX_GAIN_DB) {
-        return false;
-    }
-    double c = tan(M_PI * frequencyHz / sampleRate);
-    double gain = pow(10.0, gainDB / 20.0);
-    double b0;
-    double b1;
-    if (type == N60BiquadFilterTypeLowShelf) {
-        b0 = 1.0 + gain * c;
-        b1 = gain * c - 1.0;
-    } else {
-        b0 = gain + c;
-        b1 = c - gain;
-    }
-    N60BiquadCoefficients normalized = N60BiquadNormalize(
-        b0, b1, 0.0, 1.0 + c, c - 1.0, 0.0
-    );
-    if (!N60BiquadCoefficientsAreFinite(normalized)) return false;
-    *coefficients = normalized;
+    double c[5];
+    if (coefficients == NULL || !N60BiquadDesignFirstOrderShelfDouble(type, sampleRate, frequencyHz, gainDB, c)) return false;
+    N60BiquadCoefficients result = { (float)c[0], (float)c[1], (float)c[2], (float)c[3], (float)c[4] };
+    if (!N60BiquadCoefficientsAreFinite(result)) return false;
+    *coefficients = result;
     return true;
 }
 

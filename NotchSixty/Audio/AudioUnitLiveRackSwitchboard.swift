@@ -44,6 +44,8 @@ final class AudioUnitLiveRackSwitchboard: @unchecked Sendable {
     let latencyFrames: Int
 
     private let exchange: OpaquePointer
+    /// E33 G118: the core's level tap on the stage's input and output, idle until a comparison arms it.
+    private let levelTap: OpaquePointer?
     private var runtimesBySlot: [Int: AudioUnitLiveRackRuntime] = [:]
     private var nextGeneration: UInt64 = 2
 
@@ -92,6 +94,14 @@ final class AudioUnitLiveRackSwitchboard: @unchecked Sendable {
                 .exchangeAllocationFailed
         }
         exchange = created
+        // LFE carries no weight in the BS.1770 reading.
+        let weights: [Double] = (0..<format.channelCount).map { lane in
+            let roles = format.channelRoles
+            return roles?.count == format.channelCount && roles?[lane] == .lowFrequencyEffects ? 0 : 1
+        }
+        levelTap = n60_rack_level_tap_create(
+            format.sampleRate, channelCount, weights, UInt64(max(initialLatencyFrames, 0)))
+        N60AudioUnitRackExchangeAttachLevelTap(created, levelTap)
         if let initialRuntime {
             runtimesBySlot[0] = initialRuntime
         }
@@ -103,7 +113,26 @@ final class AudioUnitLiveRackSwitchboard: @unchecked Sendable {
         }
         runtimesBySlot.removeAll()
         N60AudioUnitRackExchangeDestroy(exchange)
+        n60_rack_level_tap_destroy(levelTap)
     }
+
+    /// E33 G118: starts measuring the rack's level change on the programme that is playing.
+    @MainActor
+    func armLevelMeasurement() { n60_rack_level_tap_arm(levelTap) }
+
+    /// A `N60_RACK_LEVEL_*` status and, when ready, the weighted powers into and out of the rack.
+    @MainActor
+    func levelReading() -> (status: Int, input: Double, output: Double) {
+        var input = 0.0, output = 0.0
+        let status = n60_rack_level_tap_read(levelTap, &input, &output)
+        return (Int(status), input, output)
+    }
+
+    /// Match trims (attenuation only, ramped in render): for generations published from now on, or the current one.
+    @MainActor
+    func setNextLevelTrim(_ gain: Double) { N60AudioUnitRackExchangeSetNextTrim(exchange, Float(gain)) }
+    @MainActor
+    func setActiveLevelTrim(_ gain: Double) { N60AudioUnitRackExchangeSetActiveTrim(exchange, Float(gain)) }
 
     var processor: N60AudioUnitLiveRackProcessor {
         N60AudioUnitRackExchangeGetProcessor(exchange)

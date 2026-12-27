@@ -41,10 +41,9 @@ final class LipSyncTotalTests: XCTestCase {
         let delay = EQLinearPhaseLength.default.groupDelayFrames(sampleRate: rate)
         var coefficients = [Double](repeating: 0, count: 5)
         XCTAssertEqual(n60_eq_design_section(0, rate, 1_000, 3, 1, &coefficients), 1)
-        let section = coefficients.map(Float.init)
         var taps = [Float](repeating: 0, count: Int(delay) * 2 + 1)
         let designed = taps.withUnsafeMutableBufferPointer { out in
-            section.withUnsafeBufferPointer { n60_eq_linear_phase_design(rate, delay, $0.baseAddress, 1, out.baseAddress, UInt64(out.count), nil) }
+            coefficients.withUnsafeBufferPointer { n60_eq_linear_phase_design(rate, delay, $0.baseAddress, 1, out.baseAddress, UInt64(out.count), nil) }
         }
         XCTAssertEqual(designed, 1, "linear-phase design at \(rate)")
         return F.stage(N60_STAGE_FIR, id: 4, laneA: 0, mask: 3, capacity: delay, params: taps)

@@ -18,14 +18,12 @@ int main() {
     for (double rate : kRates) {
         double c[5];
         if (n60_eq_design_section(0, rate, 40.0, -9.0, 3.0, c) != 1) return 2;
-        float section[5];
-        for (int i = 0; i < 5; ++i) section[i] = static_cast<float>(c[i]);
         for (double ms : {21.3333333, 85.0, 170.0, 340.0}) {
             uint32_t delay = static_cast<uint32_t>(std::llround(rate * ms / 1000.0));
             if (ms < 22) delay = std::min<uint32_t>(8192, std::max<uint32_t>(512, static_cast<uint32_t>(std::llround(rate / 46.875))));
             std::vector<float> taps(2ull * delay + 1);
             n60_eq_linear_phase_report r{};
-            if (n60_eq_linear_phase_design(rate, delay, section, 1, taps.data(), taps.size(), &r) != 1) return 3;
+            if (n60_eq_linear_phase_design(rate, delay, c, 1, taps.data(), taps.size(), &r) != 1) return 3;
             size_t peak = 0;
             for (size_t i = 0; i < taps.size(); ++i) if (std::fabs(taps[i]) > std::fabs(taps[peak])) peak = i;
             std::printf("LEN %g %g %u %zu %.4f", rate, ms < 22 ? 21.0 : ms, r.tapCount, peak, r.maxErrorDb);

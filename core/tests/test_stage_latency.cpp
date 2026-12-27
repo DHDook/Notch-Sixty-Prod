@@ -261,11 +261,9 @@ void kindsAt(double rate) {
         // Linear-phase EQ: the core's design (a +3 dB peak at 1 kHz) is a FIR whose group delay is its capacity.
         double co[5];
         check(n60_eq_design_section(0, rate, 1000.0, 3.0, 1.0, co) == 1, "peaking section", rate);
-        const float sec[5] = {static_cast<float>(co[0]), static_cast<float>(co[1]), static_cast<float>(co[2]),
-                              static_cast<float>(co[3]), static_cast<float>(co[4])};
         const uint32_t L = 1024;
         std::vector<float> taps(2 * L + 1);
-        check(n60_eq_linear_phase_design(rate, L, sec, 1, taps.data(), taps.size(), nullptr) == 1, "linear-phase design", rate);
+        check(n60_eq_linear_phase_design(rate, L, co, 1, taps.data(), taps.size(), nullptr) == 1, "linear-phase design", rate);
         Chain c;
         c.add(N60_STAGE_FIR, 1, taps, kBoth, L);
         oneCase("linear-phase EQ", rate, c, 0, Measure::Peak);

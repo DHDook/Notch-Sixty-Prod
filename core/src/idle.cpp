@@ -55,15 +55,34 @@ double butterworthDecay(double f, double rate) {
     return kLn2To24 / std::max(kTwoPi * std::max(f, 1e-3) / rate * kButterworthMinRe, 1e-12);
 }
 
+// Frames for the poles of z^2 + a1 z + a2 to fall to 2^-24. Every caller doubles this, which covers a repeated pole's
+// n r^n.
+double poleDecay(double a1, double a2, double rate) {
+    const double disc = a1 * a1 - 4.0 * a2;
+    const double radius = disc < 0.0 ? std::sqrt(a2) : 0.5 * (std::abs(a1) + std::sqrt(disc));
+    if (radius >= 1.0) return kMaxSeconds * rate;
+    return radius > 0.0 ? kLn2To24 / -std::log(radius) : 0.0;
+}
+
 // PEQ-style sections (type, Hz, dB, Q) from p[first] to p[end): the slowest decay among them.
 double sectionsDecay(const float *p, uint32_t first, uint32_t end, double rate) {
     double worst = 0.0;
     for (uint32_t k = first; k + 3 < end; k += 4) {
-        // Types 9 and 10 carry an arbitrary numerator and denominator pair, so p[k + 1] is not a pole frequency: bound them
-        // by the slowest pole a section may have (the 0.5 Hz DC blocker, below every filter corner).
+        // Types 9 and 10 are the halves of one prepared biquad (E33 G124): the numerator (9) rings for two frames, and
+        // the denominator (10) holds the poles, as a1 a2 or in deviation form (designPeqSection).
         const int type = static_cast<int>(p[k]);
-        const double f = (type == 9 || type == 10) ? 0.5 : std::max(static_cast<double>(p[k + 1]), 1e-3);
-        worst = std::max(worst, biquadDecay(f, p[k + 3], rate));
+        if (type == 9) continue;
+        if (type == 10) {
+            double a1 = p[k + 1], a2 = p[k + 2];
+            if (p[k + 3] == 1.0f) {
+                const double d0 = p[k + 1], d1 = p[k + 2];
+                a1 = d1 + 2.0 * d0 - 2.0;
+                a2 = 1.0 - d0 - d1;
+            }
+            worst = std::max(worst, poleDecay(a1, a2, rate));
+            continue;
+        }
+        worst = std::max(worst, biquadDecay(std::max(static_cast<double>(p[k + 1]), 1e-3), p[k + 3], rate));
     }
     return worst;
 }

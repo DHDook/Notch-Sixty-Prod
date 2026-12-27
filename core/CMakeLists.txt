@@ -656,6 +656,9 @@ add_test(NAME n60core_rate_capacity COMMAND n60core_rate_capacity_test)
 add_executable(n60core_block_meter_test tests/test_block_meter.cpp)
 target_link_libraries(n60core_block_meter_test PRIVATE n60core)
 add_test(NAME n60core_block_meter COMMAND n60core_block_meter_test)
+add_executable(n60core_rack_level_test tests/test_rack_level.cpp)
+target_link_libraries(n60core_rack_level_test PRIVATE n60core)
+add_test(NAME n60core_rack_level COMMAND n60core_rack_level_test)
 
 # E7 S2: control-plane asset resampler at all 64 pairs of the eight standard rates.
 add_executable(n60core_resample_test tests/test_resample.cpp)

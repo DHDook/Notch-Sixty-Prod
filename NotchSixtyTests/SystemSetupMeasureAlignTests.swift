@@ -250,6 +250,48 @@ final class SystemSetupMeasureAlignTests: XCTestCase {
         try adapted.validateForPersistence()
     }
 
+    /// E26 G33: seats measured through the calibration controller carry the output gain the sweeps played at, so the
+    /// sub-aware arming check has it for Guided Setup projects too.
+    func testSeatPositionsCarryTheOutputGainStamp() throws {
+        let rate = 48_000.0
+        let truth: [OutputProgramRole: Truth] = [
+            .frontLeft: Truth(levelDB: -6, arrivalFrames: 240),
+            .frontRight: Truth(levelDB: -6, arrivalFrames: 240),
+        ]
+        var recorded = measurements(sampleRate: rate, truth: truth)
+        func gains() throws -> [Double?] {
+            try SystemSetupRoomProjectAdapter.project(
+                playbackSystemID: UUID(), name: "x", seats: seats, measurements: recorded,
+                sampleRate: rate, sweep: nil, microphone: nil
+            ).measurements.map(\.outputGainDBAtMeasurement)
+        }
+        XCTAssertTrue(try gains().allSatisfy { $0 == nil })
+
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("NotchSixty-E26G33-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let engine = AudioIOEngine(deviceCatalog: EmptyCatalog())
+        let profiles = ProductProfileController(
+            engine: engine, storageURL: root.appendingPathComponent("profiles-v1.json"))
+        let controller = MultichannelCalibrationController(
+            engine: engine, profiles: profiles,
+            microphone: RoomCorrectionCalibrationController(engine: engine),
+            store: MultichannelCalibrationCampaignStore(rootDirectory: root.appendingPathComponent("Cal")))
+        controller.prepareForUse()
+        controller.outputGainStamp = { -12 }
+        try controller.storeSeatMeasurements(
+            recorded.map { ($0.seatID, $0.source, $0.channel) }, sampleRate: rate)
+        recorded = controller.measurements
+        XCTAssertEqual(try gains(), seats.filter(\.included).map { _ in -12 })
+
+        // Left and right taken at different volumes: unknown, never a guess.
+        for index in recorded.indices where recorded[index].source == .speaker(.frontRight) {
+            recorded[index].outputGainDBAtMeasurement = -30
+        }
+        XCTAssertTrue(try gains().allSatisfy { $0 == nil })
+    }
+
     func testAdapterNeedsBothFrontSpeakersAndMatchingRate() throws {
         let truth: [OutputProgramRole: Truth] = [.frontLeft: Truth(levelDB: -6, arrivalFrames: 240)]
         let recorded = measurements(sampleRate: 48_000, truth: truth)

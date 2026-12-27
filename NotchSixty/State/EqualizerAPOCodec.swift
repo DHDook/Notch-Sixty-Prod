@@ -225,7 +225,13 @@ enum EqualizerAPOCodec {
             }
             let state = band.enabled ? "ON" : "OFF"
             var line = "Filter \(index): \(state) \(token)"
-            if band.type.supportsSlope && band.slope != .db12 { line += " \(band.slope.rawValue) dB" }
+            if band.type.supportsSlope && band.slope != .db12 {
+                line += " \(band.slope.rawValue) dB"
+                // Equalizer APO documents a slope on shelves only (E33 G119). The text still carries it for this app.
+                if band.type == .lowPass || band.type == .highPass {
+                    issues.append("\(band.type.displayName) band at \(Int(band.frequencyHz.rounded())) Hz: Equalizer APO has no slope on this filter and may read it as 12 dB.")
+                }
+            }
             line += String(format: " Fc %.4f Hz", band.frequencyHz)
             switch band.type {
             case .peaking, .lowShelf, .highShelf:

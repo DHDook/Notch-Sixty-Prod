@@ -55,7 +55,7 @@ extern "C" {
 #define N60_HEADROOM_TOP_FRACTION 0.4999 /* of the sample rate: the last point; a peak there has no frequency of its own, the gain still rises */
 
 #define N60_HEADROOM_STAGE_GAIN 1u     /* params[0] = linear gain (negative inverts polarity); count 1 */
-#define N60_HEADROOM_STAGE_PEQ 2u      /* 4 per section: type 0..8, 16..20, 23 or 24, Hz, dB, Q; count 4..64 */
+#define N60_HEADROOM_STAGE_PEQ 2u      /* 4 per section: type 0..8, 11..14, 16..20, 23 or 24, Hz, dB, Q; count 4..64 */
 #define N60_HEADROOM_STAGE_BIQUAD 3u   /* 5 per section: b0 b1 b2 a1 a2 (a0 = 1), cascade; count 5..40 */
 #define N60_HEADROOM_STAGE_DELAY 4u    /* params[0] = frames (>= 0); count 1 */
 #define N60_HEADROOM_STAGE_FIR 5u      /* taps (floats) in the `taps` pointer; tap_count 1..262144 */

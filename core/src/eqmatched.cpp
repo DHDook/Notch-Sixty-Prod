@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 
+#include "n60/biquad.h"
 #include "snapshot.hpp"
 
 namespace n60 {
@@ -175,6 +176,11 @@ bool designEqSection(uint32_t type, double rate, double f, double gainDb, double
     if (type == 8) {
         if (!std::isfinite(gainDb) || gainDb < -24.0 || gainDb > 24.0 || !(q > 0.0)) return false;
         return designBiquad(0, rate, f, gainDb, q / std::pow(10.0, gainDb / 40.0), out);
+    }
+    if (type >= 11 && type <= 14) {
+        return type <= 12
+            ? N60BiquadDesignFirstOrderShelfDouble(type == 11 ? N60BiquadFilterTypeLowShelf : N60BiquadFilterTypeHighShelf, rate, f, gainDb, out)
+            : N60BiquadDesignFirstOrderLowHighPassDouble(type == 13 ? N60BiquadFilterTypeLowPass : N60BiquadFilterTypeHighPass, rate, f, out);
     }
     if (type < 16 || type > 24 || type == 21 || type == 22) return false;
     const uint32_t base = type == 24 ? 0u : type - 16u;

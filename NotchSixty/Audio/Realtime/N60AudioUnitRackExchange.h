@@ -2,6 +2,7 @@
 #define N60AudioUnitRackExchange_h
 
 #include "N60AudioUnitLiveRackBridge.h"
+#include "n60/rack_level.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -108,6 +109,29 @@ bool N60AudioUnitRackExchangeAtomicsAreLockFree(
 
 N60AudioUnitLiveRackProcessor N60AudioUnitRackExchangeGetProcessor(
     N60AudioUnitRackExchange * _Nonnull exchange
+);
+
+// E33 G118. Attach the level tap before the processor is handed to render; the
+// exchange does not own it and it must outlive the exchange. Render feeds it
+// only while one generation is active; a transition or a failed stage
+// interrupts a running measurement.
+void N60AudioUnitRackExchangeAttachLevelTap(
+    N60AudioUnitRackExchange * _Nonnull exchange,
+    n60_rack_level_tap * _Nullable tap
+);
+
+// E33 G118. Match trims, attenuation only (clamped to 0...1; non-finite is 1),
+// ramped in render. SetNextTrim applies to generations published from now on;
+// SetActiveTrim changes the generation that is active and any that is pending.
+// Control plane, same thread as Publish.
+void N60AudioUnitRackExchangeSetNextTrim(
+    N60AudioUnitRackExchange * _Nonnull exchange,
+    float gain
+);
+
+void N60AudioUnitRackExchangeSetActiveTrim(
+    N60AudioUnitRackExchange * _Nonnull exchange,
+    float gain
 );
 
 // Realtime entry point. No allocation, locks, logging, dispatch, discovery,

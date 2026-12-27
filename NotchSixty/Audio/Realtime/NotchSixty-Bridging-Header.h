@@ -4,6 +4,7 @@
 #import "N60RealtimeAudioBridge.h"
 #import "n60/graph.h"
 #import "n60/measure.h"
+#import "n60/rack_level.h"
 #import "n60/correct.h"
 #import "n60/xover.h"
 #import "n60/headroom.h"

@@ -76,8 +76,8 @@ depends on a graduated flag.
 ## Flag registry (11 Nov 2026)
 
 Status: dark (default off), graduated (default on, stays until cleanup), removed (gone from `FeatureFlag.all`),
-planned (in an epic plan, not yet in code). The seven E4 flags with a production reader graduated on 11 Nov 2026; `e26.sub-aware-anc` is already on by default
-through `defaultEnabled` (owner decision, E26 S7) and converts to `graduated: true` in E26 S7. Cleanup owner is the
+planned (in an epic plan, not yet in code). The seven E4 flags with a production reader graduated on 11 Nov 2026; `e26.sub-aware-anc` graduated with the E26 S7
+finish (27 Dec 2026). Cleanup owner is the
 FC phase's per-epic PR (`docs/epics/FC.md`) unless stated.
 
 | flag | epic | status | graduated-since | cleanup owner |
@@ -92,7 +92,7 @@ FC phase's per-epic PR (`docs/epics/FC.md`) unless stated.
 | `e4.head-position-camera` | E4 | graduated | 11 Nov 2026 (G16) | FC (E4) |
 | `e4.zones` | E4 | graduated | 11 Nov 2026 (G16) | FC (E4) |
 | `e4.overnight` | E4 | graduated | 11 Nov 2026 (S32) | FC (E4) |
-| `e26.sub-aware-anc` | E26 | on by default (pre-policy `defaultEnabled`) | 6 Nov 2026 (as default) | FC (E26) |
+| `e26.sub-aware-anc` | E26 | graduated | 27 Dec 2026 (S7) | FC (E26) |
 | `e9.long-fir` | E9 | graduated | 13 Nov 2026 (S8) | FC (E9) |
 | `e9.output-protection` | E9 | graduated | 13 Nov 2026 (S8) | FC (E9) |
 | `e13.headphones` | E13 | graduated | 14 Nov 2026 (S8) | FC (E13) |
@@ -171,7 +171,7 @@ gap may then be closed as "moved to E22" once E22 holds a matching unchecked ite
 | E17, E21 | planned flags | Nothing built | Whole epics; ship slices reworded |
 | E19 | `e19.mimo-treatment` | Graduated in S11 (14 Nov 2026): designer, unrouted and routed stages, safety layer, verifier, permit path and Room Treatment screen reachable; available, never armed | Bench gaps G3, G6, G10, G15, G16, G43, G45 and the G32 treated repeat move to E22; no permit exists before E22 |
 | E20 | `e20.parallel-render`, `e20.multirate` (graduated, E20 ship; multirate has no reader) | S6: flag in code, worker pool and policy wired in all three transports (dark); core parallel API from S5 | S6 to S10; S10 and G1 reworded (graduate before the bench, remove in FC) |
-| E26 | `e26.sub-aware-anc` | On by default, 36 `[~]` items | G13, G14, G33, G35, G39, G40 software gaps; bench gaps G10, G11, G19, G23, G24, G28, G30 move to E22; G18 is post-v1 |
+| E26 | `e26.sub-aware-anc` | Graduated 27 Dec 2026 (S7): sub-aware readiness, class A measurement and host feed reachable; available, never armed | Bench gaps (G10, G11, G13, G19, G23, G28, G30, G39) move to E22; G18 is V2-10; flag removal is FC (E26) |
 | E28 | `e28.dynamics-extras` | Graduated in S8 (11 Nov 2026); every extra reachable on the Dynamics page and published for stereo, N-channel, routed and binaural graphs | Owner listen and bench gaps move to E22; flag removal is FC (E28) |
 | E29 | `e29.room-model` | S1 to S7, graduated in S9 | none (S8 optional, not built) |
 | E8, E10, E11, E12, E25, E27 | removed | Flags gone before this policy; audited by the 6 Nov programme audit | none |
@@ -193,7 +193,7 @@ E22; the software part graduates.
 | `e4.virtual-microphone` | E4 | Tonal virtual microphone at the ears: monitor-to-ear ratio survey and effective secondary path (S26a); offline maths, no output |
 | `e4.zones` | E4 | Choose the quiet zone: fixed seat, follow, or two zones with the 2 x 2 per-tone core and zone mode in the earned-cap binding (S27); offline maths, no output |
 | `e4.overnight` | E4 | Overnight Quiet Zone runs: keep the Mac awake while armed (power assertion, S29) and the 10-minute thermal mean; type only, nothing arms it |
-| `e26.sub-aware-anc` | E26 | On by default, including release builds (owner decision, E26 S7). Sub-aware Quiet Zone: bass-path records and readiness replace the blanket subwoofer refusal (S1 so far: mono bass on the pair no longer counts as a sub). The undeclared-receiver refusal and its declaration picker are always on |
+| `e26.sub-aware-anc` | E26 | Graduated (E26 S7): on by default, including release builds. Sub-aware Quiet Zone: bass-path records and readiness replace the blanket subwoofer refusal (S1 so far: mono bass on the pair no longer counts as a sub). The undeclared-receiver refusal and its declaration picker are always on |
 | `e9.long-fir` | E9 | On by default (graduated, E9 S8). Graph FIRs (program, room, speaker IR, driver) of up to 262,144 taps on the non-uniform engine (`firScheme` 1) at the same 256-frame latency; Swift lifts the 32,768 eligibility and lane-plan limits. Read once at launch (takes effect on relaunch). Off (`-NotchSixtyFeatures -e9.long-fir`): 32,768 and the kernel fallback above it, unchanged |
 | `e9.output-protection` | E9 | On by default (graduated, E9 S8). Every graph output is protected: sub lanes get their own PROTECTION stage with the program settings, an Advanced "Independent per output" switch gives every program lane its own stage, and an always-on hard limit (-1 dBFS, no look-ahead, zero latency) closes every output, routed outputs included; the headroom assistant (Apply, Undo) and the active-speaker failsafe (setup gate, launch banner, default-output listener) belong to it. Read once at launch (takes effect on relaunch). Off (`-NotchSixtyFeatures -e9.output-protection`): the graph is bit-identical to before |
 | `e13.headphones` | E13 | Off by default. Guided personal BRIR capture in Headphones (S7): in-ear microphones, speaker passes at 1, 3 or 5 head yaws, optional headphone compensation, quality-gated passes and a review before saving. S3 to S5 (live tuning, long BRIRs, interpolation) and the elevation capture of S8 join this flag. Graduated by E13 S8 (default on; `-NotchSixtyFeatures -e13.headphones` switches it off). Off: no capture button |
