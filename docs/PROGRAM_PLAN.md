@@ -673,6 +673,7 @@ it follows). One flag `e33.page-enhancements`, graduated in S11. K-System scales
 - [x] S27 `e33/eq-linear-phase-resolution` (owner, 17 Nov 2026; end-state review; needs-owner: engine core; owns G52 and the EQ half of E23 G11): linear-phase EQ designed in `core/` off the main actor, four lengths (about 21 ms default, 85, 170 and 340 ms), an accuracy readout and a suggested length; built dark behind `e33.page-enhancements` (off); wiring: S11
 - [x] S11 `e33/ship`: end-to-end tests, gaps closed, flag graduated (needs-owner); last slice, after S12–S27
 - [x] S29 `e33/live-pass-slopes` (E33 G119; needs-owner, engine): the live PEQ stage plays Butterworth pass slopes and first-order sections as drawn; done in the `e33/rack-level-match` PR
+- [ ] S30 `e33/prepared-section-live` (E33 G124; needs-owner, engine): live edits and the idle tail of prepared (Linkwitz) sections
 
 ### E34 Design language and UI consistency (owner, 17 Nov 2026)
 
