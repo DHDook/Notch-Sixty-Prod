@@ -49,7 +49,7 @@ struct RoutedWayLimiterRow: Equatable, Identifiable {
             return trim < 0 ? String(format: "%@ %.1f dB", label, trim) : nil
         }
         guard !trims.isEmpty else { return nil }
-        return "Trims applied earlier still lower the programme ahead of the crossover, and the figures count them: \(trims.joined(separator: ", "))."
+        return "Trims applied earlier still lower the program ahead of the crossover, and the figures count them: \(trims.joined(separator: ", "))."
     }
 
     /// E38 S45 (G177): the settings without the trims `programmeTrimText` names. Ceilings, switches and other outputs keep theirs.
@@ -63,9 +63,9 @@ struct RoutedWayLimiterRow: Equatable, Identifiable {
         return next
     }
 
-    static let trimsClearedText = "Trims cleared. The programme ahead of the crossover plays at its full level again."
+    static let trimsClearedText = "Trims cleared. The program ahead of the crossover plays at its full level again."
 
-    static let headroomApplyText = "Apply does not work here: a crossover output has no trim of its own, because trims act on the programme "
+    static let headroomApplyText = "Apply does not work here: a crossover output has no trim of its own, because trims act on the program "
         + "ahead of the crossover. To make room, lower the way's gain on the Speakers page or Headroom Attenuation."
 }
 

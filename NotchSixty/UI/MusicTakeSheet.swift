@@ -66,7 +66,7 @@ struct MusicTakeSheet: View {
                 case .setup: setup
                 case .preparing: ProgressView("Preparing the track…")
                 case .playing(let progress): playing(progress)
-                case .analysing: ProgressView("Analysing the take…")
+                case .analysing: ProgressView("Analyzing the take…")
                 case .result: result
                 case .failed(let message): failed(message)
                 }
