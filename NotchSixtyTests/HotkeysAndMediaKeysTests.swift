@@ -64,19 +64,19 @@ final class HotkeysAndMediaKeysTests: XCTestCase {
 
     /// E38 I6 (G11): while processing is off with the silence flag on, the media keys change nothing.
     func testMediaKeysChangeNothingWhileTheVolumeIsLocked() async {
-        var locked = true
+        let locked = MainActorBox(true)
         var commands: [ControlCommand] = []
         let target = FakeTarget()
         let keys = VolumeKeyController(
             target: target, monitor: FakeMonitor(), perform: { commands.append($0) }, isEnabled: { true },
-            isLocked: { locked })
+            isLocked: { locked.value })
         keys.handle(.increment, fine: false)
         keys.handle(.decrement, fine: true)
         keys.handle(.mute, fine: false)
         await Task.yield()
         XCTAssertTrue(target.applied.isEmpty)
         XCTAssertTrue(commands.isEmpty)
-        locked = false
+        locked.value = false
         keys.handle(.increment, fine: false)
         XCTAssertEqual(target.applied.count, 1)
     }

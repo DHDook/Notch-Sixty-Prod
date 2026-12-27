@@ -155,10 +155,10 @@ final class MeterLevelModelsTests: XCTestCase {
     @MainActor
     func testPollingStopsWhenHiddenOrProcessingStopsOrNoSubscribers() {
         let visibility = FakeVisibility()
-        var processing = true
+        let processing = MainActorBox(true)
         var reads = 0
         let hub = MeterReadbackHub<Int>(
-            visibility: visibility, isProcessing: { processing },
+            visibility: visibility, isProcessing: { processing.value },
             source: { reads += 1; return MeterFrame(channels: [:], context: 0) })
         XCTAssertFalse(hub.pollOnce(), "no subscribers")
         let token = hub.subscribe(hertz: 1)
@@ -166,9 +166,9 @@ final class MeterLevelModelsTests: XCTestCase {
         visibility.metersAreVisible = false
         XCTAssertFalse(hub.pollOnce(), "hidden or occluded window")
         visibility.metersAreVisible = true
-        processing = false
+        processing.value = false
         XCTAssertFalse(hub.pollOnce(), "processing stopped")
-        processing = true
+        processing.value = true
         XCTAssertTrue(hub.pollOnce())
         XCTAssertEqual(reads, 2)
         hub.unsubscribe(token)

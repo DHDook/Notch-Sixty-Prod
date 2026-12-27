@@ -9,7 +9,7 @@ final class MeterCadenceTests: XCTestCase {
         var metersAreVisible = true
     }
 
-    private func makeHub(visibility: FakeVisibility, processing: @escaping () -> Bool = { true }) -> MeterReadbackHub<ProductionMeterContext> {
+    private func makeHub(visibility: FakeVisibility, processing: @escaping @MainActor () -> Bool = { true }) -> MeterReadbackHub<ProductionMeterContext> {
         MeterReadbackHub<ProductionMeterContext>(visibility: visibility, isProcessing: processing, source: { nil })
     }
 
@@ -66,8 +66,8 @@ final class MeterCadenceTests: XCTestCase {
 
     func testMonitorLoopDoesNoWorkWhileTheHubIsNotPolling() {
         let visibility = FakeVisibility()
-        var processing = true
-        let hub = makeHub(visibility: visibility, processing: { processing })
+        let processing = MainActorBox(true)
+        let hub = makeHub(visibility: visibility, processing: { processing.value })
         var now = 0.0
         let monitor = GainReductionMonitor(hub: { hub }, clock: { now })
         let id = monitor.attach()
@@ -75,11 +75,11 @@ final class MeterCadenceTests: XCTestCase {
         let before = monitor.textRevision
         for _ in 0..<20 { XCTAssertFalse(monitor.tick(), "hidden window") }
         visibility.metersAreVisible = true
-        processing = false
+        processing.value = false
         for _ in 0..<20 { XCTAssertFalse(monitor.tick(), "audio stopped") }
         XCTAssertEqual(monitor.textRevision, before)
         XCTAssertTrue(monitor.timelinesPaused)
-        processing = true
+        processing.value = true
         now = 1
         XCTAssertTrue(monitor.tick())
         monitor.detach(id)

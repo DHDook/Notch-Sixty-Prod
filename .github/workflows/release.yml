@@ -40,6 +40,9 @@ jobs:
       - name: Check out selected revision
         uses: actions/checkout@v7
 
+      - name: Select the recorded Xcode (E40)
+        run: ci/select_xcode.sh
+
       - name: Show toolchain and revision
         shell: bash
         run: |
