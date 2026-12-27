@@ -62,8 +62,14 @@ struct VolumeSafetySettings: View {
                 .pickerStyle(.menu)
                 .fixedSize()
             }
-            caption("The volume never goes above this level, whether it is changed here, with the volume keys, by a remote or by switching systems. If another app raises the output's own volume above it, Notch Sixty sets it back. Outputs that do not report decibels use the same slider position. It limits the volume control, not the loudness of the music, and works only while Notch Sixty is running.")
-            if let note = Self.otherOutputsNote(engine.otherSetupOutputs.map(\.name)) { caption(note) }
+            if !engine.usesAppVolumeForGroup {
+                caption("The volume never goes above this level, whether it is changed here, with the volume keys, by a remote or by switching systems. If another app raises the output's own volume above it, Notch Sixty sets it back. Outputs that do not report decibels use the same slider position. It limits the volume control, not the loudness of the music, and works only while Notch Sixty is running.")
+            }
+            if engine.usesAppVolumeForGroup {
+                caption(Self.groupVolumeNote)
+            } else if let note = Self.otherOutputsNote(engine.otherSetupOutputs.map(\.name)) {
+                caption(note)
+            }
 
             Toggle("Remember volume for each Playback System", isOn: Binding(
                 get: { safety.remembersVolumePerSystem }, set: { value in
@@ -83,7 +89,9 @@ struct VolumeSafetySettings: View {
                 if let reason = safety.unknownFallbackReason {
                     caption(reason + " If that is this output, the sound gets much louder when Notch Sixty stops. Keep the DAC or amplifier volume at an everyday level.")
                 }
-                caption("This output has no volume control macOS can use, so Notch Sixty turns the sound down itself. If the DAC or amplifier has a volume knob, use it for everyday level: it still works when Notch Sixty is not running.")
+                if !engine.usesAppVolumeForGroup {
+                    caption("This output has no volume control macOS can use, so Notch Sixty turns the sound down itself. If the DAC or amplifier has a volume knob, use it for everyday level: it still works when Notch Sixty is not running.")
+                }
             }
             if let message { Text(message).font(DesignType.caption.font).foregroundStyle(.orange) }
         }
@@ -97,6 +105,8 @@ struct VolumeSafetySettings: View {
     }
 
     static func name(_ dB: Double) -> String { "\(dB.formatted(.number.precision(.fractionLength(0...1)))) dB" }
+
+    static let groupVolumeNote = "For a device group, Volume, Mute and the maximum level are Notch Sixty's own and reach every device. Each device's own volume is left where it is, so set those for everyday level; one turned up elsewhere is not set back."
 
     /// G17: the maximum level holds the selected output only.
     static func otherOutputsNote(_ names: [String]) -> String? {

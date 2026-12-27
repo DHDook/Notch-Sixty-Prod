@@ -70,15 +70,17 @@ jobs:
           echo "Selected test classes: $(grep -c . "$RUNNER_TEMP/only_testing.txt" || true) (0 = whole suite)"
           cat "$RUNNER_TEMP/only_testing.txt"
 
+      - name: Select the recorded Xcode (E40)
+        run: ci/select_xcode.sh
+
       - name: Show toolchain
         run: |
           sw_vers
           xcodebuild -version
 
-      # E40 S1: the build is its own step so the compiler log can be checked. SWIFT_TREAT_WARNINGS_AS_ERRORS is gone:
-      # with complete concurrency checking it would fail on the existing diagnostics and still miss the ones the
-      # compiler keeps as warnings. ci/check_swift_warnings.py compares the warnings with ci/swift_warning_baseline.txt
-      # (any warning above it fails, concurrency or not) until E40 S5 turns on the Swift 6 mode.
+      # E40: the build is its own step so the compiler log can be checked. Swift warnings are errors; the compiler
+      # still keeps a few diagnostics as warnings even then, so ci/check_swift_warnings.py also fails on any warning
+      # above ci/swift_warning_baseline.txt (empty since E40 S4).
       - name: Build (Debug)
         run: |
           set -o pipefail
@@ -90,6 +92,7 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             CODE_SIGNING_ALLOWED=NO \
             ENABLE_TESTABILITY=YES \
+            SWIFT_TREAT_WARNINGS_AS_ERRORS=YES \
             build-for-testing 2>&1 | tee "$RUNNER_TEMP/build.log"
 
       - name: Compiler warning baseline (E40)
@@ -188,6 +191,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
 
+      - name: Select the recorded Xcode (E40)
+        run: ci/select_xcode.sh
+
       - name: Behavioural C harnesses
         run: ci/run_harnesses.sh
 
@@ -204,6 +210,9 @@ jobs:
 
       - name: Compiler warning checker behaviour
         run: ci/test_check_swift_warnings.sh
+
+      - name: Xcode selection script behaviour
+        run: ci/test_select_xcode.sh
 
 
   # E1 S7: the portable core builds with clang -Werror on Linux and passes its tests (same script as the

@@ -689,15 +689,15 @@ final class SetupSystemBindingTests: XCTestCase {
             swapped, base: base, topologyPreset: .current(from: base), profiles: c.rig.profiles, engine: c.rig.engine)
         let between = try XCTUnwrap(c.stored(c.own))
         try play(c)
-        var release = false
+        let release = MainActorBox(false)
         c.rig.engine.transport.setupChangeStart = { _ in
-            while !release { try? await Task.sleep(for: .milliseconds(1)) }
+            while !release.value { try? await Task.sleep(for: .milliseconds(1)) }
         }
         let resumed = reopened(c)
         resumed.begin()
         XCTAssertTrue(resumed.isChangingSetup, "\(label): \(resumed.message ?? "")")
         resumed.closeForLater()
-        release = true
+        release.value = true
         await wait(label) { !resumed.isChangingSetup }
         XCTAssertNil(resumed.restoreFailure)
         XCTAssertEqual(c.stored(c.own), between, label)

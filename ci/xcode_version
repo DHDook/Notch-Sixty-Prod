@@ -1,0 +1,4 @@
+# E40 S5 (Q4): the one Xcode version for CI, release and local builds. Line format: <version> <build>.
+# pr.yml, macos-full.yml and release.yml select it with ci/select_xcode.sh; run that script locally to check this Mac.
+# Change it only together with a full run, because compiler diagnostics differ between versions.
+27.3 27C47

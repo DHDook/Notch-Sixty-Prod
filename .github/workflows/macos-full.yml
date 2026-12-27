@@ -56,6 +56,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
 
+      - name: Select the recorded Xcode (E40)
+        run: ci/select_xcode.sh
+
       - name: Show toolchain
         run: |
           sw_vers
@@ -97,6 +100,9 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+
+      - name: Select the recorded Xcode (E40)
+        run: ci/select_xcode.sh
 
       - name: Show toolchain
         run: |
@@ -147,6 +153,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
 
+      - name: Select the recorded Xcode (E40)
+        run: ci/select_xcode.sh
+
       - name: Show toolchain
         run: |
           sw_vers
@@ -170,6 +179,9 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+
+      - name: Select the recorded Xcode (E40)
+        run: ci/select_xcode.sh
 
       - name: Show toolchain
         run: |

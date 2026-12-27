@@ -62,7 +62,9 @@ extension AudioIOEngine {
         try requireCrossoverForBuild(output: requested)  // E39 S6d
         let output = try prepareOutputGroup(for: requested)  // E39 S5: common rate and buffer on every member
         noteBuiltRates(leader: output)
+        masterVolume.setBuiltGroupUIDs(activeOutputGroup.map { Set($0.deviceUIDs) })  // E39 S8 (G145)
         applyVolumeSafetyBeforeBuild()  // E30 S5
+        try synchronizeGroupVolumeBeforeBuild()  // app gain before the build
         #if DEBUG
         try transport.buildTransportInterceptorForTesting?(output)
         #endif
@@ -143,16 +145,6 @@ extension AudioIOEngine {
             legacyRoutingOn: multiOutputRoutingConfiguration?.enabled == true)
     }
 
-    /// Volume and Mute act on the selected output: a group's silent leader that has its own would keep them from the
-    /// speakers. Asked of the device, not of the cache, which says software-only until a sync has succeeded.
-    private func requireSpeakersHearVolume(leader: AudioOutputDevice, routing: SpeakerRoutingConfiguration) throws {
-        guard !routing.outputEndpoints.contains(where: { $0.deviceUID == leader.uid }) else { return }
-        let capabilities = try masterVolumeController.inspect(deviceID: leader.deviceID).capabilities
-        if capabilities.controlMode == .device || capabilities.usesDeviceMute {
-            throw OutputDeviceProfileError.silentLeaderHasOwnVolume(leader.name)
-        }
-    }
-
     /// E8 S4: sets (or, with nil, clears) the speaker routing. Idle, it just stores it. Running, an edit that keeps
     /// the same outputs and subwoofer sources (crossover corners, gains, trims, delays, EQ) is republished to the
     /// graph, which posts gain changes over 5 ms and fades a family or order change; any other change is a
@@ -169,21 +161,11 @@ extension AudioIOEngine {
             refreshExclusiveHold()
             return
         }
-        // G144: an edit that would be refused at the rebuild is refused now, while the old routing still plays. An edit
-        // of the same outputs cannot silence the leader. The group and leader are the new routing's.
-        if let configuration, active, lifecycle.state != .idle, lifecycle.state != .failed,
-           !wasActive || configuration.outputEndpoints != speakerRoutingConfiguration?.outputEndpoints
-            || configuration.outputGroup != speakerRoutingConfiguration?.outputGroup,
-           FeatureFlags().isEnabled(.multiDAC),
-           let group = OutputGroupTransportPlanner.group(
-               published: recovery.publishedOutputGroup, routing: configuration,
-               selectedUID: routeConfiguration.selectedOutputUID),
-           let leader = outputDevices.first(where: { $0.uid == group.leaderUID }) {
-            try requireSpeakersHearVolume(leader: leader, routing: configuration)
-        }
         guard lifecycle.state != .idle, active || wasActive else {
+            let before = activeOutputGroup
             transport.setSpeakerRoutingConfiguration(configuration)
             clearLastErrorUnlessHeld()
+            resyncVolumeAfterGroupChange(from: before)
             return
         }
         if let configuration, active, let current = speakerRoutingConfiguration, wasActive,
@@ -217,8 +199,6 @@ extension AudioIOEngine {
             bassManagementEnabled: routing.subwooferSourceCount > 0,
             allowsSilentReference: activeOutputGroup != nil  // the leader may only give the clock (E39 S6c, G119)
         )
-        // E39 S6c (G144), before anything plays.
-        if activeOutputGroup != nil { try requireSpeakersHearVolume(leader: output, routing: routing) }
         let renderGraph = try LiveNChannelRenderGraphCompiler.makeGraphStorage(
             routePlan: routePlan,
             sampleRate: output.nominalSampleRate,
@@ -686,6 +666,7 @@ extension AudioIOEngine {
         let gapMute = crossoverGapMute(cause: cause)  // E39 S6f (G61)
         defer { endCrossoverGapIfAbandoned(by: cause) }
         liveGenerator = nil
+        masterVolume.setBuiltGroupUIDs(nil)  // E39 S8 (G145)
         transport.setFoldMatrixInUse(nil)
         auditionOverride = nil
         // E27 S3b: an audition never outlives the transport. The stored EQ is untouched.
@@ -771,6 +752,7 @@ extension AudioIOEngine {
             try? syncMasterVolumeMonitorToSelectedOutput()
         }
         retryPendingExclusiveRestore()
+        releasePendingGroupMutes()  // E39 S8: a member that was away at Unmute
         holdGroupWaitMutes()  // E39 S6i (G112): a device that came back while another one is still away
         // E23 G76: a device that re-enumerated while held (new AudioDeviceID) is watched and protected again.
         if selectedIsPresent, lifecycle.state == .outputHeldByAnotherApp { refreshExclusiveHold() }

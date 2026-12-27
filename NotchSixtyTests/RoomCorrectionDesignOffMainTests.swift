@@ -86,14 +86,28 @@ final class RoomCorrectionDesignOffMainTests: XCTestCase {
     /// E38 S23 (G89): the probe measures the work, not the host. Three seconds of an idle main actor (awaiting, as a
     /// test does while the design runs off it) has no long CPU stretch, though the test host's own main-thread work
     /// adds up (about 0.1 s over 3 s locally, several times that on CI).
+    ///
+    /// E40 S5 (G13): the measured window must have no device coming or going, since the host then redraws its window
+    /// (0.10 to 0.24 s in one stretch). A window with a change is measured again; the pass mark is unchanged.
     func testProbeCostsNoCPUWhileTheMainActorWaits() async throws {
         let probe = MainThreadStallProbe()
-        probe.start()
-        try await Task.sleep(nanoseconds: 3_000_000_000)
-        probe.stop()
-        XCTAssertLessThan(probe.longestBurst, 0.1, "idle main thread: longest stretch \(probe.longestBurst) s")
-        XCTAssertGreaterThan(probe.beats, 10)
-        XCTAssertNil(probe.failure("idle"))
+        for attempt in 1...8 {
+            try await DeviceListWatch.waitForQuiet(1.5)
+            probe.start()
+            try await Task.sleep(nanoseconds: 3_000_000_000)
+            probe.stop()
+            if probe.deviceListChanges > 0 {
+                print("idle window \(attempt): \(probe.deviceListChanges) device list changes, longest stretch "
+                    + "\(probe.longestBurst) s; measuring again")
+                continue
+            }
+            XCTAssertLessThan(probe.longestBurst, 0.1, "idle main thread: longest stretch \(probe.longestBurst) s")
+            XCTAssertGreaterThan(probe.beats, 10)
+            XCTAssertNil(probe.failure("idle"))
+            print("idle window \(attempt): longest stretch \(probe.longestBurst) s")
+            return
+        }
+        XCTFail("the Core Audio device list changed during every idle window; unplug or wake the device that drops")
     }
 
     /// E38 S23 (G89): the CPU pass mark. Spinning until the main thread has used 400 ms of CPU is reported as at least

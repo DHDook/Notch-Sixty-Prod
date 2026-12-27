@@ -362,9 +362,9 @@ final class ControlServiceTests: XCTestCase {
         host.presets = [preset]
         host.systems = [ControlSystemInfo(id: UUID(), name: "Desk", outputUID: nil)]
 
-        var enabled = false
+        let enabled = MainActorBox(false)
         AutomationRuntime.shared.install(
-            service: ControlService(host: host, isEnabled: { enabled }), navigation: nil)
+            service: ControlService(host: host, isEnabled: { enabled.value }), navigation: nil)
 
         let volume = SetVolumeIntent()
         volume.percent = 30
@@ -376,7 +376,7 @@ final class ControlServiceTests: XCTestCase {
         }
         XCTAssertTrue(host.calls.isEmpty)
 
-        enabled = true
+        enabled.value = true
         _ = try await volume.perform()
         XCTAssertEqual(host.volumeLevel, 0.3, accuracy: 1e-9)
 
@@ -435,12 +435,12 @@ final class ControlServiceTests: XCTestCase {
         defer { AutomationRuntime.shared.uninstall() }
         let host = FakeHost()
         let navigation = ProductionNavigation()
-        var enabled = false
+        let enabled = MainActorBox(false)
         AutomationRuntime.shared.install(
-            service: ControlService(host: host, isEnabled: { enabled }), navigation: navigation)
+            service: ControlService(host: host, isEnabled: { enabled.value }), navigation: navigation)
         XCTAssertEqual(AutomationRuntime.shared.openQuietZone(), .refused(ControlRefusal.notAvailable))
         XCTAssertEqual(navigation.selection, .dashboard)
-        enabled = true
+        enabled.value = true
         XCTAssertEqual(AutomationRuntime.shared.openQuietZone(), .done)
         XCTAssertEqual(navigation.selection, .activeAcoustics)
         XCTAssertTrue(host.calls.isEmpty, "opening the page changes no control")
