@@ -368,7 +368,7 @@ final class ConfigurationSnapshotService: ObservableObject {
     /// where it holds none. Without a correction in the snapshot the strength stays with the stored correction, which the
     /// On switch brings back.
     private func settledSystem(of snapshot: ConfigurationSnapshot) -> PlaybackSystemState {
-        var system = snapshot.system
+        var system = snapshot.system.numberingLanesWithLFE  // saved by an earlier version, maybe (E39 S6c, G23)
         guard let stored = profiles.selectedSystemProfile?.state else { return system }
         let holds = snapshot.holdsSystemSettings == true
         let keepsCorrection = snapshot.correction == nil

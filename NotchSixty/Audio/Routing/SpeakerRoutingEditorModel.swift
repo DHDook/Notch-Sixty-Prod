@@ -97,7 +97,9 @@ final class SpeakerRoutingEditorModel: ObservableObject {
     // MARK: Whole-configuration edits
 
     func replace(_ incoming: SpeakerRoutingConfiguration) {
-        let configuration = context.enforceDriverRoles ? incoming.applyingProtectionDefaults() : incoming
+        var configuration = context.enforceDriverRoles ? incoming.applyingProtectionDefaults() : incoming
+        // A template or an imported file numbers its lanes by the layout being edited but does not carry it (E39 G23).
+        if configuration.programLayout == nil { configuration.programLayout = self.configuration.programLayout }
         if failsafeBlocks(configuration) || roleBlocks(configuration) { return }
         self.configuration = configuration
         refreshSubwoofers()

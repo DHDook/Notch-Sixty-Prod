@@ -63,11 +63,6 @@ enum OutputGroupMeasurement {
         return way
     }
 
-    /// A program lane's speaker, numbered as `SystemArrangementCompiler` numbers them.
-    private static func roles(_ layout: OutputProgramLayout) -> [OutputProgramRole] {
-        layout.roles.filter { $0 != .lowFrequencyEffects }
-    }
-
     /// The routed speaker an ordinary (full-range) sweep of `source` would play through.
     static func speaker(
         for source: MultichannelCalibrationSource, in routing: SpeakerRoutingConfiguration, layout: OutputProgramLayout
@@ -75,8 +70,8 @@ enum OutputGroupMeasurement {
         routing.speakers.first { speaker in
             switch source {
             case .speaker(let role):
-                return speaker.source.kind == .program && roles(layout).indices.contains(speaker.source.index)
-                    && roles(layout)[speaker.source.index] == role
+                return speaker.source.kind == .program && layout.roles.indices.contains(speaker.source.index)
+                    && layout.roles[speaker.source.index] == role
             case .subwoofer(let index):
                 return speaker.source.kind == .sub && speaker.source.index == Int(index)
             }
@@ -92,7 +87,8 @@ enum OutputGroupMeasurement {
     ) throws -> OutputDeviceProfileConfiguration {
         guard let routing, routing.enabled, !routing.speakers.isEmpty else { throw OutputGroupMeasurementIssue.noRouting }
         guard routing.matrix.isEmpty else { throw OutputGroupMeasurementIssue.customMatrix }
-        let lanes = roles(layout)
+        let lanes = layout.roles  // the graph's numbers, the LFE counted (S6c, G23)
+        let managed = routing.speakers.contains { $0.source.kind == .sub }
         var speakers: [SemanticSpeakerOutputAssignment] = []
         var subs: [PhysicalSubwooferOutputAssignment] = []
         for speaker in routing.speakers {
@@ -104,6 +100,7 @@ enum OutputGroupMeasurement {
             switch speaker.source.kind {
             case .program:
                 guard lanes.indices.contains(speaker.source.index),
+                      !(managed && lanes[speaker.source.index] == .lowFrequencyEffects),  // the subs carry it
                       !speakers.contains(where: { $0.role == lanes[speaker.source.index] })
                 else { throw OutputGroupMeasurementIssue.unsupportedSpeaker(speaker.name) }
                 speakers.append(.init(
@@ -115,7 +112,9 @@ enum OutputGroupMeasurement {
                     index: UInt32(speaker.source.index), destination: way.endpoint, calibration: subCalibration(way)))
             }
         }
-        if let missing = lanes.first(where: { role in !speakers.contains { $0.role == role } }) {
+        if let missing = lanes.first(where: { role in
+            !(managed && role == .lowFrequencyEffects) && !speakers.contains { $0.role == role }
+        }) {
             throw OutputGroupMeasurementIssue.missingSpeaker(missing)
         }
         return OutputDeviceProfileConfiguration(
@@ -131,7 +130,7 @@ enum OutputGroupMeasurement {
     static func writing(
         _ applied: OutputDeviceProfileConfiguration, into routing: SpeakerRoutingConfiguration
     ) throws -> SpeakerRoutingConfiguration {
-        let lanes = roles(applied.programLayout)
+        let lanes = applied.programLayout.roles
         var next = routing
         for index in next.speakers.indices {
             let speaker = next.speakers[index]
@@ -197,8 +196,9 @@ enum OutputGroupMeasurement {
         speaker.ways.min { ($0.effectiveHighPassHz ?? 0) < ($1.effectiveHighPassHz ?? 0) }
     }
 
-    /// What of `speaker`'s way a new calibration leaves alone and the raw sweep skips (S6c, G24): the EQ that is not a
-    /// calibration band, and the Linkwitz transform. nil when there is none, or when the speaker may not be swept whole.
+    /// What of `speaker`'s way a new calibration leaves alone and the raw sweep skips (S6c, G24, G126): the EQ that is not
+    /// a calibration band, the Linkwitz transform, the crossover filters, the linearisation and an imported FIR. nil when
+    /// there is none, or when the speaker may not be swept whole.
     static func keptEQ(of speaker: RoutedSpeaker) -> KeptWayEQ? {
         guard let way = try? measuredWay(speaker) else { return nil }
         let limit = speaker.source.kind == .sub
@@ -209,8 +209,12 @@ enum OutputGroupMeasurement {
             replaced += 1
             return false
         }
-        guard !sections.isEmpty || way.linkwitz != nil else { return nil }
-        return KeptWayEQ(name: speaker.name, sections: sections, linkwitz: way.linkwitz)
+        guard !sections.isEmpty || way.linkwitz != nil || way.highPass != nil || way.lowPass != nil
+                || way.linearisation != nil || way.importedFIR != nil else { return nil }
+        return KeptWayEQ(
+            name: speaker.name, sections: sections, linkwitz: way.linkwitz, highPass: way.highPass, lowPass: way.lowPass,
+            realisation: way.realisation, linearisation: way.linearisation, importedFIR: way.importedFIR,
+            compensation: speaker.phaseCompensation)
     }
 
     // MARK: Calibration of one way
@@ -264,14 +268,42 @@ struct KeptWayEQ: Equatable, Sendable {
     var name: String
     var sections: [RoutingEQSection]
     var linkwitz: RoutingLinkwitz?
+    var highPass: CrossoverCore.FilterSpec?
+    var lowPass: CrossoverCore.FilterSpec?
+    var realisation: RoutingRealisation = .iir
+    var linearisation: RoutedWayLinearisation?
+    var importedFIR: RoutingImportedFIR?
+    /// The speaker's phase-compensation choice, and how playback realises it now (nil: minimum phase plays).
+    var compensation: CrossoverPhaseCompensation?
+    var phase: Phase?
 
-    /// Rendered by the graph stage that plays it, at the capture's own rate. Allocates: call it on a worker thread.
+    struct Phase: Equatable, Sendable {
+        var budget: CrossoverLatencyBudget
+        var restoreFrames: Int
+
+        /// Designs what is not cached yet: for a worker thread only.
+        var policy: RoutedPhasePolicy {
+            RoutedPhasePolicy(budget: budget, restoreFrames: restoreFrames) {
+                RoutedPhaseDesignCache.shared.cached($0) ?? RoutedPhaseDesigner.design($0)
+            }
+        }
+    }
+
+    /// Rendered by the graph stages that play it, at the capture's own rate, without the latency of its FIR (playback
+    /// delays the other outputs to match). Allocates: call it on a worker thread.
     func applying(to samples: [Float], sampleRate: Double) throws -> [Float] {
         guard !samples.isEmpty else { return samples }
         var way = RoutedWay(endpoint: PhysicalOutputEndpoint(deviceUID: "measurement", channelIndex: 0))
         way.eq = sections
         way.linkwitz = linkwitz
-        guard let filtered = try? way.renderedOffline(samples, sampleRate: sampleRate, flushFrames: 0),
+        way.highPass = highPass
+        way.lowPass = lowPass
+        way.realisation = realisation
+        way.linearisation = linearisation
+        way.importedFIR = importedFIR
+        guard let filtered = try? way.renderedOffline(
+                  samples, sampleRate: sampleRate, flushFrames: 0, asMeasuredResponse: true,
+                  compensation: compensation, phase: phase?.policy),
               filtered.count == samples.count, filtered.allSatisfy(\.isFinite)
         else { throw OutputGroupMeasurementIssue.keptEQFailed(name) }
         return filtered

@@ -57,17 +57,21 @@ final class SystemSetupRoutedTrimsTests: XCTestCase {
     }
 
     @discardableResult
-    private func startPlaying(_ rig: OfflineSetupRig) throws -> CoreAudioNChannelTransportSession {
+    private func startPlaying(
+        _ rig: OfflineSetupRig, layout: OutputProgramLayout = .stereo
+    ) throws -> CoreAudioNChannelTransportSession {
         let engine = rig.engine
         let output = try XCTUnwrap(engine.selectedOutputDevice)
         let routing = try XCTUnwrap(engine.speakerRoutingConfiguration)
         let plan = try routing.makeLivePlan(
-            programLayout: .stereo, availableDevices: engine.outputDevices, sampleRate: rig.rate,
+            programLayout: layout, availableDevices: engine.outputDevices, sampleRate: rig.rate,
             selectedOutputUID: output.uid, bassManagementEnabled: false)
         let renderGraph = try LiveNChannelRenderGraphCompiler.makeGraph(
             routePlan: plan, sampleRate: rig.rate, gainConfiguration: engine.gainConfiguration,
             bassManagementConfiguration: engine.bassManagementConfiguration)
-        let descriptions = [kAudioChannelLabel_Left, kAudioChannelLabel_Right].map {
+        let labels = [kAudioChannelLabel_Left, kAudioChannelLabel_Right]
+            + (layout == .stereo ? [] : [kAudioChannelLabel_Center, kAudioChannelLabel_LFEScreen])
+        let descriptions = labels.map {
             AudioChannelDescription(mChannelLabel: $0, mChannelFlags: [], mCoordinates: (0, 0, 0))
         }
         var inputMap = N60ProgramInputMap()
@@ -326,6 +330,131 @@ final class SystemSetupRoutedTrimsTests: XCTestCase {
         away.model.cancel()
         let stored = away.profiles.systemProfiles.first { $0.id == own }?.state.speakerRouting
         XCTAssertEqual(stored, had, away.model.message ?? "")
+    }
+
+    /// E39 S6c (G23): a wide routing with its own layout and no device profile. The centre lane is the third one, which
+    /// stereo does not have.
+    func testACancelFromAnotherSystemPutsAWideRoutingsCentreDriversBack() throws {
+        let rig = try rig()
+        defer { rig.tearDown() }
+        var wide = try XCTUnwrap(rig.engine.speakerRoutingConfiguration)
+        wide.programLayout = .fiveOne
+        wide.speakers[1].source.index = 2
+        let way = wide.speakers[1].ways[0]
+        let record = SystemSetupByEarTrim(
+            role: .frontCenter, destination: way.endpoint, trimDB: way.trimDB, isRoutedWay: true,
+            driver: "\(way.name)|\(way.role?.rawValue ?? "")|\(way.highPass != nil)|\(way.lowPass != nil)",
+            earlierDB: way.trimDB - 3)
+        try rig.profiles.replaceSelectedSystemSpeakerRouting(wide)
+        let own = rig.profiles.saveCurrentSystemProfile(named: "Speakers")
+        let snapshot = rig.profiles.captureSystemState()
+
+        XCTAssertNil(rig.model.storeEarlierSettings(
+            snapshot, for: .init(id: own, name: "Speakers"), byEarTrims: [record]))
+
+        let stored = try XCTUnwrap(rig.profiles.systemProfiles.first { $0.id == own }?.state.speakerRouting)
+        XCTAssertEqual(stored.speakers[1].ways[0].trimDB, way.trimDB - 3)
+        XCTAssertEqual(stored.speakers[0], wide.speakers[0])
+    }
+
+    /// E38 S54 (G235): the real Cancel of a crossover output wider than stereo on one device, from its own system and
+    /// from another one, playing or not, puts the centre speaker's drivers back.
+    func testCancelOfAWideCrossoverPutsTheCentreDriversBackFromItsOwnAndFromAnotherSystem() throws {
+        for (away, playing) in [(false, false), (false, true), (true, false), (true, true)] {
+            let rig = try OfflineSetupRig(rate: 48_000, seats: 1, outputChannels: 6)
+            defer { rig.engine.removeTestingNChannelSession(); rig.tearDown() }
+            func output(_ channel: UInt32) -> PhysicalOutputEndpoint {
+                PhysicalOutputEndpoint(deviceUID: OfflineSetupRig.outputUID, channelIndex: channel)
+            }
+            var routing = try XCTUnwrap(SpeakerRoutingTemplate.twoWay.build(
+                mains: [.init(lane: 0, name: "Left", endpoints: [output(0), output(1)]),
+                        .init(lane: 1, name: "Right", endpoints: [output(2), output(3)]),
+                        .init(lane: 2, name: "Centre", endpoints: [output(4), output(5)])], crossoverHz: [2_000]))
+            for s in routing.speakers.indices {
+                routing.speakers[s].ways[1].limiter = RoutingLimiter(ceilingDB: -9)
+                routing.speakers[s].ways[1].powerLimit = RoutingPowerLimit(levelDB: -12, timeConstantMilliseconds: 1_500)
+            }
+            routing.programLayout = .threeOne  // as a wide arrangement compiles it; no driver takes the LFE lane
+            try rig.profiles.replaceSelectedSystemSpeakerRouting(routing)
+            let own = rig.profiles.saveCurrentSystemProfile(named: "Speakers")
+            let other = rig.profiles.saveCurrentSystemProfile(named: "Desk")
+            XCTAssertEqual(rig.profiles.selectSystemProfile(own), .applied)
+            let earlier = try XCTUnwrap(rig.engine.speakerRoutingConfiguration)
+
+            let model = rig.model
+            model.begin(preset: .simple)
+            model.chooseOutput(uid: OfflineSetupRig.outputUID)
+            model.next()
+            model.next()
+            settle(model)
+            XCTAssertEqual(model.step, .levels, model.message ?? "")
+            if playing { try startPlaying(rig, layout: .threeOne) }
+            XCTAssertEqual(model.speakersToTrim.map(\.role), [.frontLeft, .frontRight, .frontCenter])
+            model.nudgeSpeakerTrim(.frontCenter, byDB: -4)
+            XCTAssertNil(model.message)
+            XCTAssertNotEqual(rig.engine.speakerRoutingConfiguration?.speakers[2], earlier.speakers[2])
+
+            if away { XCTAssertEqual(rig.profiles.selectSystemProfile(other), .applied) }
+            model.cancel()
+            settle(model)
+            XCTAssertNil(model.restoreFailure)
+            let back = away
+                ? rig.profiles.systemProfiles.first { $0.id == own }?.state.speakerRouting
+                : rig.engine.speakerRoutingConfiguration
+            XCTAssertEqual(back, earlier, "away \(away), playing \(playing)")
+        }
+    }
+
+    /// E39 S6c (G147), flag on: the real Cancel of a 5.1 group, from its own system and from another one, puts the
+    /// centre speaker's level back.
+    func testCancelOfAWideGroupPutsTheCentreBackFromItsOwnAndFromAnotherSystem() throws {
+        flags.setEnabled(true, for: .multiDAC)
+        for away in [false, true] {
+            let rig = try OfflineSetupRig(
+                rate: 48_000, seats: 1, outputChannels: 4,
+                extraOutputs: [(uid: Self.second, name: "Second DAC", channels: 2, rates: nil)])
+            defer { rig.tearDown() }
+            let group = OutputGroup(
+                members: [
+                    OutputGroupMember(deviceUID: OfflineSetupRig.outputUID, detectedChannelCount: 4, channelsInUse: 4),
+                    OutputGroupMember(deviceUID: Self.second, detectedChannelCount: 2, channelsInUse: 2),
+                ], leaderUID: OfflineSetupRig.outputUID)
+            var choices = SystemSetupSpeakerChoices()
+            choices.layout = .fiveOne
+            choices.bass = .dspToSubOutputs
+            let arrangement = SystemSetupArrangementPlanner.arrangement(
+                deviceUID: OfflineSetupRig.outputUID, detectedChannelCount: 4, channelsInUse: 4, choices: choices,
+                group: group)
+            try SystemArrangementApplier.apply(
+                arrangement, base: rig.profiles.captureSystemState(),
+                topologyPreset: SystemSetupTopologyPreset.current(from: rig.profiles.captureSystemState()),
+                profiles: rig.profiles, engine: rig.engine, allowsOutputGroups: true)
+            let earlier = try XCTUnwrap(rig.engine.speakerRoutingConfiguration)
+            let own = rig.profiles.saveCurrentSystemProfile(named: "Speakers")
+            let other = rig.profiles.saveCurrentSystemProfile(named: "Desk")
+            XCTAssertEqual(rig.profiles.selectSystemProfile(own), .applied)
+
+            let model = rig.model
+            model.outputGroupsEnabled = true
+            model.begin(preset: .simple)
+            model.chooseOutput(uid: OfflineSetupRig.outputUID)
+            model.next()
+            model.next()
+            settle(model)
+            XCTAssertEqual(model.step, .levels, model.message ?? "")
+            model.nudgeSpeakerTrim(.frontCenter, byDB: -4)
+            XCTAssertNil(model.message)
+            XCTAssertNotEqual(rig.engine.speakerRoutingConfiguration, earlier)
+
+            if away { XCTAssertEqual(rig.profiles.selectSystemProfile(other), .applied) }
+            model.cancel()
+            settle(model)
+            XCTAssertNil(model.restoreFailure)
+            let back = away
+                ? rig.profiles.systemProfiles.first { $0.id == own }?.state.speakerRouting
+                : rig.engine.speakerRoutingConfiguration
+            XCTAssertEqual(back, earlier, away ? "from another system" : "from its own system")
+        }
     }
 
     // MARK: Full setup (G231)

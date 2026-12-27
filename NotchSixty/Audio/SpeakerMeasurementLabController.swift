@@ -82,6 +82,7 @@ final class SpeakerMeasurementLabController: ObservableObject {
     private var activeTransport:
         (any MultichannelCalibrationTransporting)?
     private var activeProgram: RoomCorrectionSweepProgram?
+    private var sweepWatch: MeasurementSweepWatch?
     private var activeStep: SpeakerMeasurementLabSessionStep?
     private var activeRoutedWayProvenance:
         SpeakerMeasurementLabRoutedWayCaptureProvenance?
@@ -289,6 +290,32 @@ final class SpeakerMeasurementLabController: ObservableObject {
         lastErrorDescription = nil
     }
 
+    /// G125: with one device a full-range Lab sweep never reaches an output whose routed driver nobody named, nor one named
+    /// as a tweeter or midrange. A group's route plan has already asked this.
+    private func refuseUnnamedDriver(
+        behind source: MultichannelCalibrationSource, profile: OutputDeviceProfileConfiguration
+    ) throws {
+        guard engine.activeOutputGroup == nil, let routing = profiles.labSpeakerRouting, routing.enabled else { return }
+        let endpoint: PhysicalOutputEndpoint?
+        switch source {
+        case .speaker(let role): endpoint = profile.speakerAssignments.first { $0.role == role }?.destination
+        case .subwoofer(let index): endpoint = profile.subwooferAssignments.first { $0.index == index }?.destination
+        }
+        for speaker in routing.speakers {
+            for way in speaker.ways where way.endpoint == endpoint {
+                let refusal: Error
+                if !way.isDriverTypeKnown {
+                    refusal = SpeakerMeasurementLabRoutedWayError.driverTypeUnknown(SpeakerSetupPlanner.driverName(speaker, way))
+                } else if way.role == .tweeter || way.role == .midrange {
+                    refusal = OutputGroupMeasurementIssue.activeSpeaker(speaker.name)
+                } else { continue }
+                state = .blocked
+                lastErrorDescription = refusal.localizedDescription
+                throw refusal
+            }
+        }
+    }
+
     func beginNextMeasurement() throws {
         guard activeTransport == nil else {
             throw SpeakerMeasurementLabControllerError
@@ -330,6 +357,7 @@ final class SpeakerMeasurementLabController: ObservableObject {
             bassManagementEnabled:
                 systemProfile.state.bassManagement.enabled
         )
+        if let sweptSource { try refuseUnnamedDriver(behind: sweptSource, profile: profile) }
         let capability = try capabilityPlanner.plan(
             step.labProtocol.request,
             routePlan: routePlan,
@@ -341,7 +369,7 @@ final class SpeakerMeasurementLabController: ObservableObject {
                 availableOutputs: engine.outputDevices,
                 sampleRate: output.nominalSampleRate,
                 selectedOutputUID: selectedOutputUID,
-                isOutputGroup: onGroup),
+                isOutputGroup: onGroup, requiresNamedDrivers: true),
             coherentLeg: step.labProtocol.coherentLeg,
             sharedClockReferenceAvailable:
                 session.sharedClockReferenceConfiguration != nil
@@ -420,7 +448,7 @@ final class SpeakerMeasurementLabController: ObservableObject {
                 availableOutputs: engine.outputDevices,
                 sampleRate: output.nominalSampleRate,
                 selectedOutputUID: selectedOutputUID,
-                isOutputGroup: onGroup)
+                isOutputGroup: onGroup, requiresNamedDrivers: true)
             let acquisition: SpeakerMeasurementLabRoutedWayAcquisition
             if step.labProtocol.levelSeriesID != nil {
                 let prepared = try routedWayAcquisitionPlanner.prepareSeries(
@@ -528,6 +556,7 @@ final class SpeakerMeasurementLabController: ObservableObject {
         activeStep = step
         do {
             try transport.start()
+            sweepWatch = microphone.watchSweep(route: routePlan, output: output, inputs: [input])
             state = .measuring
             lastErrorDescription = nil
         } catch {
@@ -544,7 +573,12 @@ final class SpeakerMeasurementLabController: ObservableObject {
               let transport = activeTransport else {
             return false
         }
-        guard transport.snapshot()?.complete == true else {
+        guard let snapshot = transport.snapshot(), snapshot.complete else {
+            // E39 S6c (G122): a device that went away ends the sweep with a reason.
+            if let reason = sweepWatch?.interruption(cursor: UInt64(transport.snapshot()?.frameCursor ?? 0)) {
+                recordFailure(reason)
+                throw reason
+            }
             return false
         }
 

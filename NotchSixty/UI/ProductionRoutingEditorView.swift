@@ -56,11 +56,12 @@ struct ProductionRoutingEditorView: View {
     private static func syncContext(_ model: SpeakerRoutingEditorModel, engine: AudioIOEngine) {
         let profile = engine.outputDeviceProfileConfiguration
         let active = profile?.enabled == true ? profile : nil
+        let layout = model.configuration.programLayout ?? active?.programLayout
         model.updateContext(
-            programLanes: active?.programLayout.roles.count ?? 2,
+            programLanes: layout?.roles.count ?? 2,
             profileSubwoofers: active?.subwooferAssignments.count ?? 0,
             sampleRate: engine.selectedOutputDevice?.nominalSampleRate ?? 48_000,
-            programLaneNames: active?.programLayout.roles.map(\.displayName) ?? [],
+            programLaneNames: layout?.roles.map(\.displayName) ?? [],
             bassManagementEnabled: engine.bassManagementConfiguration.enabled,
             lowLatency: engine.lowLatencyOutputProfileActive && FeatureFlags().isEnabled(.activeCommissioning))
     }
@@ -151,6 +152,7 @@ struct ProductionRoutingEditorView: View {
             // the first edit leaves no matrix at all, which the editor shows as its empty, switched-off one.
             let shown = configuration ?? SpeakerRoutingConfiguration(enabled: false)
             if shown != model.configuration { model.revert(to: shown) }
+            Self.syncContext(model, engine: engine)  // a wide routing names its own lanes (E39 S6c, G23)
         }
         .onChange(of: engine.outputDeviceProfileConfiguration) { _, _ in Self.syncContext(model, engine: engine) }
         .onChange(of: engine.selectedOutputDevice) { _, _ in Self.syncContext(model, engine: engine) }

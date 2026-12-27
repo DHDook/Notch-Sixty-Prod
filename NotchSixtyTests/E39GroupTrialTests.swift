@@ -193,6 +193,301 @@ final class E39GroupTrialTests: XCTestCase {
         XCTAssertEqual(rig.engine.speakerRoutingConfiguration, wired)
     }
 
+    // MARK: One Revert, one write (G27, G50, G55, G58), and a second run on a measured group (G46)
+
+    private func blockStore(_ rig: OfflineSetupRig) throws -> () throws -> Void {
+        let file = rig.root.appendingPathComponent("profiles.json")
+        let kept = try Data(contentsOf: file)
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createDirectory(at: file.appendingPathComponent("x"), withIntermediateDirectories: true)
+        return {
+            try FileManager.default.removeItem(at: file)
+            try kept.write(to: file)
+        }
+    }
+
+    private func settled(_ rig: OfflineSetupRig) async {
+        for _ in 0..<500 where rig.model.isLeaving { try? await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertFalse(rig.model.isLeaving)
+        XCTAssertNil(rig.model.restoreFailure)
+    }
+
+    /// Revert of the alignment takes the bass step off with it, on a group, on one device and with the flag off. When the
+    /// file refuses, both stay applied and nothing has moved.
+    func testRevertingTheAlignmentTakesTheBassOffWithItOrChangesNothing() async throws {
+        for (grouped, flag) in [(true, true), (false, true), (false, false)] {
+            let label = "group \(grouped), flag \(flag)"
+            flags.setEnabled(flag, for: .multiDAC)
+            let rig = grouped ? try rig() : try OfflineSetupRig(rate: 48_000, seats: 1, outputChannels: 6)
+            defer { rig.tearDown() }
+            let model = rig.model
+            if grouped {
+                begin(rig)
+                model.addOutputDevice(uid: Self.second)
+                walk(rig, bass: .dspToSubOutputs, label)
+            } else {
+                model.outputGroupsEnabled = flag
+                walkTwoPointOne(rig, label)
+            }
+            let wired = rig.profiles.captureSystemState()
+            await measureAndAlign(rig, label)
+            await applyBass(rig, label)
+            let tuned = rig.profiles.captureSystemState()
+            XCTAssertNotEqual(tuned.roomCorrection, wired.roomCorrection, label)
+            func playing() -> PlaybackSystemState { rig.profiles.captureSystemState() }
+
+            let unblock = try blockStore(rig)
+            model.message = nil
+            model.revertAlignment()
+            XCTAssertNotNil(model.message, label)
+            XCTAssertTrue(model.choices.alignmentApplied, "\(label): still applied, and the page says so")
+            XCTAssertTrue(model.choices.bassApplied, label)
+            XCTAssertEqual(playing().speakerRouting, tuned.speakerRouting, label)
+            XCTAssertEqual(playing().outputDeviceProfile, tuned.outputDeviceProfile, label)
+            XCTAssertEqual(playing().roomCorrection, tuned.roomCorrection, label)
+            try unblock()
+
+            model.revertAlignment()
+            XCTAssertFalse(model.choices.alignmentApplied, "\(label): \(model.message ?? "")")
+            XCTAssertFalse(model.choices.bassApplied, label)
+            XCTAssertEqual(playing().speakerRouting, wired.speakerRouting, label)
+            XCTAssertEqual(playing().outputDeviceProfile, wired.outputDeviceProfile, label)
+            XCTAssertEqual(playing().roomCorrection, wired.roomCorrection, label)
+        }
+    }
+
+    /// One device with its sub on the third output, up to the Measure step.
+    private func walkTwoPointOne(_ rig: OfflineSetupRig, _ label: String) {
+        let model = rig.model
+        model.begin(preset: .full)
+        model.chooseOutput(uid: Self.first)
+        model.chooseChannelCount(3)
+        model.next()
+        model.chooseBass(.dspToSubOutputs)
+        model.next()
+        model.selectMicrophone(uid: OfflineSetupRig.inputUID)
+        model.acceptSweepLevel(measuredSPLdBC: 75)
+        model.next()
+        model.next()
+        XCTAssertEqual(model.step, .measure, "\(label): \(model.message ?? "")")
+        model.prepareMeasure()
+    }
+
+    /// Shared bass on two channels: the alignment's Revert puts the crossover back too.
+    func testRevertingTheAlignmentPutsTheSharedBassCrossoverBack() async throws {
+        for flag in [true, false] {
+            flags.setEnabled(flag, for: .multiDAC)
+            let rig = try OfflineSetupRig(rate: 48_000, seats: 1, outputChannels: 2)
+            defer { rig.tearDown() }
+            rig.model.outputGroupsEnabled = flag
+            begin(rig)
+            walk(rig, bass: .dspMonoToMains, "flag \(flag)")
+            await measureAndAlign(rig, "flag \(flag)")
+            let before = rig.engine.bassManagementConfiguration
+            let aligned = rig.model.choices.arrangement
+            await applyBass(rig, "flag \(flag)")
+            let shared = rig.profiles.captureSystemState()
+            let unblock = try blockStore(rig)
+            for revert in [rig.model.revertAlignment, rig.model.revertBass] {
+                rig.model.message = nil
+                revert()
+                XCTAssertNotNil(rig.model.message)
+                XCTAssertTrue(rig.model.choices.alignmentApplied && rig.model.choices.bassApplied, "refused, so still applied")
+                XCTAssertEqual(rig.profiles.captureSystemState().bassManagement, shared.bassManagement)
+                XCTAssertEqual(rig.profiles.captureSystemState().systemArrangement, shared.systemArrangement)
+            }
+            try unblock()
+            rig.model.revertBass()
+            XCTAssertFalse(rig.model.choices.bassApplied, rig.model.message ?? "")
+            XCTAssertTrue(rig.model.choices.alignmentApplied)
+            XCTAssertEqual(rig.engine.bassManagementConfiguration, before)
+            XCTAssertEqual(rig.model.choices.arrangement, aligned)
+            await applyBass(rig, "flag \(flag), again")
+            rig.model.revertAlignment()
+            XCTAssertFalse(rig.model.choices.alignmentApplied, rig.model.message ?? "")
+            XCTAssertFalse(rig.model.choices.bassApplied)
+            XCTAssertEqual(rig.engine.bassManagementConfiguration, before)
+        }
+    }
+
+    /// The app ended while the trial was on, without Close: what the bass step replaced is gone, so nothing is taken off by
+    /// halves. Close puts all of it back, and the trial can be taken off step by step again after that.
+    func testAfterTheAppEndedMidTrialNoStepIsTakenOffByHalves() async throws {
+        for (grouped, bass) in [(true, BassHandling.dspToSubOutputs), (false, .dspToSubOutputs), (false, .dspMonoToMains)] {
+            for flag in grouped ? [true] : [true, false] {
+                let label = "group \(grouped), \(bass), flag \(flag)"
+                flags.setEnabled(flag, for: .multiDAC)
+                let rig = bass == .dspToSubOutputs && !grouped
+                    ? try OfflineSetupRig(rate: 48_000, seats: 1, outputChannels: 6) : try rig()
+                defer { rig.tearDown() }
+                rig.model.outputGroupsEnabled = flag
+                let start = rig.profiles.captureSystemState()
+                if bass == .dspToSubOutputs, !grouped { walkTwoPointOne(rig, label) } else {
+                    begin(rig)
+                    if grouped { rig.model.addOutputDevice(uid: Self.second) }
+                    walk(rig, bass: bass, label)
+                }
+                await measureAndAlign(rig, label)
+                await applyBass(rig, label)
+                rig.model.persistSession()
+                let trial = rig.profiles.captureSystemState()
+
+                func reopened() -> SystemSetupFlowModel {
+                    let model = SystemSetupFlowModel(
+                        engine: rig.engine, profiles: rig.profiles, microphone: rig.microphone, calibration: rig.calibration,
+                        sessions: SystemSetupSessionStore(directory: rig.root.appendingPathComponent("sessions")),
+                        roomProjectsDirectory: rig.root.appendingPathComponent("RoomCorrection"),
+                        abxDirectory: rig.root.appendingPathComponent("ABX"), abxSwitchHold: 0)
+                    model.outputGroupsEnabled = flag
+                    model.begin(preset: .full)
+                    return model
+                }
+                let model = reopened()
+                if flag, bass == .dspMonoToMains {
+                    // The shared crossover differs from the run's speakers, so the reopening itself puts the speakers back and
+                    // applies the trial again: what each step replaced is known, and each can be taken off.
+                    await model.reapplyTask?.value
+                    XCTAssertTrue(model.choices.bassApplied && model.choices.alignmentApplied, "\(label): \(model.message ?? "")")
+                    XCTAssertEqual(rig.profiles.captureSystemState().bassManagement, trial.bassManagement, label)
+                    model.revertAlignment()
+                    XCTAssertFalse(model.choices.bassApplied || model.choices.alignmentApplied, "\(label): \(model.message ?? "")")
+                    XCTAssertNotEqual(rig.profiles.captureSystemState().bassManagement, trial.bassManagement, label)
+                    model.closeForLater()
+                    for _ in 0..<500 where model.isLeaving { try? await Task.sleep(for: .milliseconds(20)) }
+                    let after = rig.profiles.captureSystemState()
+                    XCTAssertEqual(after.bassManagement, start.bassManagement, label)
+                    XCTAssertEqual(after.systemArrangement, start.systemArrangement, label)
+                    continue
+                }
+                XCTAssertTrue(model.choices.bassApplied && model.choices.alignmentApplied, "\(label): \(model.message ?? "")")
+                let steps = [model.revertBass, model.revertAlignment] + (bass == .dspMonoToMains ? [] : [model.revertCorrection])
+                for revert in steps {
+                    model.message = nil
+                    revert()
+                    XCTAssertTrue(model.message?.contains("before the setup was reopened") == true, "\(label): \(model.message ?? "")")
+                }
+                if bass != .dspMonoToMains {
+                    await model.applyCorrection()
+                    XCTAssertFalse(model.choices.correctionApplied, label)
+                }
+                XCTAssertTrue(model.choices.bassApplied && model.choices.alignmentApplied, label)
+                let now = rig.profiles.captureSystemState()
+                XCTAssertEqual(now.roomCorrection, trial.roomCorrection, label)
+                XCTAssertEqual(now.bassManagement, trial.bassManagement, label)
+                XCTAssertEqual(now.speakerRouting, trial.speakerRouting, label)
+                XCTAssertEqual(now.outputDeviceProfile, trial.outputDeviceProfile, label)
+                XCTAssertEqual(now.systemArrangement, trial.systemArrangement, label)
+
+                model.closeForLater()
+                for _ in 0..<500 where model.isLeaving { try? await Task.sleep(for: .milliseconds(20)) }
+                XCTAssertNil(model.restoreFailure, label)
+                XCTAssertEqual(rig.profiles.captureSystemState().roomCorrection, start.roomCorrection, label)
+                let again = reopened()
+                for _ in 0..<1_000 where !again.choices.bassApplied { try? await Task.sleep(for: .milliseconds(20)) }
+                await again.reapplyTask?.value
+                XCTAssertTrue(again.choices.bassApplied, "\(label): \(again.message ?? "")")
+                again.revertAlignment()
+                XCTAssertFalse(again.choices.bassApplied || again.choices.alignmentApplied, "\(label): \(again.message ?? "")")
+                XCTAssertEqual(rig.profiles.captureSystemState().roomCorrection, start.roomCorrection, label)
+            }
+        }
+    }
+
+    /// An alignment made over the bass step sets the sub's level itself, so taking the bass off leaves that level alone.
+    func testRevertingOnlyTheBassKeepsAnAlignmentMadeAfterIt() async throws {
+        let rig = try rig()
+        defer { rig.tearDown() }
+        let model = rig.model
+        begin(rig)
+        model.addOutputDevice(uid: Self.second)
+        walk(rig, bass: .dspToSubOutputs, "bass only")
+        await measureAndAlign(rig, "bass only")
+        // Bass goes on over other levels than the alignment's.
+        var other = try XCTUnwrap(rig.engine.speakerRoutingConfiguration)
+        other.speakers[try XCTUnwrap(other.speakers.firstIndex { $0.source.kind == .sub })].ways[0].trimDB = -6
+        try rig.profiles.replaceSelectedSystemSpeakerRouting(other)
+        let room = rig.engine.roomCorrectionConfiguration
+        await applyBass(rig, "bass only")
+        model.applyAlignment()
+        let aligned = rig.engine.speakerRoutingConfiguration
+        XCTAssertNotEqual(aligned, other)
+        XCTAssertNotEqual(rig.engine.roomCorrectionConfiguration, room)
+        model.revertBass()
+        XCTAssertFalse(model.choices.bassApplied, model.message ?? "")
+        XCTAssertTrue(model.choices.alignmentApplied)
+        XCTAssertEqual(rig.engine.speakerRoutingConfiguration, aligned, "the page still says Applied, so it is")
+        XCTAssertEqual(rig.engine.roomCorrectionConfiguration, room)
+        try assertRelaunches(rig, "bass only")
+    }
+
+    /// A correction the file refused is not what a later Revert of the bass installs.
+    func testACorrectionThatWasRefusedIsNotInstalledByABassRevert() async throws {
+        let rig = try rig()
+        defer { rig.tearDown() }
+        let model = rig.model
+        begin(rig)
+        model.addOutputDevice(uid: Self.second)
+        walk(rig, bass: .dspToSubOutputs, "refused correction")
+        await measureAndAlign(rig, "refused correction")
+        let room = rig.engine.roomCorrectionConfiguration
+        await applyBass(rig, "refused correction")
+        model.next()
+        model.prepareCorrection()
+        let unblock = try blockStore(rig)
+        await model.applyCorrection()
+        XCTAssertFalse(model.choices.correctionApplied)
+        XCTAssertNotNil(model.message)
+        try unblock()
+        model.revertBass()
+        XCTAssertFalse(model.choices.bassApplied, model.message ?? "")
+        XCTAssertEqual(rig.engine.roomCorrectionConfiguration, room)
+    }
+
+    /// A measured group is measured again and the run is left, by Cancel or by Close: its earlier trims, delays, bass and
+    /// correction are back, playing and stored.
+    func testLeavingASecondRunOnAMeasuredGroupPutsItsCalibrationBack() async throws {
+        for closes in [false, true] {
+            let label = closes ? "close" : "cancel"
+            let rig = try rig()
+            defer { rig.tearDown() }
+            let model = rig.model
+            try apply(grouped(), rig)
+            begin(rig)
+            XCTAssertEqual(model.outputGroup?.isSingleDevice, false, label)
+            walk(rig, bass: .dspToSubOutputs, label)
+            await measureAndAlign(rig, label)
+            await applyBass(rig, label)
+            await applyCorrection(rig, label)
+            var routing = try XCTUnwrap(rig.engine.speakerRoutingConfiguration)
+            let room = rig.engine.roomCorrectionConfiguration
+            model.cancel()
+            await settled(rig)
+            // What the first run made, a little different, as the setup in use.
+            for s in routing.speakers.indices {
+                routing.speakers[s].ways[0].trimDB = -4 - Double(s)
+                routing.speakers[s].ways[0].delayMilliseconds = 1 + Double(s)
+            }
+            try rig.profiles.replaceSelectedSystemGroupCalibration(routing: routing, roomCorrection: room)
+            let before = rig.profiles.captureSystemState()
+            let stored = rig.profiles.selectedSystemProfile?.state
+
+            begin(rig)
+            walk(rig, bass: .dspToSubOutputs, "\(label), again")
+            await measureAndAlign(rig, "\(label), again")
+            await applyBass(rig, "\(label), again")
+            await applyCorrection(rig, "\(label), again")
+            XCTAssertNotEqual(rig.engine.speakerRoutingConfiguration, routing, label)
+            if closes { model.closeForLater() } else { model.cancel() }
+            await settled(rig)
+            XCTAssertEqual(rig.engine.speakerRoutingConfiguration, routing, label)
+            XCTAssertEqual(rig.engine.roomCorrectionConfiguration, room, label)
+            XCTAssertEqual(rig.engine.bassManagementConfiguration, before.bassManagement, label)
+            XCTAssertEqual(rig.profiles.selectedSystemProfile?.state.speakerRouting, stored?.speakerRouting, label)
+            XCTAssertEqual(rig.profiles.selectedSystemProfile?.state.roomCorrection, stored?.roomCorrection, label)
+            try assertRelaunches(rig, label)
+        }
+    }
+
     // MARK: Undo and snapshots around a group's calibration (E31 S7)
 
     /// The Speakers page's history, driven as the page drives it.

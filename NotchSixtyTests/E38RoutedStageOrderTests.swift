@@ -167,39 +167,43 @@ final class E38RoutedStageOrderTests: XCTestCase {
         return out.map { lane in lane.indices.max { abs(lane[$0]) < abs(lane[$1]) } ?? 0 }
     }
 
-    // MARK: G235
-
-    /// The run's stored routing is numbered by the layout it was stored with, not by the earlier one put back over it: a
-    /// centre driver's trim goes back although the earlier system was stereo.
-    func testStoringTheEarlierStereoSetupStillPutsACentreDriverBack() throws {
-        let rig = try OfflineSetupRig(rate: 48_000, seats: 1, outputChannels: 4)
-        defer { rig.tearDown() }
-        var routing = try XCTUnwrap(SpeakerRoutingTemplate.mainsPlusSub.build(
-            mains: [.init(lane: 0, name: "L", endpoints: [ep(0)]), .init(lane: 1, name: "R", endpoints: [ep(1)]),
-                    .init(lane: 2, name: "C", endpoints: [ep(2)])], subs: []))
-        routing.speakers[2].ways[0].trimDB = -6
-        let way = routing.speakers[2].ways[0]
-        let id = rig.profiles.saveCurrentSystemProfile(named: "Wide")
-        var run = try XCTUnwrap(rig.profiles.systemProfiles.first { $0.id == id }).state
-        run.outputDeviceProfile = OutputDeviceProfileConfiguration(
-            enabled: true, programLayout: .threeOne,
-            speakerAssignments: OutputProgramLayout.threeOne.roles.enumerated()
-                .map { SemanticSpeakerOutputAssignment(role: $0.element, destination: ep(UInt32($0.offset))) },
-            subwooferAssignments: [])
-        run.speakerRouting = routing
-        run.bassManagement.enabled = false  // no subwoofer outputs in this profile
-        run.outputRouting = nil
-        run.headphoneDeviceProfile = nil
-        try rig.profiles.storeSystemState(run, for: id, keepOnFailure: false)
-        var earlier = run
-        earlier.outputDeviceProfile = nil
-        let trim = SystemSetupByEarTrim(
-            role: OutputProgramLayout.threeOne.roles[2], destination: way.endpoint, trimDB: -6, isRoutedWay: true,
-            driver: "\(way.name)|\(way.role?.rawValue ?? "")|\(way.highPass != nil)|\(way.lowPass != nil)", earlierDB: 0)
-
-        XCTAssertNil(rig.model.storeEarlierSettings(earlier, for: .init(id: id, name: "Wide"), byEarTrims: [trim]))
-
-        let stored = try XCTUnwrap(rig.profiles.systemProfiles.first { $0.id == id }?.state.speakerRouting)
-        XCTAssertEqual(stored.speakers.map { $0.ways[0].trimDB }, [0, 0, 0])
+    /// A group: a program lane's delay reaches every driver that lane feeds, on whichever member it is wired to, and no
+    /// other. Lanes are numbered as a wide group's are (E39 G23): LFE counts, so the left surround is program lane 4.
+    func testAProgramLaneDelayReachesItsDriversOnEveryMemberOfAGroupAtEveryRate() throws {
+        func a(_ i: UInt32) -> PhysicalOutputEndpoint { PhysicalOutputEndpoint(deviceUID: "a", channelIndex: i) }
+        func b(_ i: UInt32) -> PhysicalOutputEndpoint { PhysicalOutputEndpoint(deviceUID: "b", channelIndex: i) }
+        // Two-way speakers with woofer and tweeter on different members: left front, centre and left surround.
+        let routing = try XCTUnwrap(SpeakerRoutingTemplate.twoWay.build(
+            mains: [.init(lane: 0, name: "L", endpoints: [a(0), b(0)]), .init(lane: 2, name: "C", endpoints: [a(1), b(1)]),
+                    .init(lane: 4, name: "SL", endpoints: [b(2), a(2)])], crossoverHz: [2_000]))
+        for rate in Self.rates {
+            let label = "\(rate) Hz"
+            let delay = UInt32((rate * 0.004).rounded())
+            func peaks(delayedLane: Int?) throws -> [Int] {
+                var lanes = [UnifiedGraphLane](repeating: UnifiedGraphLane(), count: 6)
+                if let delayedLane { lanes[delayedLane].delayFrames = delay }
+                let spec = try SpeakerRoutingCompiler.compile(
+                    routing, onto: UnifiedGraphConfiguration(sampleRate: rate, lanes: lanes),
+                    deviceLatencySeconds: ["b": 0.001]).makeSpec()
+                let host = try UnifiedGraphHost(spec: spec)
+                XCTAssertTrue(host.waitForDeferredBuilds())
+                var out = [[Float]](repeating: [], count: 6)
+                var position = 0
+                while position < Int(rate * 0.05) {
+                    var input = [[Float]](repeating: [Float](repeating: 0, count: block), count: Int(host.inputChannels))
+                    if position == 0 { for lane in [0, 2, 4] { input[lane][0] = 0.25 } }
+                    let result = try host.processOffline(input: input, frames: block)
+                    for output in 0..<6 { out[output] += result[result.count - 6 + output] }
+                    position += block
+                }
+                return out.map { lane in lane.indices.max { abs(lane[$0]) < abs(lane[$1]) } ?? 0 }
+            }
+            let before = try peaks(delayedLane: nil)
+            for (speaker, lane) in [0, 2, 4].enumerated() {
+                let shifts = zip(try peaks(delayedLane: lane), before).map { $0 - $1 }
+                let wanted = (0..<6).map { $0 / 2 == speaker ? Int(delay) : 0 }
+                XCTAssertEqual(shifts, wanted, "\(label): program lane \(lane)")
+            }
+        }
     }
 }

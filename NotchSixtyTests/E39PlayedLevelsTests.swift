@@ -205,8 +205,10 @@ final class E39PlayedLevelsTests: XCTestCase {
     func testARoutingWithoutAnArrangementKeepsTheCutsOfEveryMain() throws {
         var now = SpeakerSetupState()
         now.routing = .captured(routing((0..<5).map { speaker(.program, $0, [(ep("a", UInt32($0)), -Double($0) - 1, 0)]) }))
+        // The compiler numbers a 5.1 layout's lanes with the LFE (S6c, G23); what plays was numbered without it.
+        let lanes = [0, 1, 2, 4, 5]
         XCTAssertEqual(
-            try kept(now, nil, (0..<5).map { speaker(.program, $0, [(ep("b", UInt32($0)), 0, 0)]) }, .fiveOne),
+            try kept(now, nil, lanes.enumerated().map { speaker(.program, $0.element, [(ep("b", UInt32($0.offset)), 0, 0)]) }, .fiveOne),
             (0..<5).map { [-Double($0) - 1, 0] })
     }
 

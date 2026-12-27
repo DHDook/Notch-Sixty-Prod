@@ -55,6 +55,14 @@ struct ProductionMultichannelCalibrationWorkspace: View {
         }
     }
 
+    /// E39 S6c (G121): the tuning steps store their filters in an output device profile, which a group does not have, so the
+    /// page says so before anything is measured and offers no proposal it could not apply.
+    private var onOutputGroup: Bool { engine.activeOutputGroup != nil }
+    static let groupTuningNotice =
+        "These speakers play through several output devices. You can measure and compare them here, but speaker tuning cannot "
+        + "design, apply or verify its filters on several devices yet. For filters on this system, use Room Correction, or set a "
+        + "speaker's EQ in the routing editor on the Speakers page."
+
     private var selectedInputBinding: Binding<String?> {
         Binding(
             get: { microphone.selectedInputUID },
@@ -78,6 +86,14 @@ struct ProductionMultichannelCalibrationWorkspace: View {
                     ProductionMeasurementDriverTypeCard(
                         profiles: profiles, measuring: calibration.state == .measuring || calibration.state == .analyzing)
                 }
+                if onOutputGroup, mode.showsTuning || mode.showsTuningApply {
+                    Label(Self.groupTuningNotice, systemImage: "info.circle.fill")
+                        .font(DesignType.label.font)
+                        .selectableText(Self.groupTuningNotice)
+                        .padding(DesignSpacing.l.pt)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: DesignRadius.medium.pt))
+                }
                 if mode == .designOnly, let navigation { alignmentOffer(navigation) }
                 if mode.showsCapture {
                     microphoneCard
@@ -96,7 +112,7 @@ struct ProductionMultichannelCalibrationWorkspace: View {
                         verification: firVerification,
                         baseline: optimizer.measurementSet,
                         characterization: characterization.measurementSet,
-                        inputsReady: optimizer.evidenceReport?.optimizerReady == true && characterization.characterizationReady,
+                        inputsReady: !onOutputGroup && optimizer.evidenceReport?.optimizerReady == true && characterization.characterizationReady,
                         otherDeploymentActive: guidedOptimizer.state == .appliedPendingVerification)
                 }
                 if mode.showsDesign {
@@ -952,7 +968,8 @@ struct ProductionMultichannelCalibrationWorkspace: View {
                 }
                 .buttonStyle(.glass)
                 .disabled(
-                    optimizer.evidenceReport?.optimizerReady != true
+                    onOutputGroup
+                        || optimizer.evidenceReport?.optimizerReady != true
                         || !characterization.characterizationReady
                         || guidedOptimizer.state
                             == .appliedPendingVerification

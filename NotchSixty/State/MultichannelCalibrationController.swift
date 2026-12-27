@@ -255,6 +255,7 @@ final class MultichannelCalibrationController: ObservableObject {
         MultichannelCalibrationPredictionVerifier()
     private let sweepGenerator = RoomCorrectionSweepGenerator()
     private var activeTransport: (any MultichannelCalibrationTransporting)?
+    private var sweepWatch: MeasurementSweepWatch?
     private var activeProgram: RoomCorrectionSweepProgram?
     private var activeTarget: MultichannelCalibrationTarget?
     private var analysisGeneration: UInt64 = 0
@@ -786,6 +787,7 @@ final class MultichannelCalibrationController: ObservableObject {
             // E24 S13b (G7): the watch begins before the IOProc starts, so start-up dropouts count.
             activeWatch = microphone.dropoutWatcher.begin(ioDevice: transport.ioDeviceID)
             try transport.start()
+            sweepWatch = microphone.watchSweep(route: routePlan, output: output, inputs: [input])
             state = .measuring
             lastErrorDescription = nil
         } catch {
@@ -843,7 +845,14 @@ final class MultichannelCalibrationController: ObservableObject {
     @discardableResult
     func finishMeasurementIfComplete() async throws -> Bool {
         guard state == .measuring, let transport = activeTransport else { return false }
-        guard transport.snapshot()?.complete == true else { return false }
+        guard let snapshot = transport.snapshot(), snapshot.complete else {
+            // E39 S6c (G122): a device that went away ends the sweep with a reason.
+            if let reason = sweepWatch?.interruption(cursor: UInt64(transport.snapshot()?.frameCursor ?? 0)) {
+                fail(reason)
+                throw reason
+            }
+            return false
+        }
         // E24 S13: a take with dropouts is retaken once; a retake with dropouts too is kept with a warning.
         let dropouts = activeWatch.map { microphone.dropoutWatcher.finish($0) } ?? 0
         activeWatch = nil
@@ -931,6 +940,7 @@ final class MultichannelCalibrationController: ObservableObject {
             // E24 S13b (G7): the watch begins before the IOProc starts, so start-up dropouts count.
             activeWatch = microphone.dropoutWatcher.begin(ioDevice: next.ioDeviceID)
             try next.start()
+            sweepWatch?.restart()
         } catch {
             activeWatch = nil
             activeTransport?.cancel()

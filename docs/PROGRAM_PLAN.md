@@ -814,7 +814,7 @@ graduated in its last slice, and is added to this section by its first slice PR.
   - [x] S51 `e38/by-ear-trim-multichannel` (needs-owner; G120): Simple setup's Levels by ear trims every speaker of a layout of three or more channels on one device, live
   - [x] S52 `e38/by-ear-leftovers` (needs-owner; G199, G200, G201, G203): the two-channel by-ear step resumes and compares like the wide one; Cancel while playing; re-applying Speakers is one batch
   - [x] S53 `e38/by-ear-routed-trims` (needs-owner; G202, G231): by-ear trims on a group of devices and with an active crossover
-  - [x] S54 `e38/routed-stage-order` (needs-owner; G233, G235): a crossover output with a speaker or sub delay still starts; by-ear trims are undone on the lanes they were made on
+  - [x] S54 `e38/routed-stage-order` (needs-owner; G233, G235): a crossover output with a speaker or sub delay still starts; Cancel of a wide crossover puts its by-ear trims back
   - I13 Dashboard events banner (owner, 12 Dec 2026; `docs/epics/E38.md`)
     - [x] S26 `e38/dashboard-events-dismiss` (low-risk): the "events in the last day" banner can be dismissed until a newer event arrives; action banners unchanged
   - I10 Compressor Mix, upward compression and Expander presets (owner admitted, 8 Dec 2026; `docs/epics/E38.md` I10)
@@ -846,7 +846,7 @@ ANC and MIMO only on shared clocks. Flag `e39.multi-dac`, graduated in S8, remov
 - [~] S6a `e39/group-offset-estimate` (needs-owner): core clock ABI v5 stamp windows and `n60_clock_offset_estimate`; the start estimate feeds DeviceLatencyCompensation; startBaselines with 0.1 ms warn and 1 ms stop; OutputGroupOffsetStatus; Devices delay column. Built (PR pending); wiring slice: S8 (Dashboard warning, end-to-end test)
 - [~] S6b `e39/group-measurement-core` (needs-owner): measurement and correction through the group (G11, G29); built dark behind `e39.multi-dac`, S8 graduates it
 - [~] S6c part 1 `e39/group-measurement-callers` (needs-owner): Lab, optimizer, Quiet Zone survey and way measurer on a group; active speakers; G21, G22, G24 to G26, G47 to G49, G51; behind `e39.multi-dac`, S8 graduates it
-- [ ] S6c part 2 `e39/group-measurement-rest` (needs-owner; after S6i, before S8): LFE lane numbering, alignment and bass revert, group undo; G23, G27, G46, G50, G52, G55, G58, G119, G121 to G126 (`docs/epics/E39.md`)
+- [~] S6c part 2 `e39/group-measurement-rest` (needs-owner; after S6i, before S8): LFE lane numbering, alignment and bass revert, group undo; G23, G27, G46, G50, G52, G55, G58, G119, G121 to G126 (`docs/epics/E39.md`). Built; behind `e39.multi-dac`, S8 graduates it
 - [x] S6d `e39/stored-crossover` (needs-owner, outside the flag; Q14): the active crossover is saved with the Playback System and restored at launch and on a switch (G44, single DAC too)
 - [x] S6e `e39/setup-change-model` (low-risk): one value for a DAC setup and one pure check of a change
 - [~] S6f `e39/setup-change-commit` (needs-owner): one commit and one restore; launch, system switch and snapshots for groups (G35, G36, G40, G41). All three parts built; wiring slices: S6g and S6h (page callers)

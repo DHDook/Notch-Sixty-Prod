@@ -134,18 +134,10 @@ extension SystemSetupFlowModel {
         return updated
     }
 
-    func restoreByEarRoutingTrims(_ trims: [SystemSetupByEarTrim], layout: OutputProgramLayout) throws {
+    func restoreByEarRoutingTrims(_ trims: [SystemSetupByEarTrim]) throws {
         guard let routing = playingRouting else { return }
-        let updated = Self.undoingByEarRoutingTrims(routing, layout: layout, trims: trims)
+        let updated = Self.undoingByEarRoutingTrims(routing, layout: engine.routedProgramLayout, trims: trims)
         if updated != routing { try profiles.replaceSelectedSystemSpeakerRouting(updated) }
-    }
-
-    /// The layout the run's routing is numbered by: the wider of the one that plays and the run's own, so that a retry
-    /// after the earlier profile is back still finds every lane. Layouts share their lanes' roles up to the shorter one.
-    var byEarRunLayout: OutputProgramLayout {
-        let playing = engine.routedProgramLayout
-        guard let own = flow.choices.arrangement?.layout, own.roles.count > playing.roles.count else { return playing }
-        return own
     }
 
     /// Which driver of its speaker a way is, whatever it is wired to or wherever it is crossed over.

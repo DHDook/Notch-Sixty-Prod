@@ -360,7 +360,7 @@ final class QuietZoneFeedForwardSurveyController: ObservableObject {
                             try current.start()
                             self.leakageTransport = current
                         }
-                        let capture = try await self.pollLeakage(current, repeatIndex: index)
+                        let capture = try await self.pollLeakage(current, repeatIndex: index, input: seat.device)
                         self.activity = .analyzing
                         let analysis = try await self.analysisOperation(capture, plan, nil)
                         lefts.append(analysis.left.impulseResponse)
@@ -445,7 +445,7 @@ final class QuietZoneFeedForwardSurveyController: ObservableObject {
             task = Task { [weak self] in
                 guard let self else { return }
                 do {
-                    let capture = try await self.pollLeakage(transport, repeatIndex: 0)
+                    let capture = try await self.pollLeakage(transport, repeatIndex: 0, input: seat.device)
                     self.activity = .analyzing
                     let analysis = try await self.analysisOperation(capture, plan, nil)
                     let rate = analysis.sampleRate
@@ -499,11 +499,13 @@ final class QuietZoneFeedForwardSurveyController: ObservableObject {
         device: AudioInputDevice, errorChannel: Int, referenceChannel: Int
     ) async {
         do {
+            let watch = calibration.watchSweep(route: nil, output: nil, inputs: [device])
             while true {
                 try await Task.sleep(nanoseconds: Self.pollNanoseconds)
                 let progress = try await Task.detached(priority: .userInitiated) { try run.pump() }.value
                 activity = .surveying(progress: progress)
                 if progress >= 1 { break }
+                if let reason = watch.interruption(cursor: UInt64(max(0, progress) * 1e9)) { throw reason }
             }
             let result = run.finish()
             self.run = nil
@@ -542,8 +544,11 @@ final class QuietZoneFeedForwardSurveyController: ObservableObject {
     }
 
     private func pollLeakage(
-        _ transport: any RoomCorrectionCalibrationTransporting, repeatIndex: Int
+        _ transport: any RoomCorrectionCalibrationTransporting, repeatIndex: Int, input: AudioInputDevice
     ) async throws -> RoomCorrectionCalibrationCapture {
+        let engine = quietZone.engine
+        let watch = calibration.watchSweep(
+            route: try engine.measurementRoutePlan(), output: engine.measurementOutputDevice, inputs: [input])
         while true {
             try await Task.sleep(nanoseconds: Self.pollNanoseconds)
             guard let snapshot = transport.snapshot() else { throw QuietZoneFeedForwardSurveyError.captureFault }
@@ -554,6 +559,7 @@ final class QuietZoneFeedForwardSurveyController: ObservableObject {
                 )
             }
             if snapshot.complete { break }
+            if let reason = watch.interruption(cursor: UInt64(snapshot.frameCursor)) { throw reason }
         }
         let capture = try transport.finishAndMaterialize()
         leakageTransport = nil
@@ -665,6 +671,7 @@ extension QuietZoneFeedForwardSurveyController {
             correction: correction, sampleRate: program.sampleRate)
         try transport.start()
         multibusTransport = transport
+        let watch = calibration.watchSweep(route: route.plan, output: engine.measurementOutputDevice, inputs: [input])
         while true {
             try await Task.sleep(nanoseconds: Self.pollNanoseconds)
             guard let snapshot = transport.snapshot() else { throw QuietZoneFeedForwardSurveyError.captureFault }
@@ -672,6 +679,7 @@ extension QuietZoneFeedForwardSurveyController {
                 activity = progress(min(Double(snapshot.frameCursor) / Double(snapshot.totalFrameCount), 1))
             }
             if snapshot.complete { break }
+            if let reason = watch.interruption(cursor: UInt64(snapshot.frameCursor)) { throw reason }
         }
         var capture = try transport.finishAndMaterialize()
         multibusTransport = nil

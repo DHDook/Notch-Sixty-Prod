@@ -224,6 +224,9 @@ final class CalibrationSeatMeasurer: SystemSetupSeatMeasuring {
             let take = try await MultiMicMeasurementRunner.captureTake(
                 plan: plan, timeoutSeconds: timeout, pollSeconds: pollSeconds,
                 dropouts: calibration.microphone.dropoutWatcher,
+                sweepWatch: calibration.microphone.watchSweep(
+                    route: pass.routePlan, output: calibration.engine.measurementOutputDevice,
+                    inputs: plan.seats.map(\.device)),
                 // E39 S6b: behind a timing chirp the offset comes out after the alignment, so the chirp stays in its slot.
                 makeTransport: timing == nil ? pass.markingOffset(transport(pass)) : transport(pass))
             captures = take.captures

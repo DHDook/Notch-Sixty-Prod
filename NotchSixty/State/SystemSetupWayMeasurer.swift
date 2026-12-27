@@ -129,6 +129,9 @@ extension CalibrationSeatMeasurer {
             let take = try await MultiMicMeasurementRunner.captureTake(
                 plan: plan, timeoutSeconds: timeout, pollSeconds: pollSeconds,
                 dropouts: calibration.microphone.dropoutWatcher,
+                sweepWatch: calibration.microphone.watchSweep(
+                    route: acquisition.binding.carrierRoutePlan, output: calibration.engine.measurementOutputDevice,
+                    inputs: inputs.map(\.device)),
                 makeTransport: calibration.offset(
                     of: acquisition.binding.physicalOutputChannelIndex, routePlan: acquisition.binding.carrierRoutePlan,
                     sampleRate: program.sampleRate, forDesign: false  // the way's own EQ is already in this sweep
