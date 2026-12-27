@@ -131,7 +131,7 @@ final class OutputBufferSizeTests: XCTestCase {
 
     @MainActor
     func testPreferencePersistsAndResets() throws {
-        let name = "OutputBufferSizeTests.\(UUID().uuidString)"
+        let name = testSuiteName("OutputBufferSizeTests.\(UUID().uuidString)")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         let hal = FakeHAL()
@@ -150,7 +150,7 @@ final class OutputBufferSizeTests: XCTestCase {
 
     @MainActor
     func testCardFitsAtBothScreenSizes() throws {
-        let name = "OutputBufferSizeTests.\(UUID().uuidString)"
+        let name = testSuiteName("OutputBufferSizeTests.\(UUID().uuidString)")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         let card = OutputBufferSettingsCard(

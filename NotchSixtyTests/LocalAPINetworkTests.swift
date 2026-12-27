@@ -371,11 +371,11 @@ final class LocalAPINetworkTests: XCTestCase {
     private func controller(
         lan: Bool = false, api: Bool = true, store: InMemoryLocalAPICertificateStore = InMemoryLocalAPICertificateStore()
     ) -> LocalAPIController {
-        let defaults = UserDefaults(suiteName: "LocalAPINetworkTests-\(UUID().uuidString)")!
+        let defaults = UserDefaults(suiteName: testSuiteName("LocalAPINetworkTests-\(UUID().uuidString)"))!
         defaults.set(api, forKey: LocalAPIController.enabledKey)
         defaults.set(lan, forKey: LocalAPIController.lanEnabledKey)
         let flagSet = FeatureFlags(
-            defaults: UserDefaults(suiteName: "LocalAPINetworkTests-\(UUID().uuidString)")!, policy: .launchArgumentOnly,
+            defaults: UserDefaults(suiteName: testSuiteName("LocalAPINetworkTests-\(UUID().uuidString)"))!, policy: .launchArgumentOnly,
             arguments: ["-NotchSixtyFeatures", "e16.local-api"], environment: [:])
         let service = ControlService(host: ControlServiceTests.FakeHost(), isEnabled: { true })
         return LocalAPIController(

@@ -153,7 +153,7 @@ final class IdleRenderWiringTests: XCTestCase {
         XCTAssertTrue(FeatureFlag.all.contains(.idleRender))
         XCTAssertTrue(FeatureFlag.idleRender.graduated)
         XCTAssertTrue(FeatureFlag.idleRender.resolvedDefault)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "IdleRenderWiring-\(UUID().uuidString)"))
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: testSuiteName("IdleRenderWiring-\(UUID().uuidString)")))
         let on = FeatureFlags(defaults: defaults, policy: .launchArgumentOnly,
                               arguments: ["App"], environment: [:])
         IdleRenderPolicy.refresh(on)

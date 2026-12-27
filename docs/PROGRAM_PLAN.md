@@ -164,7 +164,6 @@ stopping slice work (a benchmark link error, a Linux `test_fpenv` crash, an LLVM
 - [x] `e1/split-macos-full` (needs-owner: workflows; owner approved 23 Dec 2026): the one `macos-full` job passed GitHub's 6 h limit; it is now four parallel `xcode-27` jobs (Debug tests, flags-off tests, C harnesses, Release build and benchmarks); a newer full run on a PR cancels the older one (G16)
 - [ ] (G17) Check whether a run skipped by a later non-`full-ci` label hides the real full run in `gh pr checks`; if so, make merge-on-green read the full run itself
 - [ ] (G15) First green nightly after the split: check the four job times against their limits, that the benchmark gate still passes on a fresh runner, and that PR checks are not left queuing for macOS runners
-- [ ] `e1/test-suite-files` (G19): tests' preferences suites are kept in the temporary directory, so test runs add nothing to `~/Library/Preferences`
 
 ### E2 macOS 26 support
 

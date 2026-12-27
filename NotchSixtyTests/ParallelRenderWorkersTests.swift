@@ -87,7 +87,7 @@ final class ParallelRenderWorkersTests: XCTestCase {
     @MainActor func testGraduatedFlagStartsWorkersAtLaunchAndLaunchArgumentSwitchesThemOff() throws {
         try XCTSkipIf(ProcessInfo.processInfo.activeProcessorCount < 2, "needs a second core")
         defer { ParallelRenderPolicy.setEnabledForTesting(false) }
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "E20ShipTests-\(UUID().uuidString)"))
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: testSuiteName("E20ShipTests-\(UUID().uuidString)")))
         let release = FeatureFlags(defaults: defaults, policy: .launchArgumentOnly, arguments: ["App"], environment: [:])
         ParallelRenderPolicy.setEnabledForTesting(false)
         ParallelRenderPolicy.refresh(release)

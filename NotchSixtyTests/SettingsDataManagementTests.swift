@@ -8,12 +8,12 @@ import XCTest
 final class SettingsDataManagementTests: XCTestCase {
     private var root: URL!
     private var defaults: UserDefaults!
-    private var suite = ""
+    private var suite = testSuiteName("")
     private var clock = Date(timeIntervalSince1970: 1_799_971_200 + 43_200)
 
     override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        suite = "SettingsDataManagementTests.\(UUID().uuidString)"
+        suite = testSuiteName("SettingsDataManagementTests.\(UUID().uuidString)")
         defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
     }
 

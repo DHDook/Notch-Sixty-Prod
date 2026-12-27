@@ -358,7 +358,7 @@ final class ProductionInformationArchitectureTests: XCTestCase {
 
     @MainActor
     func testVolumePopupPreferencesPersistAcrossLaunchesAndBackups() throws {
-        let suite = "NotchSixty-VolumePopup-\(UUID().uuidString)"
+        let suite = testSuiteName("NotchSixty-VolumePopup-\(UUID().uuidString)")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 

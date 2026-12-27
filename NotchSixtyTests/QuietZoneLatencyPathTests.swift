@@ -104,7 +104,7 @@ final class QuietZoneLatencyPathTests: XCTestCase {
     }
 
     func testStorePersistsPerInterfaceRateAndBuffer() throws {
-        let suite = "QuietZoneLatencyPathTests.\(UUID().uuidString)"
+        let suite = testSuiteName("QuietZoneLatencyPathTests.\(UUID().uuidString)")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
@@ -124,7 +124,7 @@ final class QuietZoneLatencyPathTests: XCTestCase {
     }
 
     func testSupportedHardwareLookupFallsBackToNotYetMeasured() throws {
-        let suite = "QuietZoneLatencyPathTests.\(UUID().uuidString)"
+        let suite = testSuiteName("QuietZoneLatencyPathTests.\(UUID().uuidString)")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = QuietZoneMeasuredLatencyStore(defaults: defaults)

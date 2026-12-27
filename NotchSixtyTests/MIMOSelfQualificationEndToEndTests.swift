@@ -122,7 +122,7 @@ final class MIMOSelfQualificationEndToEndTests: XCTestCase {
     private func flags() -> FeatureFlags {
         // Production defaults: both flags are graduated, so nothing is passed on.
         FeatureFlags(
-            defaults: UserDefaults(suiteName: "MIMOSelfQualificationEndToEndTests.\(UUID().uuidString)") ?? .standard,
+            defaults: UserDefaults(suiteName: testSuiteName("MIMOSelfQualificationEndToEndTests.\(UUID().uuidString)")) ?? .standard,
             policy: .launchArgumentOnly, arguments: [])
     }
 
@@ -293,7 +293,7 @@ final class MIMOSelfQualificationEndToEndTests: XCTestCase {
 
     func testAFlagOffSetupKeepsToday() async throws {
         let f = FeatureFlags(
-            defaults: UserDefaults(suiteName: "MIMOSelfQualificationEndToEndTests.\(UUID().uuidString)") ?? .standard,
+            defaults: UserDefaults(suiteName: testSuiteName("MIMOSelfQualificationEndToEndTests.\(UUID().uuidString)")) ?? .standard,
             policy: .launchArgumentOnly, arguments: [FeatureFlags.launchArgument, "-\(FeatureFlag.selfQualification.id)"])
         XCTAssertFalse(f.isEnabled(.selfQualification), "a release user can switch the graduated flag off")
         XCTAssertTrue(f.isEnabled(.mimoTreatment))

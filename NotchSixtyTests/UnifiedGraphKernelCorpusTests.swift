@@ -16,7 +16,7 @@ final class UnifiedGraphKernelCorpusTests: XCTestCase {
     /// the output protection (`OutputProtectionTests` covers that), so it is switched off here and put back after.
     @MainActor override func setUp() async throws {
         E23Corpus.beginTest()
-        let suite = "G115-\(UUID().uuidString)"
+        let suite = testSuiteName("G115-\(UUID().uuidString)")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
         UnifiedGraphOutputProtection.refresh(FeatureFlags(

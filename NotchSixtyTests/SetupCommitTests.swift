@@ -626,7 +626,7 @@ final class SetupCommitTests: XCTestCase {
     /// G70, through the product's own restart: Stop pressed while the start prepares.
     func testAStopWhileTheProductPreparesItsRestartIsFinal() async throws {
         let app = try launch()
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "SetupCommitTests-\(UUID().uuidString)"))
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: testSuiteName("SetupCommitTests-\(UUID().uuidString)")))
         let product = ProductController(audioEngine: app.engine, processingOffSilenceDefaults: defaults)
         app.engine.restoreSpeakerRoutingConfiguration(Self.active)
         for viaCommit in [false, true] {
@@ -770,7 +770,7 @@ final class SetupCommitTests: XCTestCase {
     func testARefusedStartOfAChangeTakesALouderRestoredVolumeBack() async throws {
         for viaCommit in [false, true] {
             let (app, _) = try await playing(Self.rows[0])
-            let defaults = try XCTUnwrap(UserDefaults(suiteName: "SetupCommitTests-\(UUID().uuidString)"))
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: testSuiteName("SetupCommitTests-\(UUID().uuidString)")))
             let product = ProductController(audioEngine: app.engine, processingOffSilenceDefaults: defaults)
             app.engine.stop()
             let profiles = product.profiles

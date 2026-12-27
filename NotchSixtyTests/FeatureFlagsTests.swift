@@ -5,11 +5,11 @@ import XCTest
 final class FeatureFlagsTests: XCTestCase {
     private let draft = FeatureFlag(id: "unifiedGraph", title: "Unified graph", epic: "E6")
     private let onByDefault = FeatureFlag(id: "polish", title: "Polish", epic: "E5", defaultEnabled: true)
-    private var suiteName = ""
+    private var suiteName = testSuiteName("")
     private var defaults: UserDefaults!
 
     override func setUp() async throws {
-        suiteName = "FeatureFlagsTests.\(UUID().uuidString)"
+        suiteName = testSuiteName("FeatureFlagsTests.\(UUID().uuidString)")
         defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
     }
 
@@ -244,7 +244,7 @@ final class DesignLanguageFlagTests: XCTestCase {
         XCTAssertTrue(FeatureFlag.all.contains(.designLanguage))
         XCTAssertEqual(FeatureFlag.designLanguage.id, "e34.design-language")
         XCTAssertTrue(FeatureFlag.designLanguage.graduated)
-        let suite = "DesignLanguageFlagTests"
+        let suite = testSuiteName("DesignLanguageFlagTests")
         let defaults = UserDefaults(suiteName: suite)!
         defaults.removePersistentDomain(forName: suite)
         let release = FeatureFlags(known: FeatureFlag.all, defaults: defaults, policy: .launchArgumentOnly, arguments: [], environment: [:])

@@ -224,7 +224,7 @@ final class QuietZoneVirtualMicWiringTests: XCTestCase {
     }
 
     func testFlagIsGraduatedAndCanBeSwitchedOffAtLaunch() throws {
-        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let defaults = UserDefaults(suiteName: testSuiteName(UUID().uuidString))!
         XCTAssertTrue(FeatureFlag.virtualMicrophone.graduated)
         XCTAssertFalse(FeatureFlags(
             known: FeatureFlag.all, defaults: defaults, policy: .launchArgumentOnly,
@@ -234,7 +234,7 @@ final class QuietZoneVirtualMicWiringTests: XCTestCase {
     // MARK: E4 G19 / G20 / G21
 
     private func isolatedStore() -> QuietZoneSurveyStore {
-        QuietZoneSurveyStore(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        QuietZoneSurveyStore(defaults: UserDefaults(suiteName: testSuiteName(UUID().uuidString))!)
     }
 
     func testSurveyAndCameraPlacementSurviveARestartButSwitchesDoNotAtEightRates() throws {

@@ -33,10 +33,10 @@ final class ProcessingOffSilenceTests: XCTestCase {
     }
 
     private var defaults: UserDefaults!
-    private var suiteName = ""
+    private var suiteName = testSuiteName("")
 
     override func setUp() async throws {
-        suiteName = "ProcessingOffSilenceTests.\(UUID().uuidString)"
+        suiteName = testSuiteName("ProcessingOffSilenceTests.\(UUID().uuidString)")
         defaults = UserDefaults(suiteName: suiteName)
         defaults.set(true, forKey: PreferenceKeys.Application.systemAudioHasRun)
     }

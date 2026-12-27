@@ -154,7 +154,7 @@ final class ProgramSurroundTests: XCTestCase {
     }
 
     private func flags(on: Bool) throws -> FeatureFlags {
-        let suite = "E35S3p5-\(UUID().uuidString)"
+        let suite = testSuiteName("E35S3p5-\(UUID().uuidString)")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
         return FeatureFlags(

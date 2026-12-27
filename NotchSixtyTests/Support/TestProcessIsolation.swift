@@ -32,6 +32,7 @@ final class TestProcessIsolation: NSObject, XCTestObservation {
         ProductProcessEnvironment.preferences.removePersistentDomain(forName: name)
         CFPreferencesAppSynchronize(name as CFString)
         try? FileManager.default.removeItem(atPath: name + ".plist")
+        TestSuiteNames.removeAll()
     }
 
     /// Clears every stored preference of this process and re-reads the launch-time graph policies from the flags.

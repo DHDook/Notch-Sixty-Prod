@@ -5,11 +5,11 @@ import XCTest
 
 @MainActor
 final class SettingsTabsTests: XCTestCase {
-    private var suiteName = ""
+    private var suiteName = testSuiteName("")
     private var defaults: UserDefaults!
 
     override func setUp() async throws {
-        suiteName = "SettingsTabsTests.\(UUID().uuidString)"
+        suiteName = testSuiteName("SettingsTabsTests.\(UUID().uuidString)")
         defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
     }
 

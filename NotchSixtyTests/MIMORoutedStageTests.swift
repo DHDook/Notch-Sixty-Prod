@@ -149,7 +149,7 @@ final class MIMORoutedStageTests: XCTestCase {
 
     func testHeartbeatPostsOnEveryObserveWhileArmed() async throws {
         let flags = FeatureFlags(
-            defaults: UserDefaults(suiteName: "MIMORoutedStageTests.\(UUID().uuidString)") ?? .standard,
+            defaults: UserDefaults(suiteName: testSuiteName("MIMORoutedStageTests.\(UUID().uuidString)")) ?? .standard,
             policy: .launchArgumentOnly, arguments: [FeatureFlags.launchArgument, FeatureFlag.mimoTreatment.id])
         let treatment = MIMOGraphTreatment(flags: flags)
         var posted: [UnifiedGraphMIMOStage] = []

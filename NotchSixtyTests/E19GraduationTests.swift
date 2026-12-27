@@ -9,7 +9,7 @@ import XCTest
 final class E19GraduationTests: XCTestCase {
     private func release(_ arguments: [String] = []) -> FeatureFlags {
         FeatureFlags(
-            defaults: UserDefaults(suiteName: "E19GraduationTests.\(UUID().uuidString)") ?? .standard,
+            defaults: UserDefaults(suiteName: testSuiteName("E19GraduationTests.\(UUID().uuidString)")) ?? .standard,
             policy: .launchArgumentOnly, arguments: arguments)
     }
 

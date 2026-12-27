@@ -8,7 +8,7 @@ final class E9ShipTests: XCTestCase {
     private static let rates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]
 
     @MainActor private func store(_ arguments: [String]) throws -> FeatureFlags {
-        let suite = "E9Ship-\(UUID().uuidString)"
+        let suite = testSuiteName("E9Ship-\(UUID().uuidString)")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
         return FeatureFlags(known: FeatureFlag.all, defaults: defaults, policy: .launchArgumentOnly, arguments: arguments)

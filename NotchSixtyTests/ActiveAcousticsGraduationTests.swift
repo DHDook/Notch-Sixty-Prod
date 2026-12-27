@@ -46,7 +46,7 @@ extension ClassAEndToEndTests {
         XCTAssertTrue(FeatureFlag.all.contains(.activeAcousticsPage))
         XCTAssertTrue(FeatureFlag.activeAcousticsPage.graduated)
         XCTAssertTrue(FeatureFlag.activeAcousticsPage.resolvedDefault)
-        let defaults = UserDefaults(suiteName: "e12s22-\(UUID().uuidString)")!
+        let defaults = UserDefaults(suiteName: testSuiteName("e12s22-\(UUID().uuidString)"))!
         let on = FeatureFlags(known: FeatureFlag.all, defaults: defaults, policy: .launchArgumentOnly, arguments: [], environment: [:])
         XCTAssertTrue(on.isEnabled(.activeAcousticsPage), "available by default in a release build")
         let off = FeatureFlags(

@@ -28,7 +28,7 @@ final class EQProgramAnalyserTests: XCTestCase {
     }
 
     private func defaults() -> UserDefaults {
-        let suite = "EQProgramAnalyserTests.\(UUID().uuidString)"
+        let suite = testSuiteName("EQProgramAnalyserTests.\(UUID().uuidString)")
         let defaults = UserDefaults(suiteName: suite)!
         addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
         return defaults

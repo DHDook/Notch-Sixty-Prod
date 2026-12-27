@@ -11,7 +11,7 @@ final class SimpleModeRemovalTests: XCTestCase {
     private let sizes = [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)]
 
     private func suite() throws -> (UserDefaults, String) {
-        let name = "e38-i11-\(UUID().uuidString)"
+        let name = testSuiteName("e38-i11-\(UUID().uuidString)")
         return (try XCTUnwrap(UserDefaults(suiteName: name)), name)
     }
 

@@ -67,7 +67,7 @@ final class MIMOTreatmentControllerTests: XCTestCase {
 
     private func flags(on: Bool = true) -> FeatureFlags {
         FeatureFlags(
-            defaults: UserDefaults(suiteName: "MIMOTreatmentControllerTests.\(UUID().uuidString)") ?? .standard,
+            defaults: UserDefaults(suiteName: testSuiteName("MIMOTreatmentControllerTests.\(UUID().uuidString)")) ?? .standard,
             policy: .launchArgumentOnly,
             arguments: [FeatureFlags.launchArgument, (on ? "" : "-") + FeatureFlag.mimoTreatment.id])
     }

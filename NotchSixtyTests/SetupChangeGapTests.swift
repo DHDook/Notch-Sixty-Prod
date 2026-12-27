@@ -228,7 +228,7 @@ final class SetupChangeGapTests: XCTestCase {
     private var volumeStore: UserDefaultsMasterVolumeStore?
 
     private func storedVolumes() throws -> UserDefaultsMasterVolumeStore {
-        let suite = "SetupChangeGapTests-\(UUID().uuidString)"
+        let suite = testSuiteName("SetupChangeGapTests-\(UUID().uuidString)")
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
         return UserDefaultsMasterVolumeStore(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
     }
@@ -308,7 +308,7 @@ final class SetupChangeGapTests: XCTestCase {
     /// The product's own restart, when the start fails after it built its session: the teardown is part of the same gap.
     func testARestartThatFailsAfterItsSessionWasBuiltUnmutesTheDevice() async throws {
         let app = try launch()
-        let suite = "SetupChangeGapTests-\(UUID().uuidString)"
+        let suite = testSuiteName("SetupChangeGapTests-\(UUID().uuidString)")
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
         let product = ProductController(audioEngine: app.engine, processingOffSilenceDefaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
         app.engine.restoreSpeakerRoutingConfiguration(Self.active)
@@ -647,7 +647,7 @@ final class SetupChangeGapTests: XCTestCase {
         for multiDAC in [true, false] {
             flags.setEnabled(multiDAC, for: .multiDAC)
             let app = try launch()
-            let suite = "SetupChangeGapTests-\(UUID().uuidString)"
+            let suite = testSuiteName("SetupChangeGapTests-\(UUID().uuidString)")
             addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
             let product = ProductController(audioEngine: app.engine, processingOffSilenceDefaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
             app.engine.restoreSpeakerRoutingConfiguration(Self.active)
@@ -793,7 +793,7 @@ final class SetupChangeGapTests: XCTestCase {
     func testAStopDuringTheRestartIsFinalWithTheFlagOff() async throws {
         flags.setEnabled(false, for: .multiDAC)
         let app = try launch()
-        let suite = "SetupChangeGapTests-\(UUID().uuidString)"
+        let suite = testSuiteName("SetupChangeGapTests-\(UUID().uuidString)")
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
         let product = ProductController(audioEngine: app.engine, processingOffSilenceDefaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
         app.engine.restoreSpeakerRoutingConfiguration(Self.active)
@@ -1468,7 +1468,7 @@ final class SetupChangeGapTests: XCTestCase {
             let hardware = try await crash()
             let app = try launch(on: hardware, recordsMutes: false)
             app.engine.recovery.muteRecords = SetupMuteRecordStore(url: muteRecords)
-            let suite = "SetupChangeGapTests-\(UUID().uuidString)"
+            let suite = testSuiteName("SetupChangeGapTests-\(UUID().uuidString)")
             let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
             defaults.set(true, forKey: PreferenceKeys.Application.systemAudioHasRun)
             addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
@@ -1506,7 +1506,7 @@ final class SetupChangeGapTests: XCTestCase {
         try? FileManager.default.removeItem(at: store)
         let app = try launch(devices: ["dac", "other"], on: hardware, recordsMutes: false)
         app.engine.recovery.muteRecords = SetupMuteRecordStore(url: muteRecords)
-        let suite = "SetupChangeGapTests-\(UUID().uuidString)"
+        let suite = testSuiteName("SetupChangeGapTests-\(UUID().uuidString)")
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
         let product = ProductController(audioEngine: app.engine, processingOffSilenceDefaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
         product.startsSilentAtLaunch = false

@@ -20,7 +20,7 @@ final class BlindFilesHistoryTests: XCTestCase {
     }
 
     private func defaultsSuite() -> UserDefaults {
-        let name = "blind-files-\(UUID().uuidString)"
+        let name = testSuiteName("blind-files-\(UUID().uuidString)")
         let d = UserDefaults(suiteName: name)!
         addTeardownBlock { d.removePersistentDomain(forName: name) }
         return d

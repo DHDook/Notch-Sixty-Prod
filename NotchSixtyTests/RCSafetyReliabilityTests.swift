@@ -62,7 +62,7 @@ final class RCSafetyReliabilityTests: XCTestCase {
     }
 
     func testUserDefaultsStoreUsesSafeFirstUseLevelAndRoundTrips() throws {
-        let suite = "com.dhdook.NotchSixty.tests.\(UUID().uuidString)"
+        let suite = testSuiteName("com.dhdook.NotchSixty.tests.\(UUID().uuidString)")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = UserDefaultsMasterVolumeStore(defaults: defaults)
@@ -94,7 +94,7 @@ final class RCSafetyReliabilityTests: XCTestCase {
     /// nothing plays louder; entries saved under the loudness taper are read
     /// as they are.
     func testUserDefaultsStoreConvertsCubicTaperLevelsAtTheSameDecibels() throws {
-        let suite = "com.dhdook.NotchSixty.tests.\(UUID().uuidString)"
+        let suite = testSuiteName("com.dhdook.NotchSixty.tests.\(UUID().uuidString)")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(
@@ -632,7 +632,7 @@ final class RCSafetyReliabilityTests: XCTestCase {
             "an audition in progress keeps its controls so it can be exited"
         )
 
-        let suite = "NotchSixty-AB-\(UUID().uuidString)"
+        let suite = testSuiteName("NotchSixty-AB-\(UUID().uuidString)")
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         XCTAssertFalse(defaults.bool(forKey: ProductionProfileToolbarPolicy.abComparisonEnabledKey))

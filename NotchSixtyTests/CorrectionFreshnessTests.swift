@@ -95,7 +95,7 @@ final class CorrectionFreshnessTests: XCTestCase {
     }
 
     func testSettingReadsOnlyTheOfferedChoicesAndDefaultsOff() {
-        let defaults = UserDefaults(suiteName: "E30S3-\(UUID().uuidString)")!
+        let defaults = UserDefaults(suiteName: testSuiteName("E30S3-\(UUID().uuidString)"))!
         XCTAssertEqual(CorrectionFreshnessSettings.months(defaults), 0)
         for m in [3, 6, 12] {
             defaults.set(m, forKey: CorrectionFreshnessSettings.defaultsKey)

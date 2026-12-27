@@ -10,10 +10,10 @@ final class E30ShipTests: XCTestCase {
     private static let sizes = [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)]
     private static let rates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]
     private let flags = FeatureFlags()
-    private var suite = "", defaults = ProductProcessEnvironment.preferences
+    private var suite = testSuiteName(""), defaults = ProductProcessEnvironment.preferences
 
     override func setUp() async throws {
-        suite = "E30ShipTests-\(UUID().uuidString)"
+        suite = testSuiteName("E30ShipTests-\(UUID().uuidString)")
         defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
     }
 

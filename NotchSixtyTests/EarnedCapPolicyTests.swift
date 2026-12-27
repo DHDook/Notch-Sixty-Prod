@@ -4,11 +4,11 @@ import XCTest
 /// E4 S20: the earned anti-noise cap. Pure control plane: no audio, no engine.
 @MainActor
 final class EarnedCapPolicyTests: XCTestCase {
-    private var suiteName = ""
+    private var suiteName = testSuiteName("")
     private var defaults: UserDefaults!
 
     override func setUp() async throws {
-        suiteName = "EarnedCapTests.\(UUID().uuidString)"
+        suiteName = testSuiteName("EarnedCapTests.\(UUID().uuidString)")
         defaults = UserDefaults(suiteName: suiteName)
     }
 
@@ -162,7 +162,7 @@ final class EarnedCapPolicyTests: XCTestCase {
 
 final class EarnedCapStoreTests: XCTestCase {
     func testRoundTripLRUBoundAndCorruptBlob() {
-        let name = "EarnedCapStoreTests.\(UUID().uuidString)"
+        let name = testSuiteName("EarnedCapStoreTests.\(UUID().uuidString)")
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let store = EarnedCapStore(defaults: defaults)

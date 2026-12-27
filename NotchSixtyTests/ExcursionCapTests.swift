@@ -164,7 +164,7 @@ final class ExcursionCapTests: XCTestCase {
     // MARK: Policy interplay
 
     func testThermalHoldPausesTheEarnedTimerWithoutResettingIt() {
-        let suite = "ExcursionCapTests.\(UUID().uuidString)"
+        let suite = testSuiteName("ExcursionCapTests.\(UUID().uuidString)")
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let p = EarnedCapPolicy(store: EarnedCapStore(defaults: defaults))
@@ -187,7 +187,7 @@ final class ExcursionCapTests: XCTestCase {
     }
 
     func testEffectiveCapIsLoweredByTheHoldOnly() {
-        let suite = "ExcursionCapTests.\(UUID().uuidString)"
+        let suite = testSuiteName("ExcursionCapTests.\(UUID().uuidString)")
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let p = EarnedCapPolicy(store: EarnedCapStore(defaults: defaults))

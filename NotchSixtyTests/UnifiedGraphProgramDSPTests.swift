@@ -10,7 +10,7 @@ final class UnifiedGraphProgramDSPTests: XCTestCase {
     @MainActor override func setUp() async throws {
         try await super.setUp()
         let off = FeatureFlags(
-            defaults: try XCTUnwrap(UserDefaults(suiteName: "UGPDSP-\(UUID().uuidString)")), policy: .launchArgumentOnly,
+            defaults: try XCTUnwrap(UserDefaults(suiteName: testSuiteName("UGPDSP-\(UUID().uuidString)"))), policy: .launchArgumentOnly,
             arguments: ["App", "-NotchSixtyFeatures", "-e9.output-protection"], environment: [:])
         UnifiedGraphOutputProtection.refresh(off)
     }
@@ -552,7 +552,7 @@ extension UnifiedGraphProgramDSPTests {
     }
 
     @MainActor private func longFlags(on: Bool) throws -> FeatureFlags {
-        let suite = "E9LongFIR-\(UUID().uuidString)"
+        let suite = testSuiteName("E9LongFIR-\(UUID().uuidString)")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
         return FeatureFlags(
@@ -563,7 +563,7 @@ extension UnifiedGraphProgramDSPTests {
     @MainActor func testLongFIRFlagSelectsTheScheme() throws {
         XCTAssertTrue(FeatureFlag.all.contains(.longFIR))
         XCTAssertTrue(FeatureFlag.longFIR.graduated)
-        XCTAssertEqual(UnifiedGraphFIRScheme.scheme(for: FeatureFlags(known: FeatureFlag.all, defaults: try XCTUnwrap(UserDefaults(suiteName: "E9LongFIRDefault-\(UUID().uuidString)")), policy: .launchArgumentOnly, arguments: [])), UnifiedGraphFIRScheme.nonUniform, "graduated: on by default")
+        XCTAssertEqual(UnifiedGraphFIRScheme.scheme(for: FeatureFlags(known: FeatureFlag.all, defaults: try XCTUnwrap(UserDefaults(suiteName: testSuiteName("E9LongFIRDefault-\(UUID().uuidString)"))), policy: .launchArgumentOnly, arguments: [])), UnifiedGraphFIRScheme.nonUniform, "graduated: on by default")
         XCTAssertEqual(UnifiedGraphFIRScheme.scheme(for: try longFlags(on: false)), UnifiedGraphFIRScheme.uniform)
         XCTAssertEqual(UnifiedGraphFIRScheme.scheme(for: try longFlags(on: true)), UnifiedGraphFIRScheme.nonUniform)
         XCTAssertEqual(UnifiedGraphFIRScheme.maxTaps(0), 32_768)

@@ -139,7 +139,7 @@ final class OutputFollowCoordinatorTests: XCTestCase {
 
     private func rig(flag: Bool = true, blocks: @escaping () -> Set<OutputFollowBlock> = { [] }) -> Rig {
         let log = Log()
-        let suite = "e15.s3.\(UUID().uuidString)"
+        let suite = testSuiteName("e15.s3.\(UUID().uuidString)")
         suites.append(suite)
         let defaults = UserDefaults(suiteName: suite)!
         let source = FakeSource()

@@ -8,7 +8,7 @@ final class UpmixBuilderTests: XCTestCase {
     @MainActor override func setUp() async throws {
         try await super.setUp()
         let off = FeatureFlags(
-            defaults: try XCTUnwrap(UserDefaults(suiteName: "UPMIX-\(UUID().uuidString)")), policy: .launchArgumentOnly,
+            defaults: try XCTUnwrap(UserDefaults(suiteName: testSuiteName("UPMIX-\(UUID().uuidString)"))), policy: .launchArgumentOnly,
             arguments: ["App", "-NotchSixtyFeatures", "-e9.output-protection"], environment: [:])
         UnifiedGraphOutputProtection.refresh(off)
     }
@@ -203,7 +203,7 @@ final class UpmixBuilderTests: XCTestCase {
         XCTAssertTrue(FeatureFlag.upmixer.graduated)
         XCTAssertTrue(FeatureFlag.upmixer.resolvedDefault)
         XCTAssertEqual(FeatureFlag.upmixer.id, "e14.upmixer")
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "UPMIX-flag-\(UUID().uuidString)"))
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: testSuiteName("UPMIX-flag-\(UUID().uuidString)")))
         let plain = FeatureFlags(defaults: defaults, policy: .launchArgumentOnly, arguments: ["App"], environment: [:])
         XCTAssertTrue(plain.isEnabled(.upmixer))
         let off = FeatureFlags(defaults: defaults, policy: .launchArgumentOnly,

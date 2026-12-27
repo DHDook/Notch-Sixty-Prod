@@ -180,7 +180,7 @@ final class SpectrumDisplayProcessorTests: XCTestCase {
 
     @MainActor
     func testReferenceNeverChangesAndFreezeHoldsTheDisplay() {
-        let suite = "spectrum.test.\(UUID().uuidString)"
+        let suite = testSuiteName("spectrum.test.\(UUID().uuidString)")
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let model = SpectrumDisplayModel(defaults: defaults)
@@ -213,7 +213,7 @@ final class SpectrumDisplayProcessorTests: XCTestCase {
 
     @MainActor
     func testOptionsPersistAcrossModels() {
-        let suite = "spectrum.test.\(UUID().uuidString)"
+        let suite = testSuiteName("spectrum.test.\(UUID().uuidString)")
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         XCTAssertEqual(SpectrumDisplayOptions.load(from: defaults), SpectrumDisplayOptions())
