@@ -14,7 +14,7 @@ enum QuitVolumeWarning {
     static func message(for engine: AudioIOEngine) -> String? {
         guard engine.quitEndsAttenuation else { return nil }
         let name = engine.selectedOutputDevice?.name ?? "The output"
-        return engine.volumeLockReason == nil
+        return engine.softwareVolumeVerdict.isSafe
             ? "\(name) is turned down only by Notch Sixty. After you quit, anything that plays to it directly is at full level. "
                 + "Turn it down on the DAC or amplifier first."
             : "\(name) is turned down only by Notch Sixty, and macOS plays to it when Notch Sixty is not running. Sound that is "

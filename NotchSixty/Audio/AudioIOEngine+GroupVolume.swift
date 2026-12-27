@@ -3,7 +3,7 @@ import Foundation
 
 // E39 S8 (G145): a device group plays at the app's own volume and Mute. Its members' own volumes are left where they are.
 // While `groupVolumeUIDs` is set the selected output counts as having no volume of its own, so the slider, the keys, the
-// maximum level and the crash gate (E30) work on the gain every member plays at.
+// maximum level and the full-level warning (E30) work on the gain every member plays at.
 //
 // No level may jump up on the way in or out:
 //  - In, from a device's own volume: app volume starts at the group's stored level, or 100 %, which changes nothing.

@@ -92,6 +92,8 @@ struct DashboardInputs: Equatable {
 
     var lastError: String?
     var failsafeMessage: String?
+    /// E30: the software volume's full-level warning; nil when it does not apply or was dismissed.
+    var softwareVolumeWarning: String?
     var eventsInLastDay = 0
     /// E38 S26: when the newest event in the last day last happened, and the newest event the user dismissed from the
     /// events banner (seconds since 1970). The banner stays hidden until an event newer than the dismissed one arrives.
@@ -143,6 +145,8 @@ enum DashboardAttentionKind: String, Equatable {
     case routingUnconfirmed, waysMutedOrSoloed
     /// E23 S7c (E12 G69): the engine missed its deadline and optional stages were paused (or a treatment was stopped).
     case processingOverload
+    /// E30: macOS also plays to the output, and only the app turns it down. Informs; locks nothing.
+    case softwareVolume
     /// E37 G28: a satellite DAC's clock differs from the master by an implausible amount (wrong nominal rate).
     case implausibleClockDrift
 }
@@ -154,8 +158,8 @@ struct DashboardAttentionItem: Identifiable, Equatable {
     var buttonTitle: String
     var destination: DashboardDestination
     var isWarning: Bool
-    /// E38 S26: only the informational events summary can be dismissed; every other item needs action.
-    var isDismissible: Bool { kind == .sessionEvents }
+    /// E38 S26: the events summary can be dismissed, and (E30) the full-level warning; every other item needs action.
+    var isDismissible: Bool { kind == .sessionEvents || kind == .softwareVolume }
 }
 
 struct DashboardNowPlaying: Equatable {
@@ -212,6 +216,10 @@ enum DashboardModel {
                 kind: .activeSpeakerFailsafe, text: message, buttonTitle: "Open Speakers",
                 destination: .init(.speakers), isWarning: true))
         }
+        if let warning = i.softwareVolumeWarning {
+            items.append(.init(
+                kind: .softwareVolume, text: warning, buttonTitle: "", destination: .init(.speakers), isWarning: true))
+        }
         if i.lifecycle == .recoveringOutput {
             let name = i.outputName ?? "the output device"
             items.append(.init(
@@ -223,7 +231,8 @@ enum DashboardModel {
                 kind: .resumeSkipped, text: note, buttonTitle: "Open Speakers",
                 destination: .init(.speakers), isWarning: false))
         }
-        if let error = i.lastError, !error.isEmpty {
+        // E30: never a second banner with the words of one already shown.
+        if let error = i.lastError, !error.isEmpty, !items.contains(where: { $0.text == error }) {
             items.append(.init(
                 kind: .engineError, text: error, buttonTitle: "See Transport",
                 destination: .init(.meters, metersPage: .transport), isWarning: true))

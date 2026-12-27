@@ -3,20 +3,12 @@ import SwiftUI
 /// E30 S5: volume protection in the Settings window's Volume card. Shown only with `e30.everyday` on.
 struct VolumeSafetySettings: View {
     let engine: AudioIOEngine
-    /// Asks before full level; tests replace it.
-    var confirmFullLevel: () -> Bool = {
-        DesignDialogs.confirm(
-            title: "Play at full level?",
-            message: "Notch Sixty's volume goes to 0 dB at once. Turn the DAC or amplifier down first.",
-            buttons: ["Play at Full Level", "Cancel"]) == 0
-    }
     @State private var message: String?
     @Environment(\.undoManager) private var undoManager
     @State private var history = EditHistory<Choices>()
 
     /// G19: what undo covers here. Neither changes the volume upwards: a lower or restored limit only holds it down, and
-    /// taking a limit away leaves the volume where it is. "Play at Full Level" has no undo step on purpose: its redo would
-    /// go to 0 dB without the question.
+    /// taking a limit away leaves the volume where it is.
     struct Choices: Equatable, Sendable {
         var limitDB: Double?
         var remembersPerSystem: Bool
@@ -77,19 +69,13 @@ struct VolumeSafetySettings: View {
                 }))
             caption("Switching systems goes back to the volume you last used with that system on the same output.")
 
-            if let reason = engine.volumeLockReason {
-                Label("Volume locked", systemImage: "lock.fill").font(.headline)
-                caption(reason)
-                Button("Play at Full Level…") {
-                    if confirmFullLevel() { perform { try engine.playAtFullLevel() } }
-                }
-                .disabled(safety.limitDB != nil || engine.masterVolumeConfiguration.level == 1)
-                .help(safety.limitDB != nil ? "Turn the maximum level off first." : "Sets Notch Sixty's volume to 0 dB, for use with a DAC or amplifier volume.")
-            } else if engine.masterVolumeCapabilities.controlMode == .softwareDSP {
+            if engine.masterVolumeCapabilities.controlMode == .softwareDSP {
                 if let reason = safety.unknownFallbackReason {
                     caption(reason + " If that is this output, the sound gets much louder when Notch Sixty stops. Keep the DAC or amplifier volume at an everyday level.")
                 }
-                if !engine.usesAppVolumeForGroup {
+                if let warning = engine.softwareVolumeWarning {
+                    caption(warning)
+                } else if !engine.usesAppVolumeForGroup {
                     caption("This output has no volume control macOS can use, so Notch Sixty turns the sound down itself. If the DAC or amplifier has a volume knob, use it for everyday level: it still works when Notch Sixty is not running.")
                 }
             }

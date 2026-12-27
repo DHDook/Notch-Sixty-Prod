@@ -6,14 +6,13 @@ import Foundation
 // Two rules:
 //  - The limit. No level above it is ever published or written: slider, keys, remote, restores and profile switches all go
 //    through `applyMasterVolumeConfiguration`, and a device volume raised from outside is set back on its change event.
-//  - The crash gate. Software volume exists only while the app runs. On an output macOS also plays to by itself, the app
-//    stopping for any reason would bring the sound back at full level, so there the level is locked. It is held where it is
-//    and never moved to 0 dB by itself: that would be the very jump the gate prevents. Full level is the user's own action
-//    (`playAtFullLevel`), after a confirmation.
+//  - The warning. Software volume exists only while the app runs. On an output macOS also plays to by itself, the app
+//    stopping for any reason brings the sound back at full level, so the app says so (owner, 27 Dec 2026). Nothing is
+//    locked: the level moves as on any output, and it never moves by itself.
 extension AudioIOEngine {
     var volumeSafety: VolumeSafetyState { masterVolume.volumeSafety }
 
-    // MARK: - Crash gate
+    // MARK: - Full-level warning
 
     /// Every device the software volume attenuates: the selected output and whatever routing or a group adds to it.
     var softwareVolumeOutputUIDs: Set<String> {
@@ -33,29 +32,19 @@ extension AudioIOEngine {
         return .defaultOutputIsSoftwareVolumeDevice(uid: uid, name: outputDevices.first { $0.uid == uid }?.name ?? uid)
     }
 
-    /// Why the volume control is locked now; nil when it is not. Mute stays available.
-    var volumeLockReason: String? { ActiveSpeakerFailsafe.message(softwareVolumeVerdict, launch: false) }
+    /// What happens to the sound when the app stops, on such an output; nil elsewhere. It locks nothing.
+    var softwareVolumeWarning: String? { ActiveSpeakerFailsafe.message(softwareVolumeVerdict, launch: false) }
+
+    /// The output that warning is about: a dismissed warning comes back for another one.
+    var softwareVolumeWarningUID: String? {
+        guard case .defaultOutputIsSoftwareVolumeDevice(let uid, _) = softwareVolumeVerdict else { return nil }
+        return uid
+    }
 
     /// True while the software volume is turning the sound down: what the Quit question asks about.
     var quitEndsAttenuation: Bool {
         guard volumeSafety.isEnabled, transportSessionBuilt else { return false }
         return masterVolumeConfiguration.softwareGain(for: masterVolumeCapabilities) < 1
-    }
-
-    /// The user's confirmed choice to leave a locked volume at 0 dB. Never called by the app itself.
-    func playAtFullLevel() throws {
-        guard !softwareVolumeVerdict.isSafe else { return }
-        guard volumeSafety.limitDB == nil else { throw VolumeSafetyError.limitPreventsFullLevel }
-        var updated = masterVolumeConfiguration
-        updated.level = 1
-        try applyMasterVolumeConfiguration(updated, writeDevice: true, fullLevelConfirmed: true)
-    }
-
-    /// Runs when the macOS default output changed. The lock itself is computed, so only its message needs clearing; the
-    /// level is left exactly where it is, locked or not.
-    func defaultOutputChangedForVolumeSafety() {
-        guard volumeSafety.isEnabled, softwareVolumeVerdict.isSafe else { return }
-        clearVolumeSafetyMessage()
     }
 
     // MARK: - Limit
@@ -72,22 +61,13 @@ extension AudioIOEngine {
         return n60_measure_volume_limit_level(1, limit)
     }
 
-    /// The configuration that may be applied for a request: limited, and refused when it would move a locked volume. Under a
-    /// lock only the limit itself may still move the level, and only down.
-    func applyingVolumeSafety(
-        to requested: MasterVolumeConfiguration, fullLevelConfirmed: Bool
-    ) throws -> MasterVolumeConfiguration {
-        guard volumeSafety.isEnabled else { return requested }
+    /// The configuration that may be applied for a request: held under the maximum level.
+    func applyingVolumeSafety(to requested: MasterVolumeConfiguration) -> MasterVolumeConfiguration {
+        guard volumeSafety.isEnabled,
+              let cap = volumeLimitLevel(output: selectedOutputDevice, controlMode: masterVolumeCapabilities.controlMode)
+        else { return requested }
         var allowed = requested
-        let current = masterVolumeConfiguration.level
-        if let cap = volumeLimitLevel(output: selectedOutputDevice, controlMode: masterVolumeCapabilities.controlMode) {
-            allowed.level = min(allowed.level, cap)
-            if allowed.level == cap, cap < current { return allowed }
-        }
-        if allowed.level != current, !fullLevelConfirmed, let reason = volumeLockReason {
-            volumeSafety.shownMessage = reason
-            throw VolumeSafetyError.locked(reason)
-        }
+        allowed.level = min(allowed.level, cap)
         return allowed
     }
 
@@ -97,7 +77,6 @@ extension AudioIOEngine {
         if let dB, !(dB.isFinite && VolumeSafetyState.limitRange.contains(dB)) { throw VolumeSafetyError.invalidLimit }
         connectVolumeSafetyStore()
         let tighter = dB.map { $0 < (volumeSafety.limitDB ?? .infinity) } ?? false
-        if tighter, let reason = volumeLockReason { throw VolumeSafetyError.limitNeedsUnlock(reason) }
         volumeSafety.setLimit(dB)
         guard tighter else { return }
         askReturnAgain(of: selectedOutputDevice?.uid)
@@ -240,12 +219,12 @@ extension AudioIOEngine {
         if let store = masterVolumeStore as? VolumeSafetyPersisting { volumeSafety.connect(store) }
     }
 
-    /// Before the first volume of an output is read, so the limit and the lock hold from the first sync at launch.
+    /// Before the first volume of an output is read, so the limit holds from the first sync at launch.
     func prepareVolumeSafety() {
         guard volumeSafety.isEnabled else { return }
         connectVolumeSafetyStore()
         volumeSafety.refreshSystemOutputs(playing: softwareVolumeOutputUIDs)
-        volumeSafety.followDefaultOutput(playing: { [weak self] in self?.softwareVolumeOutputUIDs ?? [] }) { [weak self] in self?.defaultOutputChangedForVolumeSafety() }
+        volumeSafety.followDefaultOutput(playing: { [weak self] in self?.softwareVolumeOutputUIDs ?? [] })
     }
 
     // MARK: - Volume per Playback System
@@ -287,11 +266,14 @@ extension AudioIOEngine {
         return outputDevices.filter { uids.contains($0.uid) && $0.uid != selectedOutputDevice?.uid }
     }
 
-    /// Plays at a remembered volume through the ordinary volume path (its fade, the limit, the lock). Does nothing for
-    /// another output or kind of volume control, or while locked. Returns true when the level changed.
+    /// Plays at a remembered volume through the ordinary volume path (its fade, the limit). Does nothing for
+    /// another output or kind of volume control, or for a louder software volume while Follow switches by itself (G58:
+    /// a change of output never raises it). Returns true when the level changed.
     func restoreSystemVolume(_ record: SystemVolumeRecord) throws -> Bool {
         guard record.isValid, let now = currentSystemVolume, now.outputUID == record.outputUID,
-              now.controlMode == record.controlMode, now.level != record.level, softwareVolumeVerdict.isSafe else { return false }
+              now.controlMode == record.controlMode, now.level != record.level,
+              !volumeSafety.isFollowingOutput || masterVolumeCapabilities.controlMode != .softwareDSP || record.level < now.level
+        else { return false }
         var updated = masterVolumeConfiguration
         updated.level = record.level
         try applyMasterVolumeConfiguration(updated, writeDevice: true)

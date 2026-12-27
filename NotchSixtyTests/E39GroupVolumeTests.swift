@@ -752,17 +752,20 @@ final class E39GroupVolumeTests: XCTestCase {
 
     // MARK: E30 volume safety on a group
 
-    func testAMemberThatIsAMacOSOutputLocksTheGroupVolume() async throws {
+    func testAMemberThatIsAMacOSOutputWarnsAndTheGroupVolumeStillMoves() async throws {
         try requireGraduated(.multiDAC)
         let rig = try await makeRig(stored: 0.5)
         rig.system.uid = "sat"
         await rig.engine.volumeSafety.monitor.refresh()
         rig.engine.setOutputGroup(Self.group)
         await rig.engine.volumeSafety.monitor.refresh()
-        XCTAssertNotNil(rig.engine.volumeLockReason)
-        XCTAssertEqual(rig.level, 0.5, "held, not moved to 0 dB")
-        XCTAssertThrowsError(try rig.engine.setMasterVolumeLevel(0.8))
-        XCTAssertEqual(rig.gain, Self.taper(0.5))
+        XCTAssertEqual(rig.engine.softwareVolumeWarningUID, "sat")
+        XCTAssertEqual(rig.level, 0.5, "not moved to 0 dB")
+        for level in [0.8, 0.3] {
+            try rig.engine.setMasterVolumeLevel(level)
+            XCTAssertEqual(rig.gain, Self.taper(level))
+        }
+        XCTAssertTrue(rig.volume.levelWrites.isEmpty, "the devices keep their own volume")
     }
 
     func testTheMaximumLevelHoldsForTheWholeGroup() async throws {

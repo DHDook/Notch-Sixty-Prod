@@ -24,17 +24,15 @@ extension AudioIOEngine {
         try session.publishDSPGraph(graph)
     }
 
-    /// `fullLevelConfirmed`: E30 S5, the user's own choice to leave a locked volume at 0 dB (`playAtFullLevel` only).
     func applyMasterVolumeConfiguration(
         _ requested: MasterVolumeConfiguration,
-        writeDevice: Bool,
-        fullLevelConfirmed: Bool = false
+        writeDevice: Bool
     ) throws {
         guard requested.level.isFinite,
               MasterVolumeConfiguration.levelRange.contains(requested.level) else {
             throw MasterVolumeConfigurationError.invalidLevel(requested.level)
         }
-        var configuration = try applyingVolumeSafety(to: requested, fullLevelConfirmed: fullLevelConfirmed)
+        var configuration = applyingVolumeSafety(to: requested)
         let levelChosen = requested.level != masterVolumeConfiguration.level
         var keepsRefusal = false
 

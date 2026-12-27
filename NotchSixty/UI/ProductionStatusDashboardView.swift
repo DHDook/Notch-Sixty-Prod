@@ -58,6 +58,7 @@ extension DashboardInputs {
         processingOff: ProcessingOffSilenceStatus? = nil,
         usesDecibels: Bool,
         eventsDismissedThrough: Double? = nil,
+        dismissedVolumeWarningUID: String? = nil,
         now: Date = Date()
     ) -> DashboardInputs {
         var i = DashboardInputs()
@@ -121,6 +122,7 @@ extension DashboardInputs {
         let rateExplained = FeatureFlags().isEnabled(.everyday) && rateModel.map { OutputRateChoiceModel.explainsLastError(of: engine, rateModel: $0) } == true
         i.lastError = rateExplained ? nil : engine.lastErrorDescription
         i.failsafeMessage = failsafeMessage
+        i.softwareVolumeWarning = engine.softwareVolumeWarningUID == dismissedVolumeWarningUID ? nil : engine.softwareVolumeWarning
         i.resumeNote = resumeNote
         i.overloadNotice = overloadNotice
         i.clockDriftAlarm = engine.clockDriftAlarm
@@ -168,6 +170,9 @@ struct ProductionStatusDashboardView: View {
     @AppStorage(PreferenceKeys.Application.dashboardEventsDismissedThrough,
         store: ProductProcessEnvironment.preferences)
     private var eventsDismissedThrough = 0.0
+    @AppStorage(PreferenceKeys.Application.softwareVolumeWarningDismissedUID,
+        store: ProductProcessEnvironment.preferences)
+    private var dismissedVolumeWarningUID = ""
     @State private var telemetry = DashboardTelemetry()
     /// Shared by the Playback row and the attention list, so both go by one reading of the rate (E30 G40).
     @State private var rateModel = OutputSampleRatePickerModel()
@@ -181,7 +186,8 @@ struct ProductionStatusDashboardView: View {
             acousticsStatus: acoustics.lines(),
             processingOff: FeatureFlags().isEnabled(.silenceWhenOff) ? processingOff?.status : nil,
             usesDecibels: ApplicationVolumeStepResolution(storedValue: storedVolumeStepResolution)?.usesDecibels == true,
-            eventsDismissedThrough: eventsDismissedThrough > 0 ? eventsDismissedThrough : nil))
+            eventsDismissedThrough: eventsDismissedThrough > 0 ? eventsDismissedThrough : nil,
+            dismissedVolumeWarningUID: dismissedVolumeWarningUID))
     }
 
     var body: some View {
@@ -247,17 +253,22 @@ struct ProductionStatusDashboardView: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
+    @ViewBuilder
     private func attentionButton(_ item: DashboardAttentionItem) -> some View {
-        Button(item.buttonTitle) { go(item.destination) }.buttonStyle(.glass)
+        if !item.buttonTitle.isEmpty { Button(item.buttonTitle) { go(item.destination) }.buttonStyle(.glass) }
     }
 
-    /// E38 S26: closes the informational events banner until a newer event arrives.
+    /// E38 S26: closes the events banner until a newer event arrives; (E30) the full-level warning for this output.
     @ViewBuilder
     private func dismissButton(_ item: DashboardAttentionItem) -> some View {
         if item.isDismissible {
             Button {
-                let newest = history.eventsSince(Date().addingTimeInterval(-86_400)).map { $0.lastTime.timeIntervalSince1970 }.max()
-                eventsDismissedThrough = newest ?? Date().timeIntervalSince1970
+                if item.kind == .softwareVolume {
+                    dismissedVolumeWarningUID = engine.softwareVolumeWarningUID ?? ""
+                } else {
+                    let newest = history.eventsSince(Date().addingTimeInterval(-86_400)).map { $0.lastTime.timeIntervalSince1970 }.max()
+                    eventsDismissedThrough = newest ?? Date().timeIntervalSince1970
+                }
             } label: {
                 Image(systemName: "xmark")
             }

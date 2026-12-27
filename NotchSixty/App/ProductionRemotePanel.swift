@@ -216,8 +216,6 @@ struct ProductionRemotePanel: View {
             .buttonStyle(.glass)
             .accessibilityLabel(engine.masterVolumeConfiguration.muted ? "Unmute" : "Mute")
             Slider(value: volumePosition, in: MasterVolumeConfiguration.levelRange)
-                .disabled(engine.volumeLockReason != nil)
-                .help(engine.volumeLockReason ?? "")
                 .accessibilityLabel("Master volume")
                 .accessibilityValue(volumeReadout)
             Text(volumeReadout).monospacedDigit().foregroundStyle(.secondary)

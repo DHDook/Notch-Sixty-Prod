@@ -203,22 +203,78 @@ final class E30ShipTests: XCTestCase {
         }
     }
 
-    /// The software volume's warning: on the shipped Dashboard when macOS itself plays to the output, and nowhere otherwise.
-    func testTheLaunchWarningIsOnTheShippedDashboard() throws {
+    /// The software volume's warning: once on the shipped Dashboard when macOS itself plays to the output, also with the
+    /// same words as the engine's error, and nowhere otherwise.
+    func testExactlyOneVolumeWarningIsOnTheShippedDashboard() throws {
         try requireGraduated(.everyday, .dashboardRemote)
         for (system, warned) in [("dac", true), ("built-in", false)] {
             let engine = try makeEngine(systemOutput: system)
             let product = ProductController(audioEngine: engine)
+            let reason = engine.softwareVolumeWarning
+            XCTAssertEqual(reason != nil, warned, system)
+            if let reason { engine.setLastError(reason) }
             for size in Self.sizes {
                 let navigation = ProductionNavigation()
                 navigation.selection = .dashboard
                 let page = HostedPage(ProductionRootView(product: product, navigation: navigation), size: size)
                 page.settle()
-                let reason = engine.volumeLockReason
-                XCTAssertEqual(reason != nil, warned, system)
-                XCTAssertEqual(texts(page).contains { $0 == reason }, warned, "\(system): \(texts(page))")
+                XCTAssertEqual(texts(page).filter { $0 == reason }.count, warned ? 1 : 0, "\(system): \(texts(page))")
                 assertFits(page, size, "Dashboard with macOS on \(system)")
             }
+        }
+        var inputs = DashboardInputs()
+        inputs.softwareVolumeWarning = "w"
+        inputs.lastError = "w"
+        let items = DashboardModel.attention(inputs)
+        XCTAssertEqual(items.map(\.kind), [.softwareVolume])
+        XCTAssertTrue(items[0].isDismissible)
+        XCTAssertEqual(items[0].buttonTitle, "", "nothing to go and change")
+    }
+
+    /// A dismissed warning stays away for that output, on the Dashboard and on the other pages.
+    func testADismissedVolumeWarningStaysAway() throws {
+        try requireGraduated(.everyday, .dashboardRemote)
+        let key = PreferenceKeys.Application.softwareVolumeWarningDismissedUID
+        ProductProcessEnvironment.preferences.removeObject(forKey: key)
+        defer { ProductProcessEnvironment.preferences.removeObject(forKey: key) }
+        let engine = try makeEngine(systemOutput: "dac")
+        let warning = try XCTUnwrap(engine.softwareVolumeWarning)
+        func shown() -> Int {
+            let history = SessionEventHistory(store: nil)
+            let inputs = DashboardInputs.make(
+                engine: engine, profiles: ProductController(audioEngine: engine).profiles, history: history,
+                telemetry: DashboardTelemetry(), failsafeMessage: nil, usesDecibels: true,
+                dismissedVolumeWarningUID: ProductProcessEnvironment.preferences.string(forKey: key))
+            return DashboardModel.attention(inputs).filter { $0.text == warning }.count
+        }
+        XCTAssertEqual(shown(), 1)
+        let dashboard = HostedPage(
+            ProductionStatusDashboardView(
+                engine: engine, profiles: ProductController(audioEngine: engine).profiles, navigation: ProductionNavigation(),
+                failsafeMessage: nil, resume: ResumeProcessingCoordinator()),
+            size: Self.sizes[0])
+        dashboard.settle()
+        XCTAssertEqual(texts(dashboard).filter { $0 == warning }.count, 1)
+        // The cross has no title, so it is the one button on the warning's row.
+        let row = dashboard.frame(try XCTUnwrap(dashboard.selectableTexts.first { $0.text == warning }).view)
+        let crosses = dashboard.controls(of: .button).filter { abs(dashboard.frame($0.view).midY - row.midY) <= row.height }
+        XCTAssertEqual(crosses.count, 1, dashboard.outline)
+        (try XCTUnwrap(crosses.first?.view as? NSButton)).performClick(nil)
+        dashboard.settle()
+        XCTAssertEqual(ProductProcessEnvironment.preferences.string(forKey: key), "dac", "the cross dismisses it")
+        XCTAssertFalse(texts(dashboard).contains(warning))
+        ProductProcessEnvironment.preferences.set("another", forKey: key)
+        XCTAssertEqual(shown(), 1, "dismissed for another output only")
+        ProductProcessEnvironment.preferences.set("dac", forKey: key)
+        XCTAssertEqual(shown(), 0)
+        for section in [ProductionSection.dashboard, .equalizer] {
+            let navigation = ProductionNavigation()
+            navigation.selection = section
+            let page = HostedPage(
+                ProductionRootView(product: ProductController(audioEngine: engine), navigation: navigation),
+                size: Self.sizes[0])
+            page.settle()
+            XCTAssertFalse(texts(page).contains(warning), "\(section)")
         }
     }
 

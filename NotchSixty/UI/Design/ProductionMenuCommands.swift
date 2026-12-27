@@ -74,8 +74,6 @@ struct PlaybackMenuActions {
     var safeLaunchActive: () -> Bool = { false }
     /// E38 I6: false while processing is off with `e38.silence-when-off` on (`ProcessingOffPresentation`).
     var volumeControlsLive: () -> Bool = { true }
-    /// E30 S5: the crash gate holds the software volume; Mute stays available.
-    var volumeLocked: () -> Bool = { false }
 
     private var isActive: Bool {
         switch engine.lifecycleState {
@@ -93,9 +91,7 @@ struct PlaybackMenuActions {
             return isActive || engine.lifecycleState == .failed
         case .toggleBypass, .toggleBeforeAfter:
             return engine.lifecycleState == .running
-        case .volumeUp, .volumeDown:
-            return volumeControlsLive() && !volumeLocked()
-        case .toggleMute:
+        case .volumeUp, .volumeDown, .toggleMute:
             return volumeControlsLive()
         }
     }
@@ -215,8 +211,7 @@ private struct PlaybackMenuItems: View {
             volumeControlsLive: {
                 ProcessingOffPresentation.volumeControlsLive(
                     flagEnabled: FeatureFlags().isEnabled(.silenceWhenOff), lifecycle: product.audioEngine.lifecycleState)
-            },
-            volumeLocked: { product.audioEngine.volumeLockReason != nil })
+            })
     }
 
     var body: some View {

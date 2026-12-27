@@ -182,7 +182,7 @@ final class VolumeSafetyTests: XCTestCase {
     func testTheLimitHoldsOnADeviceVolumeAndSetsAnExternalRaiseBack() async throws {
         volume.levels = [41: 0.3, 42: 0.9]
         let (engine, _) = try await makeEngine(systemOutput: "dac")
-        XCTAssertNil(engine.volumeLockReason, "the device keeps its own volume without the app")
+        XCTAssertNil(engine.softwareVolumeWarning, "the device keeps its own volume without the app")
         try engine.setVolumeLimit(-30)
         XCTAssertEqual(volume.levels[41], 0.3)
         try engine.setMasterVolumeLevel(0.8)
@@ -248,58 +248,50 @@ final class VolumeSafetyTests: XCTestCase {
         XCTAssertTrue(limited.unmute)
     }
 
-    // MARK: The crash gate
+    // MARK: The full-level warning (nothing is locked)
 
-    func testSoftwareVolumeIsLockedWhereItIsOnTheMacOSDefaultOutputAndReleasedWhenThatChanges() async throws {
+    func testSoftwareVolumeOnTheMacOSDefaultOutputMovesBothWaysAndOnlyWarns() async throws {
         let made = try await makeEngine(systemOutput: "dac")
         let engine = made.engine
         let held = engine.masterVolumeConfiguration.level
         XCTAssertEqual(held, UserDefaultsMasterVolumeStore.firstUseSoftwareLevel, "launch never moves it to 0 dB")
-        XCTAssertNotNil(engine.volumeLockReason)
-        for new in [0.0, held / 2, 1.0] {
-            XCTAssertThrowsError(try engine.setMasterVolumeLevel(new)) { XCTAssertTrue($0 is VolumeSafetyError) }
+        XCTAssertNotNil(engine.softwareVolumeWarning)
+        XCTAssertEqual(engine.softwareVolumeWarningUID, "dac")
+
+        for new in [1.0, held / 2, 0.6] {
+            try engine.setMasterVolumeLevel(new)
+            XCTAssertEqual(engine.masterVolumeConfiguration.level, new, "up and down: slider and remote")
         }
         engine.applySoftwareVolumeKey(level: 0.9)
-        XCTAssertEqual(engine.masterVolumeConfiguration.level, held)
+        XCTAssertEqual(engine.masterVolumeConfiguration.level, 0.9, "volume keys, up")
+        engine.applySoftwareVolumeKey(level: 0.4)
+        XCTAssertEqual(engine.masterVolumeConfiguration.level, 0.4, "and down")
+        XCTAssertNil(engine.lastErrorDescription)
         try engine.setMasterMuted(true)
-        XCTAssertEqual(engine.currentMasterSoftwareGain, 0, "mute stays available")
+        XCTAssertEqual(engine.currentMasterSoftwareGain, 0)
         try engine.setMasterMuted(false)
 
-        XCTAssertThrowsError(try engine.setVolumeLimit(-40), "a limit would attenuate more")
-        XCTAssertNil(engine.volumeSafety.limitDB)
-
-        await setSystemOutput("built-in", made)
-        XCTAssertNil(engine.volumeLockReason)
-        XCTAssertEqual(engine.masterVolumeConfiguration.level, held, "unlocking changes nothing by itself")
-        try engine.setMasterVolumeLevel(0.6)
-        await setSystemOutput("dac", made)
-        XCTAssertEqual(engine.masterVolumeConfiguration.level, 0.6, "nor does locking")
-        XCTAssertNotNil(engine.volumeLockReason)
-        await setSystemOutput(nil, made)
-        XCTAssertNil(engine.volumeLockReason, "no default output: nothing plays to the DAC")
-    }
-
-    func testFullLevelIsOnlyTheConfirmedActionAndNeverPastALimit() async throws {
-        let made = try await makeEngine()
-        let engine = made.engine
-        try engine.setVolumeLimit(-10)
-        await setSystemOutput("dac", made)
-        XCTAssertThrowsError(try engine.playAtFullLevel())
+        try engine.setVolumeLimit(-40)
+        XCTAssertEqual(engine.masterVolumeConfiguration.level, level(dB: -40), accuracy: 1e-9, "a maximum can be set here")
+        try engine.setMasterVolumeLevel(1)
+        XCTAssertEqual(engine.masterVolumeConfiguration.level, level(dB: -40), accuracy: 1e-9, "and holds")
         try engine.setVolumeLimit(nil)
-        try engine.playAtFullLevel()
-        XCTAssertEqual(engine.masterVolumeConfiguration.level, 1)
-        XCTAssertThrowsError(try engine.setMasterVolumeLevel(0.9), "still locked")
-        await setSystemOutput("built-in", made)
-        try engine.setMasterVolumeLevel(0.2)
-        try engine.playAtFullLevel()
-        XCTAssertEqual(engine.masterVolumeConfiguration.level, 0.2, "not a way around an unlocked slider")
+        try engine.setMasterVolumeLevel(0.3)
+
+        for output in ["built-in", "dac", nil, "dac"] {
+            await setSystemOutput(output, made)
+            XCTAssertEqual(engine.masterVolumeConfiguration.level, 0.3, "a default output change moves nothing")
+            XCTAssertEqual(engine.softwareVolumeWarning != nil, output == "dac")
+        }
+        let (relaunched, _) = try await makeEngine(systemOutput: "dac")
+        XCTAssertEqual(relaunched.masterVolumeConfiguration.level, 0.3, "nor does a relaunch")
     }
 
     func testTheGateCoversTheOutputBehindTheVirtualDriverAndBeforeTheFirstRead() async throws {
         let made = try await makeEngine(systemOutput: N60_VD_DEVICE_UID)
-        XCTAssertNil(made.engine.volumeLockReason)
+        XCTAssertNil(made.engine.softwareVolumeWarning)
         made.engine.volumeSafety.previousOutput = PreviousOutput("dac")
-        XCTAssertNotNil(made.engine.volumeLockReason, "macOS goes back to it when the virtual device leaves")
+        XCTAssertNotNil(made.engine.softwareVolumeWarning, "macOS goes back to it when the virtual device leaves")
 
         let fresh = VolumeSafetyState()
         fresh.monitor = DefaultOutputMonitor(reader: Reader("dac"), observer: Observer())
@@ -310,20 +302,20 @@ final class VolumeSafetyTests: XCTestCase {
 
     func testTheGateSeesThroughAMultiOutputDevice() async throws {
         let made = try await makeEngine(systemOutput: "multi-output")
-        XCTAssertNotNil(made.engine.volumeLockReason)
+        XCTAssertNotNil(made.engine.softwareVolumeWarning)
         await setSystemOutput("built-in", made)
-        XCTAssertNil(made.engine.volumeLockReason)
+        XCTAssertNil(made.engine.softwareVolumeWarning)
 
         // Behind the virtual driver, and as the selected output itself.
         made.engine.volumeSafety.previousOutput = PreviousOutput("multi-output")
         await setSystemOutput(N60_VD_DEVICE_UID, made)
-        XCTAssertNotNil(made.engine.volumeLockReason)
+        XCTAssertNotNil(made.engine.softwareVolumeWarning)
         await setSystemOutput("built-in", made)
         made.engine.volumeSafety.membersOfOutput = { $0 == "other" ? ["built-in"] : [] }
         try made.engine.selectOutput(uid: "other")
-        XCTAssertNotNil(made.engine.volumeLockReason)
+        XCTAssertNotNil(made.engine.softwareVolumeWarning)
         try made.engine.selectOutput(uid: "dac")
-        XCTAssertNil(made.engine.volumeLockReason)
+        XCTAssertNil(made.engine.softwareVolumeWarning)
     }
 
     func testALowerLevelOrAMuteSetWhileTheOutputIsAwayIsKept() async throws {
@@ -367,12 +359,12 @@ final class VolumeSafetyTests: XCTestCase {
     }
 
     /// Unplugged: the default output may look safe and the slider moves freely, but the output comes back at its own level.
-    func testAnOutputThatLeavesComesBackAtItsStoredLevelStillLocked() async throws {
+    func testAnOutputThatLeavesComesBackAtItsStoredLevelStillWarned() async throws {
         let made = try await makeEngine(systemOutput: N60_VD_DEVICE_UID)
         let engine = made.engine
         try engine.setMasterVolumeLevel(0.3)
         engine.volumeSafety.previousOutput = PreviousOutput("dac")
-        XCTAssertNotNil(engine.volumeLockReason)
+        XCTAssertNotNil(engine.softwareVolumeWarning)
         let all = catalog.devices
         catalog.devices = all.filter { $0.uid != "dac" }
         engine.handleDeviceListChanged()
@@ -381,7 +373,7 @@ final class VolumeSafetyTests: XCTestCase {
         catalog.devices = all
         engine.handleDeviceListChanged()
         XCTAssertEqual(engine.masterVolumeConfiguration.level, 0.3)
-        XCTAssertNotNil(engine.volumeLockReason)
+        XCTAssertNotNil(engine.softwareVolumeWarning)
 
         engine.volumeSafety.previousOutput = PreviousOutput(nil)
         try engine.setVolumeLimit(-20)
@@ -417,7 +409,7 @@ final class VolumeSafetyTests: XCTestCase {
         let (engine, _) = try await makeEngine(systemOutput: "dac", enabled: false)
         try engine.setMasterVolumeLevel(1)
         XCTAssertEqual(engine.masterVolumeConfiguration.level, 1)
-        XCTAssertNil(engine.volumeLockReason)
+        XCTAssertNil(engine.softwareVolumeWarning)
         XCTAssertNil(engine.volumeSafety.limitDB)
         XCTAssertNil(engine.currentSystemVolume)
         XCTAssertNil(engine.contourSourceNote)
@@ -452,8 +444,8 @@ final class VolumeSafetyTests: XCTestCase {
         var asked = 0
         QuitVolumeWarning.ask = { _ in asked += 1; return false }
         XCTAssertFalse(QuitVolumeWarning.mayQuit())
-        try engine.playAtFullLevel()
-        XCTAssertTrue(QuitVolumeWarning.mayQuit())
+        try engine.setMasterVolumeLevel(1)
+        XCTAssertTrue(QuitVolumeWarning.mayQuit(), "at full level there is nothing to warn about")
         XCTAssertEqual(asked, 1)
     }
 
@@ -513,8 +505,9 @@ final class VolumeSafetyTests: XCTestCase {
         ])
         let before = engine.masterVolumeConfiguration.level
         await setSystemOutput("dac", made)
-        XCTAssertEqual(profiles.selectSystemProfile(second), .applied, "the switch stands under a lock")
-        XCTAssertEqual(engine.masterVolumeConfiguration.level, before, "and the level is held")
+        XCTAssertNotEqual(before, 0.9)
+        XCTAssertEqual(profiles.selectSystemProfile(second), .applied)
+        XCTAssertEqual(engine.masterVolumeConfiguration.level, 0.9, "the remembered volume also comes back on macOS's output")
         await setSystemOutput("built-in", made)
 
         XCTAssertEqual(profiles.selectSystemProfile(first), .applied)
@@ -526,6 +519,34 @@ final class VolumeSafetyTests: XCTestCase {
         }
         engine.volumeSafety.setRemembersVolumePerSystem(false)
         XCTAssertTrue(store.systemVolumes.isEmpty, "turning it off forgets them")
+    }
+
+    /// Follow switches by itself, so it never raises a software volume; choosing the system does.
+    func testFollowingAnOutputNeverRaisesASoftwareVolume() async throws {
+        let made = try await makeEngine(systemOutput: "dac")
+        let engine = made.engine
+        let (profiles, first, second) = try makeProfiles(engine)
+        engine.volumeSafety.setRemembersVolumePerSystem(true)
+        func remember(_ level: Double) {
+            engine.volumeSafety.setSystemVolumes([second.uuidString: SystemVolumeRecord(
+                outputUID: "dac", controlMode: MasterVolumeControlMode.softwareDSP.rawValue, level: level)])
+        }
+        func follow(_ id: UUID) throws {
+            try engine.switchFollowedOutput(to: "dac", resume: false) { try profiles.applyBoundSystem(id) }
+        }
+        try engine.setMasterVolumeLevel(0.2)
+        remember(0.8)
+        try follow(second)
+        XCTAssertEqual(engine.masterVolumeConfiguration.level, 0.2)
+        XCTAssertEqual(profiles.selectSystemProfile(first), .applied)
+        XCTAssertEqual(engine.volumeSafety.systemVolumes[second.uuidString]?.level, 0.8, "still the one it remembered")
+        remember(0.1)
+        try follow(second)
+        XCTAssertEqual(engine.masterVolumeConfiguration.level, 0.1, "a quieter one still comes back")
+        XCTAssertEqual(profiles.selectSystemProfile(first), .applied)
+        remember(0.8)
+        XCTAssertEqual(profiles.selectSystemProfile(second), .applied)
+        XCTAssertEqual(engine.masterVolumeConfiguration.level, 0.8, "the user's own switch")
     }
 
     func testARefusedStartPutsTheVolumeBackAndASnapshotCarriesNone() async throws {
@@ -1321,15 +1342,15 @@ final class VolumeSafetyTests: XCTestCase {
             listeners: aggregate.listeners, aggregateID: { $0 == "multi-output" ? 900 : nil })
         try engine.setMasterVolumeLevel(0.2)
         await setSystemOutput("multi-output", made)
-        XCTAssertNil(engine.volumeLockReason)
+        XCTAssertNil(engine.softwareVolumeWarning)
         await until("watched") { aggregate.isWatched && aggregate.counts.all >= 2 }
         let first = aggregate.counts.main
 
         aggregate.edited(["built-in", "dac"])
-        await until("locked by the edit alone") { engine.volumeLockReason != nil }
-        XCTAssertEqual(engine.masterVolumeConfiguration.level, 0.2, "held")
+        await until("warned by the edit alone") { engine.softwareVolumeWarning != nil }
+        XCTAssertEqual(engine.masterVolumeConfiguration.level, 0.2, "nothing moves it")
         aggregate.edited(["built-in"])
-        await until("released by the edit alone") { engine.volumeLockReason == nil }
+        await until("cleared by the edit alone") { engine.softwareVolumeWarning == nil }
         XCTAssertEqual(engine.masterVolumeConfiguration.level, 0.2)
         _ = try engine.refreshOutputDevices()
         await until("read again") { aggregate.counts.all >= 5 }
@@ -1603,7 +1624,7 @@ final class VolumeSafetyTests: XCTestCase {
 
     /// macOS draws the menu picker and check box itself, so the harness sees no AppKit control (E30 G20); each still has a
     /// view with its laid-out frame. What they call is tested on the engine above.
-    func testTheSettingsSectionFitsAndShowsTheLock() throws {
+    func testTheSettingsSectionFitsAndHasNoLock() throws {
         let made = try waiting { try await self.makeEngine() }
         for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {
             var shown: [String: Int] = [:]
@@ -1622,42 +1643,34 @@ final class VolumeSafetyTests: XCTestCase {
                 }
             }
             XCTAssertEqual(shown["built-in"], 2, "the limit and the per-system switch")
-            XCTAssertEqual(shown["dac"], 3, "and Play at Full Level")
+            XCTAssertEqual(shown["dac"], 2, "the same controls on macOS's own output")
         }
     }
 
-    /// G20: the real controls, clicked. The confirmation is the only way to full level.
+    /// G20: the real controls, clicked.
     func testTheSettingsControlsWorkWhenClicked() throws {
         let made = try waiting { try await self.makeEngine(systemOutput: "dac") }, engine = made.engine
-        try engine.setMasterMuted(false)
-        var asked = 0, answer = false
-        let page = HostedPage(VolumeSafetySettings(engine: engine, confirmFullLevel: { asked += 1; return answer }).frame(width: 600),
-                              size: CGSize(width: 700, height: 700))
+        let page = HostedPage(VolumeSafetySettings(engine: engine).frame(width: 600), size: CGSize(width: 700, height: 700))
         let before = engine.masterVolumeConfiguration.level
         page.click(page.drawnControls[1])
         XCTAssertTrue(engine.volumeSafety.remembersVolumePerSystem)
         page.window.undoManager?.undo()
         page.settle()
         XCTAssertFalse(engine.volumeSafety.remembersVolumePerSystem, "undo from the window")
-        if before < 1 {
-            page.click(page.drawnControls[2])
-            XCTAssertEqual(asked, 1)
-            XCTAssertEqual(engine.masterVolumeConfiguration.level, before, "Cancel leaves the level")
-            answer = true
-            page.click(page.drawnControls[2])
-            XCTAssertEqual(engine.masterVolumeConfiguration.level, 1)
-        } else {
-            XCTFail("the fixture has to start below full level")
-        }
+        XCTAssertEqual(engine.masterVolumeConfiguration.level, before)
     }
 
     private func descendants(_ view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + descendants($0) } }
 
-    func testTheMenuKeepsMuteButNotVolumeUnderALock() async throws {
+    func testTheMenuKeepsVolumeAndMuteOnMacOSsOutput() async throws {
         let (engine, _) = try await makeEngine(systemOutput: "dac")
-        let actions = PlaybackMenuActions(engine: engine, startProcessing: {}, volumeLocked: { engine.volumeLockReason != nil })
-        XCTAssertFalse(actions.isEnabled(.volumeUp))
-        XCTAssertFalse(actions.isEnabled(.volumeDown))
+        let actions = PlaybackMenuActions(engine: engine, startProcessing: {})
+        let before = engine.masterVolumeConfiguration.level
+        try await actions.perform(.volumeUp)
+        XCTAssertGreaterThan(engine.masterVolumeConfiguration.level, before)
+        try await actions.perform(.volumeDown)
+        try await actions.perform(.volumeDown)
+        XCTAssertLessThan(engine.masterVolumeConfiguration.level, before)
         XCTAssertTrue(actions.isEnabled(.toggleMute))
     }
 }

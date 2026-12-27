@@ -64,17 +64,10 @@ extension UserDefaultsMasterVolumeStore: VolumeSafetyPersisting {
 }
 
 enum VolumeSafetyError: LocalizedError, Equatable {
-    /// The software volume is locked; the text says why and what to do.
-    case locked(String)
-    case limitNeedsUnlock(String)
-    case limitPreventsFullLevel
     case invalidLimit
 
     var errorDescription: String? {
         switch self {
-        case .locked(let reason): reason
-        case .limitNeedsUnlock(let reason): "The maximum level was not changed. \(reason)"
-        case .limitPreventsFullLevel: "Turn the maximum level off first."
         case .invalidLimit: "The maximum level must be between \(Int(VolumeSafetyState.limitRange.lowerBound)) and 0 dB."
         }
     }
@@ -91,13 +84,13 @@ final class VolumeSafetyState {
     /// The coarsest step of a device that is still taken for rounding.
     nonisolated static let roundingStep = 1.0 / 16
 
-    /// `e30.everyday`; tests switch it directly. Off: nothing here limits, locks, remembers or shows anything.
+    /// `e30.everyday`; tests switch it directly. Off: nothing here limits, remembers or shows anything.
     var isEnabled = FeatureFlags().isEnabled(.everyday)
     private(set) var limitDB: Double?
     private(set) var remembersVolumePerSystem = false
     private(set) var systemVolumes: [String: SystemVolumeRecord] = [:]
-    /// The macOS default output, and the devices in each aggregate or Multi-Output Device the crash gate looks at. Cached:
-    /// the volume controls ask for them on every redraw.
+    /// The macOS default output, and the devices in each aggregate or Multi-Output Device the full-level warning looks at.
+    /// Cached: the Dashboard asks for them on every redraw.
     private(set) var defaultOutputUID: String?
     private(set) var outputMembers: [String: [String]] = [:]
 
@@ -130,6 +123,8 @@ final class VolumeSafetyState {
     /// The system whose restored volume was taken back, and the level of the system before it that plays instead: that level
     /// is not remembered as this system's own until the volume is changed. By output UID.
     @ObservationIgnored var undoneSystems: [String: (id: UUID, playing: SystemVolumeRecord)] = [:]
+    /// Set while Follow macOS output applies the system bound to the output it just selected.
+    @ObservationIgnored var isFollowingOutput = false
     /// E30 G56: the next look at outputs that are still coming down, and the clock it uses (tests set it).
     @ObservationIgnored var returnLook: Task<Void, Never>?
     @ObservationIgnored var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
@@ -159,15 +154,11 @@ final class VolumeSafetyState {
         membersWatcher.follow(outputs, read: membersOfOutput) { [weak self] members in
             guard let self, request == membersRequest, outputMembers != members else { return }
             outputMembers = members
-            onGateChange?()
         }
     }
 
-    /// Runs after a change that can lock or release the software volume. Set by `followDefaultOutput`.
-    @ObservationIgnored private var onGateChange: (@MainActor () -> Void)?
-
-    /// E30 G18: why it is not known which output macOS plays to by itself; nil when it is. The gate then reports software
-    /// volume as safe, so the Volume card says this instead.
+    /// E30 G18: why it is not known which output macOS plays to by itself; nil when it is. The warning is then not
+    /// shown, so the Volume card says this instead.
     var unknownFallbackReason: String? {
         guard let uid = defaultOutputUID else {
             return "Notch Sixty cannot read which output macOS plays to by itself."
@@ -179,15 +170,13 @@ final class VolumeSafetyState {
     /// `uids` and the devices inside those that are aggregates.
     func includingMembers(_ uids: Set<String>) -> Set<String> { uids.union(uids.flatMap { outputMembers[$0] ?? [] }) }
 
-    /// Follows the macOS default output; `onChange` runs after each new value has been stored.
-    func followDefaultOutput(playing: @escaping @MainActor () -> Set<String>, onChange: @escaping @MainActor () -> Void) {
+    /// Follows the macOS default output.
+    func followDefaultOutput(playing: @escaping @MainActor () -> Set<String>) {
         guard subscription == nil else { return }
-        onGateChange = onChange
         subscription = monitor.$defaultOutputUID.combineLatest(monitor.$hasRead).sink { [weak self] uid, read in
             MainActor.assumeIsolated {
                 guard let self, read, self.defaultOutputUID != uid else { return }
                 self.storeSystemOutput(uid, playing: playing())
-                onChange()
             }
         }
         monitor.start()

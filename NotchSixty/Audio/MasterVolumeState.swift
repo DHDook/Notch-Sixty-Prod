@@ -51,7 +51,7 @@ final class MasterVolumeState {
     }
     /// E30 S4: the seat level calibration per output and the device volume it is combined with.
     let seatLevel = SeatLevelState()
-    /// E30 S5: the maximum level, the crash gate and the volume each Playback System remembers.
+    /// E30 S5: the maximum level, the full-level warning and the volume each Playback System remembers.
     let volumeSafety = VolumeSafetyState()
 
     func setConfiguration(_ value: MasterVolumeConfiguration) { configuration = value }
