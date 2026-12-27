@@ -72,6 +72,7 @@ final class BRIRLiveCaptureEnvironment: BRIRCaptureEnvironment {
             physicalChannelCount: output.outputChannelCount, programPhysicalChannels: [0, 1],
             subwooferPhysicalChannels: [], subwooferCount: 0, bassManagementEnabled: false,
             speakerCalibrations: [:], subwooferCalibrations: [])
+        try calibration.engine.requireSweepableDrivers([UInt32(channel)], of: route)  // E39 S8 (G153)
         return try await run(
             plan: plan, program: program, sampleRate: output.nominalSampleRate,
             factory: transport(route, [output], program, UInt32(channel)))

@@ -15,6 +15,7 @@ struct ProductionSpeaker3DView: View {
                 Text("Widen the sound stage from your two speakers by canceling the sound each speaker leaks to the far ear.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                ProductionMeasurementDriverTypeCard(profiles: profiles, includesOneDevice: true)  // E39 S8 (G153)
                 Speaker3DCard(engine: engine, profiles: profiles)
             }
         }

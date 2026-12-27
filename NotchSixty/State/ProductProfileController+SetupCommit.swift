@@ -476,6 +476,7 @@ extension ProductProfileController {
             engine.endCrossoverGap()  // a start has ended it already; a change that stays stopped ends it here (G61)
             engine.transport.setupChangeEnded?()
         }
+        if write.failure == nil { engine.extendCrossoverGap() }  // G94: the outputs only the new setup feeds
         do {
             try await startAfterSetup(write)
             return result(of: write)

@@ -1585,6 +1585,44 @@ final class E39SetupChangeFlowTests: XCTestCase {
         }
     }
 
+    /// G140: a run that ended on another device left the crossover behind. A later run that goes back to the first device
+    /// asks before its outputs play the full range.
+    func testGoingBackToADeviceWhoseCrossoverWasLeftAsks() async throws {
+        let app = try launch()
+        try await prepare(.twoWay, app)
+        chooseOther(app, "first run")
+        app.model.next()
+        app.model.pendingLowering = nil
+        app.model.confirmLowering()
+        await settled(app, "first run")
+        let moved = seen(app).setup
+        app.model.closeForLater()
+        await settled(app, "closed")
+        // What a finished run leaves: the setup on the other device and no saved session.
+        try FileManager.default.removeItem(at: root.appendingPathComponent("app/sessions"))
+        _ = try app.profiles.writeSetup(moved)
+
+        app.model.begin(preset: .full)
+        app.model.chooseOutput(uid: "dac")
+        app.model.chooseChannelCount(2)
+        app.model.next()
+        XCTAssertEqual(app.model.step, .topology, app.model.message ?? "")
+        let before = seen(app)
+        app.model.next()
+        let asked = try XCTUnwrap(app.model.pendingLowering, app.model.message ?? "")
+        XCTAssertEqual(asked.kind, .earlierCrossover)
+        XCTAssertEqual(asked.toUIDs, ["dac"])
+        XCTAssertTrue(asked.message.contains("of dac") && asked.message.contains("2000 Hz"), asked.message)
+        XCTAssertEqual(seen(app), before, "nothing was written before the answer")
+        app.model.pendingLowering = nil
+        app.model.confirmLowering()
+        await settled(app, "second run")
+        XCTAssertEqual(app.model.step, .microphone, app.model.message ?? "")
+        XCTAssertEqual(app.engine.selectedOutputDevice?.uid, "dac")
+        app.model.cancel()
+        await settled(app, "end")
+    }
+
     /// The answer outlasts a second Next, which has nothing to ask, so a resume does not lose the run.
     func testASecondNextKeepsTheAnswerForTheResume() async throws {
         let app = try launch()

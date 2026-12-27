@@ -221,6 +221,25 @@ final class SatelliteOutputTests: XCTestCase {
         XCTAssertEqual(driver.log.suffix(2), ["stop 12", "destroy 12"])
     }
 
+    /// E39 S8 (G19): the offset check waits as long as the longest buffer needs for its stamps, never under 8 s.
+    func testStampWaitGrowsWithALongBufferAtEveryRate() throws {
+        for rate in [44_100.0, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000] {
+            let bridge = UnsafeMutablePointer<N60LiveNChannelBridge>.allocate(capacity: 1)
+            defer { bridge.deallocate() }
+            let tee = try XCTUnwrap(N60SatelliteTeeCreate(bridge, 6, 0, 4, 32_768))
+            defer { N60SatelliteTeeDestroy(tee) }
+            let driver = FakeSatelliteDriver()
+            driver.devices = [Self.device(id: 11, uid: "sub", channels: 2, rate: rate)]
+            driver.buffer = 16_384
+            let controller = try XCTUnwrap(SatelliteOutputController(
+                tee: tee, satellites: [SatelliteChannelLayout(uid: "sub", firstChannel: 4, channelCount: 2)],
+                masterRate: rate, masterBufferFrames: 256, driver: driver, events: nil))
+            controller.start()
+            XCTAssertEqual(controller.offsetStampWaitSeconds(for: 32), max(8, 40 * 16_384 / rate), accuracy: 1e-9, "\(rate)")
+            controller.stop()
+        }
+    }
+
     func testControllerKeepsWaitingWhenTheDeviceFailsToStart() throws {
         let bridge = UnsafeMutablePointer<N60LiveNChannelBridge>.allocate(capacity: 1)
         defer { bridge.deallocate() }

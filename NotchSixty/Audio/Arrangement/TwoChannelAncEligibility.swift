@@ -81,9 +81,10 @@ extension SystemArrangement {
 
 extension SystemArrangement {
     /// E26 S7c: the one direct multi-output shape Quiet Zone supports in v1: a stereo pair of mains plus exactly one sub
-    /// output that the DSP drives through bass management.
+    /// output that the DSP drives through bass management. E39 S8 (G120): the outputs may be on several devices of a
+    /// group, so every member's channels count; the shared-clock gate (S7) still decides whether such a group may arm.
     var isTwoMainsOneSub: Bool {
-        arrangementClass == .a && layout == .stereo && bass == .dspToSubOutputs && outputs.channelsInUse >= 3
+        arrangementClass == .a && layout == .stereo && bass == .dspToSubOutputs && outputs.group.totalChannelsInUse >= 3
             && subOutputs.count == 1
     }
 }

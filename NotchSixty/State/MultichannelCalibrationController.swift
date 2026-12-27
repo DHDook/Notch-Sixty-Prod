@@ -646,6 +646,7 @@ final class MultichannelCalibrationController: ObservableObject {
             throw MultichannelCalibrationCampaignError.outputRequired
         }
         guard let profile else { throw MultichannelCalibrationCampaignError.outputDeviceProfileRequired }
+        try refuseUnsweepableDrivers(for: source, profile: profile, output: output)  // before playback stops
         playbackNotice = try MeasurementPlaybackPolicy.stopPlaybackIfRunning(engine)
         let routePlan = try makeRoutePlan(profile: profile, output: output)
         let physicalOutput = try physicalOutputChannel(for: source, routePlan: routePlan)
@@ -654,6 +655,14 @@ final class MultichannelCalibrationController: ObservableObject {
             source: source, routePlan: routePlan, outputs: engine.outputDevices, program: program,
             physicalOutputChannel: physicalOutput, sampleRate: output.nominalSampleRate,
             offset: offset(of: physicalOutput, routePlan: routePlan, sampleRate: output.nominalSampleRate))
+    }
+
+    /// A group's plan refuses here (G56); on one device the sweep of `source` asks the drivers behind its output (G153).
+    private func refuseUnsweepableDrivers(
+        for source: MultichannelCalibrationSource, profile: OutputDeviceProfileConfiguration, output: AudioOutputDevice
+    ) throws {
+        let plan = try makeRoutePlan(profile: profile, output: output)
+        try engine.requireSweepableDrivers([try physicalOutputChannel(for: source, routePlan: plan)], of: plan)
     }
 
     /// The route a measurement plays through: the output group's (E39 S6b), else the profile's on the selected output.
@@ -747,7 +756,7 @@ final class MultichannelCalibrationController: ObservableObject {
             throw MultichannelCalibrationCampaignError.campaignComplete
         }
         // A route that cannot be measured is refused before playback stops (E39 S6f, G56).
-        _ = try engine.measurementRoutePlan()
+        try refuseUnsweepableDrivers(for: target.source, profile: profile, output: output)
         // E24 S2: measuring needs the output to itself; stop playback and say so.
         playbackNotice = try MeasurementPlaybackPolicy.stopPlaybackIfRunning(engine)
 
@@ -820,7 +829,7 @@ final class MultichannelCalibrationController: ObservableObject {
             throw MultichannelCalibrationCampaignError.outputRequired
         }
         guard let profile else { throw MultichannelCalibrationCampaignError.outputDeviceProfileRequired }
-        _ = try engine.measurementRoutePlan()  // E39 S6f (G56): refused before playback stops
+        try refuseUnsweepableDrivers(for: source, profile: profile, output: output)  // before playback stops
         let notice = try MeasurementPlaybackPolicy.stopPlaybackIfRunning(engine)
         let routePlan = try makeRoutePlan(profile: profile, output: output)
         let physicalOutput = try physicalOutputChannel(for: source, routePlan: routePlan)

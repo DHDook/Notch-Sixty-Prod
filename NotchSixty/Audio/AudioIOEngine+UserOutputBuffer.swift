@@ -10,6 +10,7 @@ extension AudioIOEngine {
         guard preference != recovery.outputBufferPreference else { return }
         recovery.setOutputBufferPreference(preference)
         recovery.setOutputBufferApplied(frames: nil, note: nil)
+        recovery.followerBufferNotes = []  // E39 G13
         if lifecycle.state == .running {
             scheduleSampleRateReconfiguration(countsAsSampleRateChange: false, fadeOut: true, cause: .plannedProfileChange)
         }
@@ -67,6 +68,11 @@ extension AudioIOEngine {
             currentFrames: try? controller.bufferFrameSize(deviceID: output.deviceID),
             note: lowLatencyOutputProfileActive
                 ? "Quiet Zone is using its low-latency buffer; your setting returns when it ends."
-                : recovery.outputBufferNote)
+                : groupBufferNote)
+    }
+
+    private var groupBufferNote: String? {
+        let notes = [recovery.outputBufferNote].compactMap { $0 } + (activeOutputGroup == nil ? [] : recovery.followerBufferNotes)
+        return notes.isEmpty ? nil : notes.joined(separator: " ")
     }
 }

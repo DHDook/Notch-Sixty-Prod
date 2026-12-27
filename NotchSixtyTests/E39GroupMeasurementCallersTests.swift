@@ -1341,6 +1341,45 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
         }
     }
 
+    /// G153: the level noise and multichannel calibration go straight to the outputs too, so they ask the same rule.
+    func testTheOtherOneDeviceToolsRefuseAnUnnamedOrTweeterDriver() throws {
+        for flag in [true, false] {
+            flags.setEnabled(flag, for: .multiDAC)
+            let rig = try OfflineSetupRig(rate: 48_000, seats: 1)
+            defer { rig.tearDown() }
+            rig.model.outputGroupsEnabled = flag
+            rig.chooseTwoPointOneThroughWizard()
+            var left = try speaker(.twoWay, .left, [ep(Self.first, 0), ep(Self.first, 3)])
+            left.ways[0].roleInferred = true
+            let right = try speaker(.fullRange, .right, [ep(Self.first, 1)])
+            try rig.profiles.replaceSelectedSystemSpeakerRouting(SpeakerRoutingConfiguration(speakers: [
+                left, right, speaker(.subwoofer, .sub, [ep(Self.first, 2)]),
+            ]))
+            let microphone = RoomCorrectionCalibrationController(
+                engine: rig.engine,
+                inputCatalog: Inputs([AudioInputDevice(
+                    deviceID: 3, uid: "mic", name: "UMIK", nominalSampleRate: 48_000,
+                    availableSampleRateRanges: [.init(minimum: 44_100, maximum: 384_000)])]),
+                permissionClient: OfflinePermission(status: .authorized))
+            microphone.prepareForUse()
+            _ = try microphone.refreshInputDevices()
+            microphone.selectInput(uid: "mic")
+            let level = EngineLevelSessionEnvironment(engine: rig.engine, profiles: rig.profiles, microphone: microphone)
+            XCTAssertThrowsError(try level.makeRequest(), "flag \(flag)") {
+                XCTAssertTrue($0.localizedDescription.contains("The driver type of \(left.name)"), "\($0)")
+            }
+            try rig.profiles.nameDriver(try XCTUnwrap(rig.profiles.labUnnamedDrivers.first), as: .woofer)
+            XCTAssertNoThrow(try level.makeRequest(), "flag \(flag): named woofers and full-range speakers take the noise")
+            let named = try XCTUnwrap(rig.engine.speakerRoutingConfiguration)
+            var tweeter = named
+            tweeter.speakers[0].ways[0].role = .tweeter
+            rig.engine.restoreSpeakerRoutingConfiguration(tweeter)
+            XCTAssertThrowsError(try level.makeRequest(), "flag \(flag)") {
+                XCTAssertTrue($0.localizedDescription.contains("through the crossover"), "\($0)")
+            }
+        }
+    }
+
     /// The rule itself: only the outputs swept, never a driver named as a tweeter or midrange.
     func testTheSweepRuleLooksOnlyAtTheOutputsSwept() throws {
         var left = try speaker(.twoWay, .left, [ep(Self.first, 0), ep(Self.first, 3)])
