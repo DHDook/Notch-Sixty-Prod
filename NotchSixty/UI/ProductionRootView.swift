@@ -358,6 +358,10 @@ struct ProductionRootView: View {
     @State private var guidedSetupEntry = SystemSetupEntry.fresh
     @State private var failsafeVerdict: ActiveSpeakerFailsafe.Verdict = .safe
     @ObservedObject private var defaultOutput = DefaultOutputMonitor.shared
+    /// E30: the output whose full-level warning was dismissed, here or on the Dashboard.
+    @AppStorage(PreferenceKeys.Application.softwareVolumeWarningDismissedUID,
+        store: ProductProcessEnvironment.preferences)
+    private var dismissedVolumeWarningUID = ""
     /// E12 S27: "Compare blind..." in the remote panel opens the Blind Listening page.
     @ObservedObject private var blindRequest = BlindListeningRequest.shared
 
@@ -394,13 +398,25 @@ struct ProductionRootView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color.orange.opacity(0.25))
         }
+        // E30: the software volume's full-level warning. It can be dismissed and blocks nothing.
+        if !onStatusDashboard, let uid = engine.softwareVolumeWarningUID, uid != dismissedVolumeWarningUID,
+           let text = engine.softwareVolumeWarning {
+            HStack(spacing: DesignSpacing.m.pt) {
+                Label(text, systemImage: "exclamationmark.triangle.fill")
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Button { dismissedVolumeWarningUID = uid } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Dismiss")
+            }
+            .font(.callout)
+            .padding(10)
+            .background(Color.orange.opacity(0.25))
+        }
     }
 
-    /// E9 S9's crossover warning and E30 S5's software-volume one; each names its own reason and fix.
-    private var failsafeText: String? {
-        let messages = [ActiveSpeakerFailsafe.message(failsafeVerdict, launch: true), engine.volumeLockReason].compactMap { $0 }
-        return messages.isEmpty ? nil : messages.joined(separator: "\n")
-    }
+    /// E9 S9's crossover warning.
+    private var failsafeText: String? { ActiveSpeakerFailsafe.message(failsafeVerdict, launch: true) }
 
     private func refreshFailsafe() {
         guard FeatureFlags().isEnabled(.outputProtection), let routing = product.profiles.crossoverToGuard else {

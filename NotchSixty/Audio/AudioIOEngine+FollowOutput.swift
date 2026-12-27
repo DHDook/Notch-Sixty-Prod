@@ -35,7 +35,12 @@ extension AudioIOEngine {
         defer { if wasActive, resume { endCrossoverGap() } }
         try refreshOutputDevices()
         try selectOutput(uid: uid)
-        try prepare()
+        // E30 G58: the app made this switch itself, so nothing `prepare` applies raises a software volume.
+        do {
+            volumeSafety.isFollowingOutput = true
+            defer { volumeSafety.isFollowingOutput = false }
+            try prepare()
+        }
         if wasActive && resume {
             extendCrossoverGap()  // E39 G94: the followed output, when it feeds drivers
             try start()

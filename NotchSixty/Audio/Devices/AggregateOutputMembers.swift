@@ -1,8 +1,8 @@
 import CoreAudio
 import Foundation
 
-/// E30 S5: the devices inside an aggregate or Multi-Output Device. macOS plays to every one of them, so the software-volume
-/// crash gate has to see through it. Short Core Audio property reads on the calling thread, never the audio thread.
+/// E30 S5: the devices inside an aggregate or Multi-Output Device. macOS plays to every one of them, so the full-level
+/// warning has to see through it. Short Core Audio property reads on the calling thread, never the audio thread.
 enum AggregateOutputMembers {
     static let listAddress = AudioObjectPropertyAddress(
         mSelector: kAudioAggregateDevicePropertyFullSubDeviceList, mScope: kAudioObjectPropertyScopeGlobal,

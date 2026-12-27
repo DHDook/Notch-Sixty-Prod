@@ -77,9 +77,8 @@ enum ActiveSpeakerFailsafe {
     /// The text shown by the setup gate and the launch warning. nil when safe.
     static func message(_ verdict: Verdict, launch: Bool) -> String? {
         if case .defaultOutputIsSoftwareVolumeDevice(_, let name) = verdict {
-            return "\(name) is turned down only by Notch Sixty, and macOS plays to it when Notch Sixty is not running. If "
-                + "the app stops, sound comes back at full level. The volume is locked where it is. To unlock it, choose a "
-                + "different macOS default output in System Settings > Sound > Output, or use the volume on the DAC or amplifier."
+            return "Notch Sixty turns \(name) down in software. If the app quits or stops, sound plays at full level. "
+                + "Stop playback or turn the amplifier down before quitting."
         }
         guard case .defaultOutputIsCrossoverDevice(_, let name) = verdict else { return nil }
         let base = "\(name) feeds your drivers through an active crossover and is also the macOS default output. "

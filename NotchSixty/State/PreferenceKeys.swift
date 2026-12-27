@@ -9,6 +9,8 @@ enum PreferenceKeys {
         static let volumeStepResolution = "application.volumeStepResolution"
         /// E38 S26: the newest session event (seconds since 1970) the user dismissed from the Dashboard events banner.
         static let dashboardEventsDismissedThrough = "application.dashboardEventsDismissedThrough"
+        /// E30: the output whose full-level warning the user dismissed; another output shows it again.
+        static let softwareVolumeWarningDismissedUID = "application.softwareVolumeWarningDismissedUID"
         static let showVolumeInMenuBar = "application.showVolumeInMenuBar"
         static let showVolumePopup = "application.showVolumePopup"
         static let volumePopupPosition = "application.volumePopupPosition"

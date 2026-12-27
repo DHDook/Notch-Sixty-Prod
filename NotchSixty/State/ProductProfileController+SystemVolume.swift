@@ -2,8 +2,8 @@ import Foundation
 
 // E30 S5: each Playback System remembers its volume (Settings, off by default). Only a switch to another system restores
 // one: launch, relaunch after a crash, undo, a snapshot or backup restore, Start and output changes never do. The volume is
-// kept outside the profile, so exporting, copying or restoring a profile never carries a level. The limit and the crash
-// gate apply through the ordinary volume path.
+// kept outside the profile, so exporting, copying or restoring a profile never carries a level. The limit applies
+// through the ordinary volume path.
 extension ProductProfileController {
     private var volumeSafety: VolumeSafetyState { engine.volumeSafety }
 
@@ -31,7 +31,13 @@ extension ProductProfileController {
         // A louder volume that still has to come down is not what a refused start goes back to (G24).
         if let owed = volumeSafety.returnsToUndo[before.outputUID]?.target { before.level = min(before.level, owed) }
         do {
-            guard try engine.restoreSystemVolume(record) else { return }
+            guard try engine.restoreSystemVolume(record) else {
+                // G58: Follow left a louder volume unrestored; the quieter one playing is not remembered in its place.
+                if volumeSafety.isFollowingOutput, record.outputUID == before.outputUID, record.level > before.level {
+                    volumeSafety.undoneSystems[before.outputUID] = (id, before)
+                }
+                return
+            }
         } catch {
             engine.setLastError(error.localizedDescription)
             return
