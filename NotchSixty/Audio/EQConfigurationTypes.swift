@@ -352,7 +352,11 @@ struct EQBand: Identifiable, Equatable, Codable, Sendable {
                 guard N60BiquadDesignButterworthSection(
                     type.cType, sampleRate, frequencyHz, order, sectionIndex, &coefficients
                 ) else { throw EQConfigurationError.invalidBand(index: Int(sectionIndex)) }
-                return snapshot(type: type.cType, gainDB: 0, q: q, coefficients: coefficients)
+                // E33 G119: the graph redesigns a section from its Q, so it carries the section's own. 12 dB keeps the
+                // band's Q, which is heard there (G123).
+                return snapshot(type: type.cType, gainDB: 0,
+                                q: order == 2 ? q : N60BiquadButterworthSectionQ(order, sectionIndex),
+                                coefficients: coefficients)
             }
         }
 

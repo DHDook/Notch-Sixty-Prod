@@ -35,7 +35,7 @@ extern "C" {
 #endif
 
 /* Bumped on any incompatible change to a struct or function below. */
-#define N60_GRAPH_ABI_VERSION 74u
+#define N60_GRAPH_ABI_VERSION 75u
 
 typedef struct n60_graph n60_graph; /* opaque */
 
@@ -840,6 +840,10 @@ typedef int (*n60_external_process_fn)(void *context, const float *const *in, fl
 
 /* PEQ section types (params[4*s]): 0 peaking, 1 low shelf, 2 high shelf, 3 low pass,
  * 4 high pass, 5 notch, 6 all pass, 7 band pass. Gain is -24..+24 dB.
+ * ABI v75 (E33 G119): types 11..14 are the first-order designs of types 1..4 (11 low shelf, 12 high shelf, 13 low pass,
+ * 14 high pass; N60BiquadDesignFirstOrderShelf and N60BiquadDesignFirstOrderLowHighPass), for the 6 dB section of an
+ * odd-order slope. Same four parameters and limits; Q is checked but not used, and a pass ignores the gain. One slot,
+ * designed in double at the live rate, live like types 0..7.
  * ABI v27 (E6 S12f): PROTECTION with the limiter and clipper off runs the oversampling round trip (see PROTECTION).
  * ABI v26 (E6 S12e): 8 constant-Q peaking (Q is the classic electrical Q, so the cookbook Q is Q / A). Types 9 and 10 are
  * the two halves of one prepared biquad (the stereo kernel's Linkwitz transform): a type 9 section is the numerator
@@ -860,6 +864,7 @@ typedef int (*n60_external_process_fn)(void *context, const float *const *in, fl
  * the band keeps its shape (docs/MATCHED_EQ_FILTERS.md). Where the matched design is not defined the stage uses the
  * cookbook design of the base type. Types 0..8 are bit-identical to ABI v46. Allocation-free; design on any thread. */
 #define N60_PEQ_SECTION_MATCHED_BASE 16u
+#define N60_PEQ_SECTION_FIRST_ORDER_BASE 10u
 #define N60_GRAPH_MAX_STAGES 256u
 #define N60_GRAPH_MAX_DELAY_FRAMES (1u << 22)
 #define N60_LANE_ALL 0xFFFFFFFFu /* stage runs on every output lane, each with its own state */

@@ -196,9 +196,10 @@ N60_RT_NONBLOCKING_C void n60_rack_level_tap_input(n60_rack_level_tap *tap, cons
 N60_RT_NONBLOCKING_C void n60_rack_level_tap_output(n60_rack_level_tap *tap, const float *interleaved,
                                                     uint32_t frames) {
     // Only the input starts a measurement, so one armed between the two calls of a buffer does not count its output.
-    if (tap == nullptr || interleaved == nullptr || tap->requested.load(std::memory_order_acquire) != tap->current ||
-        !begin(*tap))
-        return;
+    // The request is loaded once: a second load could see a newer arm than the first.
+    if (tap == nullptr || interleaved == nullptr) return;
+    const uint32_t requested = tap->requested.load(std::memory_order_acquire);
+    if (requested != tap->current || requested == tap->done.load(std::memory_order_relaxed)) return;
     feed(*tap, tap->output, interleaved, frames);
     if (tap->output.block >= N60_RACK_LEVEL_BLOCKS && tap->input.block >= N60_RACK_LEVEL_BLOCKS)
         tap->done.store(tap->current, std::memory_order_release);

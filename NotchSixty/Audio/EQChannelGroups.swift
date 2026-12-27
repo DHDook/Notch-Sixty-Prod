@@ -109,9 +109,10 @@ extension StereoEQConfiguration {
                 }
                 guard try EQBandRules.validate(band, index: index, sampleRate: sampleRate) else { continue }
                 for compiled in try band.compiledSections(sampleRate: sampleRate) {
-                    sections.append(UnifiedGraphPEQSection(
+                    let c = compiled.coefficients
+                    sections.append(UnifiedGraphPEQSection.compiled(
                         type: Int(compiled.type.rawValue), frequencyHz: compiled.frequencyHz,
-                        gainDB: compiled.gainDB, q: compiled.q))
+                        gainDB: compiled.gainDB, q: compiled.q, coefficients: [c.b0, c.b1, c.b2, c.a1, c.a2]))
                 }
             }
             guard !sections.isEmpty else { continue }

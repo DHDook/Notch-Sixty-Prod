@@ -108,7 +108,7 @@ enum BitExactEvaluator {
         case N60_STAGE_PEQ.rawValue:
             // Four values per section (type, Hz, dB, Q): neutral only when every section is a peak or shelf at exactly 0 dB.
             guard p.count % 4 == 0 else { return false }
-            return stride(from: 0, to: p.count, by: 4).allSatisfy { i in [0, 1, 2].contains(p[i]) && p[i + 2] == 0 }
+            return stride(from: 0, to: p.count, by: 4).allSatisfy { i in [0, 1, 2, 11, 12].contains(p[i]) && p[i + 2] == 0 }
         case N60_STAGE_DELAY.rawValue, N60_STAGE_LANE_DELAY.rawValue, N60_STAGE_SOURCE_DELAY.rawValue:
             return true
         case N60_STAGE_FRAC_DELAY.rawValue, N60_STAGE_SOURCE_FRAC_DELAY.rawValue:

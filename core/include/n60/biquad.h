@@ -295,6 +295,15 @@ static inline bool N60BiquadDesignFirstOrderLowHighPass(
     return true;
 }
 
+// Q of one section of an order-N Butterworth cascade (the sections of N60BiquadDesignButterworthSection). The
+// first-order section of an odd order has no Q; it gets sqrt(1/2) so a stored section always carries a positive one.
+static inline double N60BiquadButterworthSectionQ(uint32_t order, uint32_t sectionIndex) {
+    const uint32_t first = order & 1u;
+    if (sectionIndex < first) return M_SQRT1_2;
+    double angle = ((2.0 * (double)(sectionIndex - first)) + 1.0) * M_PI / (2.0 * (double)order);
+    return 1.0 / (2.0 * sin(angle));
+}
+
 static inline bool N60BiquadDesignButterworthSection(
     N60BiquadFilterType type,
     double sampleRate,
@@ -314,9 +323,7 @@ static inline bool N60BiquadDesignButterworthSection(
         return N60BiquadDesignFirstOrderLowHighPass(type, sampleRate, frequencyHz, coefficients);
     }
 
-    uint32_t pairIndex = sectionIndex - (hasFirstOrder ? 1u : 0u);
-    double angle = ((2.0 * (double)pairIndex) + 1.0) * M_PI / (2.0 * (double)order);
-    double q = 1.0 / (2.0 * sin(angle));
+    double q = N60BiquadButterworthSectionQ(order, sectionIndex);
     return N60BiquadDesign(type, sampleRate, frequencyHz, 0.0, q, coefficients);
 }
 

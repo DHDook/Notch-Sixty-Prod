@@ -175,7 +175,7 @@ int main() {
         }
         // Stray halves and out-of-range types are refused.
         {
-            const float num[4] = {9, 1, 0, 0}, den[4] = {10, 0, 0, 0}, bad[4] = {11, 1000, 0, 1};
+            const float num[4] = {9, 1, 0, 0}, den[4] = {10, 0, 0, 0}, bad[4] = {15, 1000, 0, 1};
             const float nanPair[8] = {9, NAN, 0, 0, 10, 0, 0, 0};
             const float unstable[8] = {9, 1, 0, 0, 10, -2.5f, 1.2f, 0};
             const float *cases[5] = {num, den, bad, nanPair, unstable};

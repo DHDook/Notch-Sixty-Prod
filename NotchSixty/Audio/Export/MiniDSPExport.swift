@@ -98,7 +98,8 @@ enum MiniDSPWriter {
 
     /// One band designed at `rate` by the core, or nil when the stage's design refuses it.
     static func design(_ band: EQBand, rate: Double) -> Section? {
-        guard let type = graphType(band.type) else { return nil }
+        guard var type = graphType(band.type) else { return nil }
+        if band.type.supportsSlope && band.slope == .db6 { type += UInt32(N60_PEQ_SECTION_FIRST_ORDER_BASE) }
         var c = [Double](repeating: 0, count: 5)
         guard n60_export_peq_biquad(type, rate, band.frequencyHz, band.gainDB, band.q, &c) == 1 else { return nil }
         return Section(b0: c[0], b1: c[1], b2: c[2], a1: c[3], a2: c[4])
@@ -135,8 +136,8 @@ enum MiniDSPWriter {
         var refusals: [String] = []
         var notes: [String] = []
         for stage in spec.stages where stage.kind == N60_STAGE_PEQ.rawValue {
-            for s in stride(from: 0, to: stage.params.count - 3, by: 4) where stage.params[s] > 7.5 {
-                refusals.append("Parametric EQ has a prepared or Linkwitz-transform section (type \(Int(stage.params[s]))); miniDSP files carry only types 0 to 7.")
+            for s in stride(from: 0, to: stage.params.count - 3, by: 4) where stage.params[s] > 7.5 && !(11...14).contains(Int(stage.params[s])) {
+                refusals.append("Parametric EQ has a prepared or Linkwitz-transform section (type \(Int(stage.params[s]))); miniDSP files carry only types 0 to 7 and the first-order types.")
                 break
             }
         }

@@ -125,6 +125,23 @@ int main() {
                   "re-arm at %.0f: %d %g", rate, r.status, decibels(r));
         }
         n60_rack_level_tap_destroy(tap);
+
+        // Armed between the input and the output of a buffer: that output is not counted, so the next full
+        // measurement reads the stage's gain alone.
+        tap = n60_rack_level_tap_create(rate, 1, nullptr, 0);
+        std::vector<float> loud(511);
+        for (size_t i = 0; i < loud.size(); ++i) loud[i] = 8.0f * block[i];
+        n60_rack_level_tap_input(tap, block.data(), 511);
+        n60_rack_level_tap_arm(tap);
+        n60_rack_level_tap_output(tap, loud.data(), 511);
+        CHECK(n60_rack_level_tap_read(tap, nullptr, nullptr) == N60_RACK_LEVEL_MEASURING, "armed mid-buffer at %.0f", rate);
+        n60_rack_level_tap_input(tap, block.data(), static_cast<uint32_t>(block.size()));
+        n60_rack_level_tap_output(tap, louder.data(), static_cast<uint32_t>(louder.size()));
+        Result mid = {0, 0, 0};
+        mid.status = n60_rack_level_tap_read(tap, &mid.input, &mid.output);
+        CHECK(mid.status == N60_RACK_LEVEL_READY && std::fabs(decibels(mid) - 6.0206) < 0.01,
+              "after an arm mid-buffer at %.0f: %d %g", rate, mid.status, decibels(mid));
+        n60_rack_level_tap_destroy(tap);
     }
 
     // A channel with weight 0 (LFE) is left out of both sides.
@@ -164,6 +181,11 @@ int main() {
         CHECK(buffer[2 * f] <= previous && previous - buffer[2 * f] <= 0.3f * N60_TRIM_STEP * 1.01f, "step at %zu", f);
         previous = buffer[2 * f];
     }
+
+    // A settled trim below unity is a plain gain over the whole buffer.
+    std::fill(buffer.begin(), buffer.end(), 0.3f);
+    n60_trim_apply(buffer.data(), 4096, 2, &gain, 0.5f);
+    CHECK(gain == 0.5f && std::all_of(buffer.begin(), buffer.end(), [](float v) { return v == 0.15f; }), "settled");
 
     if (failures != 0) return 1;
     std::printf("rack level: ok\n");

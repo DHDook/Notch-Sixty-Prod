@@ -81,6 +81,11 @@ N60_INLINE float n60_linear_crossfade_alpha(uint32_t position, uint32_t frame, u
 N60_INLINE void n60_trim_apply(float *interleaved, uint32_t frames, uint32_t channels, float *current, float target) {
     float gain = *current;
     if (gain == 1.0f && target == 1.0f) return;
+    if (gain == target) {
+        const uint64_t samples = (uint64_t)frames * channels;
+        for (uint64_t i = 0u; i < samples; ++i) interleaved[i] *= target;
+        return;
+    }
     for (uint32_t frame = 0u; frame < frames; ++frame) {
         if (gain < target) gain = gain + N60_TRIM_STEP < target ? gain + N60_TRIM_STEP : target;
         else if (gain > target) gain = gain - N60_TRIM_STEP > target ? gain - N60_TRIM_STEP : target;

@@ -61,10 +61,10 @@ enum UnifiedGraphTranslator {
             while !d5, !pointer.pointee.eqBypassed, N60UnifiedGraphReadBand(pointer, index, &band) {
                 index += 1
                 guard band.enabled else { continue }
-                let section = UnifiedGraphPEQSection(
+                let section = UnifiedGraphPEQSection.compiled(
                     type: Int(band.type), frequencyHz: band.frequencyHz,
                     gainDB: band.gainDB, q: band.q,
-                    coefficients: band.type == 9 ? [band.b0, band.b1, band.b2, band.a1, band.a2] : nil,
+                    coefficients: [band.b0, band.b1, band.b2, band.a1, band.a2],
                     linkwitzDeviation: band.type == 9 && band.hasDeviation
                         ? withUnsafeBytes(of: band.deviation) { Array($0.bindMemory(to: Double.self)) } : nil
                 )

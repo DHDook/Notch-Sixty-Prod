@@ -218,11 +218,14 @@ enum CorrectionInterchangeWriter {
                 gain(chain.gainDB + c.headroom.gainDB, inverted: chain.inverted)
                 delay(c.delay(chain.delayFrames))
                 for (k, band) in chain.bands.enumerated() {
-                    guard let type = camillaType(band.type) else { continue }
+                    guard var type = camillaType(band.type) else { continue }
+                    // E33 G119: CamillaDSP names its first-order filters with an "FO" suffix; they take no Q.
+                    let firstOrder = band.type.supportsSlope && band.slope == .db6
+                    if firstOrder { type += "FO" }
                     let name = "\(tag)_eq\(k + 1)"
                     filterLines += ["  \(name):", "    type: Biquad", "    parameters:", "      type: \(type)", "      freq: \(num(band.frequencyHz))"]
                     if [.peaking, .lowShelf, .highShelf].contains(band.type) { filterLines.append("      gain: \(num(band.gainDB))") }
-                    filterLines.append("      q: \(num(band.q))")
+                    if !firstOrder { filterLines.append("      q: \(num(band.q))") }
                     chainNames.append(name)
                 }
             } else if let lane = c.fir[o] {

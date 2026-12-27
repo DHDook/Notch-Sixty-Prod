@@ -301,7 +301,7 @@ struct UnifiedGraphProgramDSP: Equatable, Sendable {
             }
             for curve in curves {
                 add(N60_STAGE_PEQ, Self.programPEQBase + UInt32(curve.lane), lane: UInt32(curve.lane),
-                    params: try UnifiedGraphConfiguration.peqParameters(curve.sections))
+                    params: try UnifiedGraphConfiguration.groupPEQParameters(curve.sections))
             }
             // E33 S20 (G39): each group's list runs on its lanes only, after the session's own curves and ahead of the
             // dynamic EQ. A paired lane inside Mid/Side would see the encoded signal, so that is refused by name.

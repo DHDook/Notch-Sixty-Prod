@@ -286,8 +286,10 @@ enum APOExportWriter {
 
     /// The core's PEQ section types 0 to 7 as an `EQBand`; the prepared and constant-Q types are not parametric.
     static func band(type: Float, hz: Float, gainDB: Float, q: Float) -> EQBand? {
+        // E33 G119: the first-order types (11...14) are the 6 dB slope of types 1...4.
+        let firstOrder = (11...14).contains(Int(type))
         let filter: EQFilterType
-        switch Int(type) {
+        switch firstOrder ? Int(type) - Int(N60_PEQ_SECTION_FIRST_ORDER_BASE) : Int(type) {
         case 0: filter = .peaking
         case 1: filter = .lowShelf
         case 2: filter = .highShelf
@@ -300,7 +302,8 @@ enum APOExportWriter {
         }
         guard Float(Int(type)) == type else { return nil }
         let gains: Set<EQFilterType> = [.peaking, .lowShelf, .highShelf]
-        return EQBand(enabled: true, type: filter, frequencyHz: Double(hz), gainDB: gains.contains(filter) ? Double(gainDB) : 0, q: Double(q))
+        return EQBand(enabled: true, type: filter, frequencyHz: Double(hz), gainDB: gains.contains(filter) ? Double(gainDB) : 0, q: Double(q),
+                      slope: firstOrder ? .db6 : .db12)
     }
 
     // MARK: Bass management as LP/HP sections (G7)
