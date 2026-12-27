@@ -6,6 +6,7 @@
 #include <cstring>
 #include <vector>
 
+#include "n60/biquad.h"
 #include "n60/graph.h"
 
 namespace {
@@ -77,11 +78,149 @@ double maxDiff(const std::vector<float> &a, const std::vector<double> &b) {
     for (size_t i = 0; i < a.size(); ++i) m = std::fmax(m, std::fabs((double)a[i] - b[i]));
     return m;
 }
+// E33 G124: the eight parameters of a Linkwitz transform in deviation form, as the app sends them.
+void linkwitz(double rate, double f0, double q0, double fp, double qp, float out[8]) {
+    double d[5];
+    check(N60BiquadDesignLinkwitzTransformDeviation(rate, f0, q0, fp, qp, d), "linkwitz design", rate);
+    const float p[8] = {9, (float)d[0], (float)d[1], (float)d[2], 10, (float)d[3], (float)d[4], 1};
+    std::memcpy(out, p, sizeof p);
+}
+
+// A live edit of a low-Q0 transform (its n2 is negative, outside a Q range) is accepted and ends as a fresh graph does.
+void testPreparedLiveEdit(double rate) {
+    float before[8], after[8];
+    linkwitz(rate, 2000, 0.1, 40, 0.707, before);
+    linkwitz(rate, 2500, 0.1, 50, 0.707, after);
+    n60_stage_desc st[1] = {stage(1, before, 8)};
+    n60_stage_desc want[1] = {stage(1, after, 8)};
+    n60_graph *g = nullptr, *reference = nullptr;
+    if (build(rate, st, 1, &g) != N60_STATUS_OK || build(rate, want, 1, &reference) != N60_STATUS_OK) {
+        check(false, "build live edit", rate);
+        return;
+    }
+    n60_param_record records[5];
+    const uint32_t indices[5] = {1, 2, 3, 5, 6};
+    for (int i = 0; i < 5; ++i) records[i] = {1, indices[i], after[indices[i]], 0};
+    const n60_status posted = n60_graph_post_params(g, records, 5);
+    check(posted == N60_STATUS_OK, "low-Q0 live edit accepted", rate);
+    const std::vector<float> silence(1u << 17, 0.0f);
+    run(g, silence);
+    run(reference, silence);
+    const auto in = noise(4096);
+    const auto expect = run(reference, in);
+    const auto got = run(g, in);
+    check(maxDiff(got, std::vector<double>(expect.begin(), expect.end())) < 1e-4, "live edit matches a fresh graph", rate);
+    // An unstable denominator never reaches the audio: neither half changes.
+    const n60_param_record hostile[2] = {{1, 1, after[1] * 4, 0}, {1, 5, -1.0f, 0}};
+    check(n60_graph_post_params(g, hostile, 2) == N60_STATUS_OK, "finite coefficients posted", rate);
+    run(g, silence);
+    run(reference, silence);
+    const auto kept = run(g, in);
+    const auto still = run(reference, in);
+    check(maxDiff(kept, std::vector<double>(still.begin(), still.end())) < 1e-4, "unstable edit keeps the old design", rate);
+    // Changing what the section is needs a publish.
+    const n60_param_record retype = {1, 0, 0, 0};
+    check(n60_graph_post_params(g, &retype, 1) == N60_STATUS_UNSUPPORTED, "a prepared type is not live", rate);
+    n60_graph_retire(g);
+    n60_graph_retire(reference);
+}
+
+// The DC gain peak (relative to the input) while a transform goes from 80 to 20 Hz, either in one edit or with an
+// earlier numerator-only edit still fading when it lands.
+double editPeak(double rate, bool earlier) {
+    float first[8], second[8], third[8];
+    linkwitz(rate, 80, 0.7, 40, 0.7, first);
+    linkwitz(rate, 100, 0.7, 40, 0.7, second);  // the numerator only changes
+    linkwitz(rate, 20, 0.7, 10, 0.7, third);
+    n60_stage_desc st[1] = {stage(1, first, 8)};
+    n60_graph *g = nullptr;
+    if (build(rate, st, 1, &g) != N60_STATUS_OK) {
+        check(false, "build fade", rate);
+        return 0;
+    }
+    const std::vector<float> dc((size_t)rate, 0.01f);
+    run(g, dc);
+    n60_param_record records[5];
+    const uint32_t indices[5] = {1, 2, 3, 5, 6};
+    for (int i = 0; i < 3; ++i) records[i] = {1, indices[i], second[indices[i]], 0};
+    if (earlier) check(n60_graph_post_params(g, records, 3) == N60_STATUS_OK, "numerator edit", rate);
+    double peak = 0;
+    for (float v : run(g, std::vector<float>(64, 0.01f))) peak = std::fmax(peak, std::fabs((double)v));
+    for (int i = 0; i < 5; ++i) records[i] = {1, indices[i], third[indices[i]], 0};
+    check(n60_graph_post_params(g, records, 5) == N60_STATUS_OK, "both halves edit", rate);
+    for (float v : run(g, dc)) peak = std::fmax(peak, std::fabs((double)v));
+    n60_graph_retire(g);
+    return peak / 0.01;
+}
+
+// The second edit must not start one half alone: new poles with the old zeros would be a bump near 40 dB. (A live
+// change of poles has a transient of its own, so the bound is against the same change made in one edit.)
+void testPreparedEditDuringFade(double rate) {
+    check(editPeak(rate, true) < 2.0 * editPeak(rate, false), "no half-changed pair", rate);
+}
+
+// The mailbox takes 256 records a block, but never cuts a PEQ stage's run there, so the halves of a pair arrive together.
+void testPreparedBatchIsNotCut(double rate) {
+    float p[8];
+    linkwitz(rate, 40, 0.7, 20, 0.7, p);
+    const float other[4] = {0, 1000, 0, 0.7f};
+    n60_stage_desc st[2] = {stage(1, p, 8), stage(2, other, 4)};
+    n60_graph *g = nullptr;
+    if (build(rate, st, 2, &g) != N60_STATUS_OK) {
+        check(false, "build batch", rate);
+        return;
+    }
+    std::vector<n60_param_record> records(254, {2, 2, 0.0f, 0});
+    records.push_back({2, 2, 0.0f, 0});
+    for (uint32_t i : {1u, 2u, 3u, 5u, 6u}) records.push_back({1, i, p[i], 0});
+    check(n60_graph_post_params(g, records.data(), (uint32_t)records.size()) == N60_STATUS_OK, "large batch", rate);
+    run(g, std::vector<float>(64, 0.0f));
+    n60_graph_stats stats{};
+    n60_graph_get_stats(g, &stats);
+    check(stats.paramsApplied == records.size(), "the pair arrives in one block", rate);
+    n60_graph_retire(g);
+}
+
+// The idle tail is never shorter than the ring of the prepared biquad. It is bounded like every section (twice the
+// time for the slowest pole to fall 144 dB), so it is a few times the ring of the real transform, never minutes more.
+void testPreparedIdleTail(double rate) {
+    const double cases[][4] = {{40, 0.7, 20, 0.707}, {2000, 0.1, 40, 0.707}, {40, 0.7, 5, 8}, {80, 0.7, 20, 0.5}, {80, 0.7, 20, 0.1}};
+    for (const auto &c : cases) {
+        float p[8];
+        linkwitz(rate, c[0], c[1], c[2], c[3], p);
+        n60_stage_desc st[1] = {stage(1, p, 8)};
+        n60_graph *g = nullptr;
+        if (build(rate, st, 1, &g) != N60_STATUS_OK) {
+            check(false, "build tail", rate);
+            continue;
+        }
+        // The status is what the last block saw.
+        n60_graph_set_idle_policy(g, 1);
+        run(g, std::vector<float>(512, 0.0f));
+        n60_idle_status status{};
+        status.structSize = sizeof status;
+        check(n60_graph_get_idle_status(g, &status) == N60_STATUS_OK, "idle status", rate);
+        // The last frame of the impulse response above 2^-24, run in double from the same slots.
+        const double d0 = p[5], d1 = p[6];
+        Bq q = {(double)p[1] + p[2] + p[3], -(double)p[2] - 2.0 * p[3], p[3], d1 + 2.0 * d0 - 2.0, 1.0 - d0 - d1};
+        uint64_t last = 0;
+        for (uint64_t n = 0; n < (uint64_t)(60 * rate); ++n) {
+            if (std::fabs(step(q, n == 0 ? 1.0 : 0.0)) > std::ldexp(1.0, -24)) last = n;
+        }
+        check(status.tailFrames >= last, "tail covers the ring", rate);
+        check(status.tailFrames <= 8 * last + 16384, "tail is near the ring", rate);
+        n60_graph_retire(g);
+    }
+}
 }  // namespace
 
 int main() {
     const double rates[] = {44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000};
     for (double rate : rates) {
+        testPreparedLiveEdit(rate);
+        testPreparedIdleTail(rate);
+        testPreparedEditDuringFade(rate);
+        testPreparedBatchIsNotCut(rate);
         const auto in = noise(4096);
         // Type 8: classic electrical Q, so the cookbook Q is Q / A.
         {

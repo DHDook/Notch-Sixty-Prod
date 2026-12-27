@@ -520,7 +520,9 @@ static void testMailbox(double rate) {
     /* Parameters that need a new topology are refused, not half applied. */
     g = buildOrDie(rate, N, 1, st, 3);
     n60_param_record peq = {2, 0, 9.0f, 0};
-    CHECK(n60_graph_post_params(g, &peq, 1) == N60_STATUS_BAD_ARGUMENT, "PEQ type outside 0..7 refused");
+    CHECK(n60_graph_post_params(g, &peq, 1) == N60_STATUS_UNSUPPORTED, "retyping to a prepared biquad half needs a publish");
+    peq.value = 15.0f;
+    CHECK(n60_graph_post_params(g, &peq, 1) == N60_STATUS_BAD_ARGUMENT, "unknown PEQ type refused");
     n60_graph_retire(g);
 }
 

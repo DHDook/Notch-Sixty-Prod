@@ -58,6 +58,7 @@ struct StageRec {
     uint32_t tailFrames; // ABI v53 (E23 S5a): frames after exact-zero input until the stage output is below 2^-24 (idle.hpp)
     uint32_t tailDirty;  // E23 S5c: a live parameter changed since tailFrames was derived (idleRefreshTails recomputes only these)
     uint32_t shedOff;    // ABI v54 (E23 S7a): arena offset of the stage's ShedState (shed.hpp); 0 = the kind is not sheddable
+    uint32_t preparedMask;  // PEQ, set at build: bit k = section k is type 9, bit 16 + k = type 10 (E33 G124)
 };
 
 // ABI v13. The host callback of the EXTERNAL stage, owned by the graph handle (snapshots hold a pointer to it).

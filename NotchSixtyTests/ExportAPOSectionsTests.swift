@@ -140,6 +140,12 @@ final class ExportAPOSectionsTests: XCTestCase {
             stage(N60_STAGE_PEQ, id: 1, laneA: 0, params: [0, 1_000, 4, 1.2]),
             stage(N60_STAGE_STEREO_CROSSOVER, id: 2, laneA: 0, laneB: 1, params: [80, 0, 0, 1, 0, 0, 80, 0.7])])
         XCTAssertNil(APOExportWriter.laneChain(spec: s2, lane: 0, merge: APOMergePlan.parse(s2)))
+        // Equalizer APO has no first-order section (E33 G119): a 6 dB one is exported as convolution, not as a line it
+        // could read as 12 dB. A second-order section (here a peak) is still written as one.
+        for (type, written) in [(Float(0), true), (11, false), (12, false), (13, false), (14, false)] {
+            let s = spec(rate: 48_000, inputs: 2, outputs: 2, stages: [stage(N60_STAGE_PEQ, id: 1, params: [type, 1_000, 4, 0.7])])
+            XCTAssertEqual(APOExportWriter.laneChain(spec: s, lane: 0, merge: APOMergePlan.parse(s)) != nil, written, "type \(type)")
+        }
         let plan = FilterExportPlan(spec: s)
         let set = try ExportImpulseRenderer.render(plan: plan)
         XCTAssertThrowsError(try APOExportWriter.build(set: set, plan: plan, headroom: ExportHeadroom.measure(set), options: .init(rate: 48_000)))

@@ -854,6 +854,11 @@ typedef int (*n60_external_process_fn)(void *context, const float *const *in, fl
  * d0 + d1 y + (1 - d0 - d1) y^2; the type 9 slots are (n0, n1, n2) and the type 10 slots (d0, d1, 1), and the core forms
  * b0 = n0 + n1 + n2, b1 = -n1 - 2 n2, b2 = n2, a1 = d1 + 2 d0 - 2, a2 = 1 - d0 - d1 in double. A zero fourth slot is the
  * original form; this adds no ABI version (a previously ignored slot). The form of a pair must not change in a live edit.
+ * Live edits (n60_graph_post_params, E33 G124): the value slots of types 9 and 10 are coefficients, checked only to be
+ * finite (slot 3 of type 10 stays 0 or 1), and a change of type to or from 9 or 10 is N60_STATUS_UNSUPPORTED. The halves
+ * of a pair change together; post both in one batch, with a stage's
+ * records next to each other. An unstable denominator is accepted by the call but never played:
+ * the old design stays.
  * Types 8 to 10 add no latency, reset like the other types and, for 9 and 10, ignore the sample rate: the prepared
  * coefficients belong to the rate they were designed at, so the caller re-prepares them on a rate change. A caller needing more than N60_PEQ_MAX_SECTIONS sections chains several PEQ stages. */
 #define N60_PEQ_MAX_SECTIONS 16u

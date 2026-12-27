@@ -408,6 +408,24 @@ static void testNarrowFirPeak(double fs) {
     CHECK(r.peak_gain_db >= toDb(top) - 1e-3 && r.peak_gain_db < toDb(top) + 0.01, "fs %.0f FIR reads %.4f, dense scan %.4f", fs, r.peak_gain_db, toDb(top));
 }
 
+// E33 G119: the first-order types 11..14 are bounded as the graph plays them; 9, 10 and 15 stay refused.
+static void testFirstOrderTypes(double fs) {
+    const double expect[4] = {9.0, 9.0, 0.0, 0.0};
+    for (int i = 0; i < 4; ++i) {
+        std::vector<float> peq = {static_cast<float>(11 + i), 1000.0f, 9.0f, 0.7071f};
+        std::vector<n60_headroom_stage> st = {stage(N60_HEADROOM_STAGE_PEQ, peq)};
+        const n60_headroom_result r = run(fs, {path(st)});
+        CHECK(std::fabs(r.peak_gain_db - expect[i]) < 0.1, "type %d at %.0f: %.4f", 11 + i, fs, r.peak_gain_db);
+    }
+    for (float type : {9.0f, 10.0f, 15.0f}) {
+        std::vector<float> peq = {type, 1000.0f, 0.0f, 0.7071f};
+        std::vector<n60_headroom_stage> st = {stage(N60_HEADROOM_STAGE_PEQ, peq)};
+        int code = 0;
+        run(fs, {path(st)}, false, {}, 0.0, &code);
+        CHECK(code != 0, "type %.0f accepted", type);
+    }
+}
+
 int main() {
     CHECK(n60_headroom_abi_version() == N60_HEADROOM_ABI_VERSION, "abi");
     for (double fs : kRates) {
@@ -417,6 +435,7 @@ int main() {
         testSilentSidePeakAboveOneKilohertz(fs);
         testNarrowBandsReadTheirFullGain(fs);
         testMatchedAndResonantTypes(fs);
+        testFirstOrderTypes(fs);
         testOverlappingBands(fs);
         testCoefficientSections(fs);
         testNarrowFirPeak(fs);

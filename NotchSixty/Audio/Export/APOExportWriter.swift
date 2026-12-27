@@ -273,6 +273,9 @@ enum APOExportWriter {
                 if touches || mixing.contains(stage.kind) || stage.laneB == UInt32(lane) { return nil }
             }
         }
+        // E33 G119: Equalizer APO documents no first-order low or high pass, and its 6 dB shelf is not ours. A lane with a
+        // first-order section is written as convolution, which is exact.
+        guard !chain.bands.contains(where: { $0.type.supportsSlope && $0.slope == .db6 }) else { return nil }
         guard linearGain != 0, linearGain.isFinite else { return nil }
         chain.inverted = linearGain < 0
         chain.gainDB = n60_measure_gain_to_db(abs(linearGain))

@@ -198,7 +198,8 @@ void checkFirstOrder() {
         double c[5];
         CHECK(ok && n60_eq_design_section(type, rate, f, 9, 0.7, c) == 1, "design first-order %u", type);
         const double w[5] = {want.b0, want.b1, want.b2, want.a1, want.a2};
-        CHECK(std::memcmp(c, w, sizeof c) == 0, "first-order %u is biquad.h's design at %.0f", type, rate);
+        // The graph runs the design in double; biquad.h's float one is that rounded.
+        for (int i = 0; i < 5; ++i) CHECK(static_cast<float>(c[i]) == static_cast<float>(w[i]), "first-order %u is biquad.h's design at %.0f", type, rate);
         const float p[4] = {(float)type, (float)f, 9, 0.7f};
         n60_stage_desc st = peqStage(p, 4);
         n60_graph_desc d;

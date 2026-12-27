@@ -178,13 +178,9 @@ bool designEqSection(uint32_t type, double rate, double f, double gainDb, double
         return designBiquad(0, rate, f, gainDb, q / std::pow(10.0, gainDb / 40.0), out);
     }
     if (type >= 11 && type <= 14) {
-        N60BiquadCoefficients c;
-        const bool ok = type <= 12
-            ? N60BiquadDesignFirstOrderShelf(type == 11 ? N60BiquadFilterTypeLowShelf : N60BiquadFilterTypeHighShelf, rate, f, gainDb, &c)
-            : N60BiquadDesignFirstOrderLowHighPass(type == 13 ? N60BiquadFilterTypeLowPass : N60BiquadFilterTypeHighPass, rate, f, &c);
-        if (!ok) return false;
-        out[0] = c.b0; out[1] = c.b1; out[2] = c.b2; out[3] = c.a1; out[4] = c.a2;
-        return true;
+        return type <= 12
+            ? N60BiquadDesignFirstOrderShelfDouble(type == 11 ? N60BiquadFilterTypeLowShelf : N60BiquadFilterTypeHighShelf, rate, f, gainDb, out)
+            : N60BiquadDesignFirstOrderLowHighPassDouble(type == 13 ? N60BiquadFilterTypeLowPass : N60BiquadFilterTypeHighPass, rate, f, out);
     }
     if (type < 16 || type > 24 || type == 21 || type == 22) return false;
     const uint32_t base = type == 24 ? 0u : type - 16u;

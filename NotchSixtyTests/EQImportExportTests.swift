@@ -33,7 +33,9 @@ final class EQImportExportTests: XCTestCase {
 
     func testRoundTripOfEveryTypeKeepsBandsAndResponseAtTheEightRates() {
         let written = EqualizerAPOCodec.write(bands: everyType, preampDB: -4.5)
-        XCTAssertTrue(written.issues.isEmpty)
+        // Only the 24 dB low pass is warned about: Equalizer APO has no slope on it (E33 G119).
+        XCTAssertEqual(written.issues.count, 1, "\(written.issues)")
+        XCTAssertTrue(written.issues.first?.contains("14000 Hz") ?? false)
         let parsed = EqualizerAPOCodec.parse(written.text)
         XCTAssertEqual(parsed.preampDB ?? .nan, -4.5, accuracy: 1e-9)
         XCTAssertTrue(parsed.issues.isEmpty, "\(parsed.issues)")

@@ -72,7 +72,7 @@ final class EQPlayedSlopeTests: XCTestCase {
         XCTAssertLessThan(worst.error, 0.05, worst.at)
     }
 
-    /// Every slope of one type. A 12 dB pass filter keeps the band's Q (G123), so its Q here is Butterworth's.
+    /// Every slope of one type.
     private func everySlope(_ type: EQFilterType, gainDB: Double, hz: Double = 1_000) -> [EQBand] {
         EQFilterSlope.allCases.map { EQBand(type: type, frequencyHz: hz, gainDB: gainDB, q: 0.707, slope: $0) }
     }
@@ -113,14 +113,52 @@ final class EQPlayedSlopeTests: XCTestCase {
                   label: "matched, tilt, shelf Q")
     }
 
-    /// G123 (owner question): the Q control of a 12 dB pass filter is heard, as before; the curve draws Butterworth.
-    func testTwelveDecibelPassKeepsTheChosenQ() throws {
-        let rate = 48_000.0
-        let band = EQBand(type: .lowPass, frequencyHz: 1_000, q: 2)
-        let played = try impulse([band], rate: rate, frames: 4_800)
-        let flat = try impulse([], rate: rate, frames: 4_800)
-        let atCorner = 20 * log10(magnitude(played, rate: rate, hz: 1_000) / magnitude(flat, rate: rate, hz: 1_000))
-        XCTAssertEqual(atCorner, 20 * log10(2), accuracy: 0.05)
+    // MARK: 12 dB pass filters follow the band's Q (G123, owner 27 Dec 2026)
+
+    private static let passQs: [Double] = [0.5, 0.707, 2, 10]
+
+    private var twelveDecibelPasses: [EQBand] {
+        [EQFilterType.lowPass, .highPass].flatMap { type in
+            Self.passQs.map { EQBand(type: type, frequencyHz: 1_000, q: $0, slope: .db12) }
+        }
+    }
+
+    func testTwelveDecibelPassDrawsTheChosenQ() throws {
+        try check(twelveDecibelPasses, label: "12 dB pass Q")
+    }
+
+    /// The linear-phase FIR has the magnitude the minimum-phase graph plays, resonance included.
+    func testLinearPhaseTwelveDecibelPassFollowsTheChosenQ() throws {
+        var worst = (error: 0.0, at: "")
+        for rate in Self.rates {
+            let flat = try impulse([], rate: rate, frames: Int(rate * 0.05))
+            for band in twelveDecibelPasses {
+                let played = try impulse([band], rate: rate, frames: flat.count)
+                var configuration = EQConfiguration()
+                configuration.bands = [band]
+                let fir = try EQLinearPhaseDesigner.design(
+                    bands: configuration.linearPhaseBands(sampleRate: rate), sampleRate: rate, length: .ms85).taps
+                for ratio in [0.5, 1.0, 2.0] {
+                    let hz = band.frequencyHz * ratio
+                    let heard = 20 * log10(magnitude(played, rate: rate, hz: hz) / magnitude(flat, rate: rate, hz: hz))
+                    let error = abs(20 * log10(magnitude(fir, rate: rate, hz: hz)) - heard)
+                    if error > worst.error { worst = (error, "\(band.type.rawValue) Q \(band.q), \(hz) Hz, \(rate)") }
+                }
+            }
+        }
+        print("EQPlayedSlopeTests linear phase 12 dB: worst \(worst.error) dB at \(worst.at)")
+        XCTAssertLessThan(worst.error, 0.1, worst.at)
+    }
+
+    func testHeadroomPredictionSeesAResonantPass() {
+        for q in [2.0, 10.0] {
+            let eq = StereoEQConfiguration(
+                channelMode: .linked, editChannel: .linked,
+                linkedBands: [EQBand(type: .lowPass, frequencyHz: 1_000, q: q)])
+            let boost = EQHeadroomPredictor.predict(configuration: eq, sampleRate: 48_000).boostDB
+            // Peak of a second-order low pass: Q / sqrt(1 - 1 / 4Q^2).
+            XCTAssertEqual(boost, 20 * log10(q / (1 - 1 / (4 * q * q)).squareRoot()), accuracy: 0.1)
+        }
     }
 
     // MARK: first-order sections (core types 11...14)
@@ -172,6 +210,21 @@ final class EQPlayedSlopeTests: XCTestCase {
         let onCentre = spec.stages.filter { $0.kind == N60_STAGE_PEQ.rawValue && $0.laneA == UInt32(centre) }
         XCTAssertEqual(onCentre.map { $0.params.count }, [64, 64])
         XCTAssertNoThrow(try UnifiedGraphHost(spec: spec))
+    }
+
+    /// The headroom model bounds first-order sections (it used to report "evaluation failed", which skips Apply).
+    func testHeadroomModelBoundsFirstOrderSections() throws {
+        for type in [EQFilterType.lowPass, .highPass, .lowShelf, .highShelf] {
+            for slope in [EQFilterSlope.db6, .db18] {
+                let spec = try stereoSpec(EQBand(type: type, frequencyHz: 1_000, gainDB: 9, slope: slope), rate: 48_000)
+                let results = HeadroomModel(spec: spec, laneCount: 2, strict: false, trimsDB: [:]).analyse()
+                for result in results {
+                    XCTAssertEqual(result.incomplete, [], "\(type.rawValue) \(slope.rawValue) dB")
+                    let boost = type == .lowShelf || type == .highShelf ? 9.0 : 0.0
+                    XCTAssertEqual(result.peakGainDB, boost, accuracy: 0.1, "\(type.rawValue) \(slope.rawValue) dB")
+                }
+            }
+        }
     }
 
     /// An exported first-order section stays first order.
