@@ -162,10 +162,11 @@ struct ProductionStatusDashboardView: View {
     @State private var overloadNotice: String?
     @Environment(\.openSignalPath) private var openSignalPath
     @ObservedObject private var history = ProductionMeterHub.eventHistory
-    @AppStorage(PreferenceKeys.Application.volumeStepResolution)
+    @AppStorage(PreferenceKeys.Application.volumeStepResolution, store: ProductProcessEnvironment.preferences)
     private var storedVolumeStepResolution = ApplicationVolumeStepResolution.standard.rawValue
     /// E38 S26: the newest event dismissed from the events banner; 0 means none. Kept in preferences so it survives a relaunch.
-    @AppStorage(PreferenceKeys.Application.dashboardEventsDismissedThrough)
+    @AppStorage(PreferenceKeys.Application.dashboardEventsDismissedThrough,
+        store: ProductProcessEnvironment.preferences)
     private var eventsDismissedThrough = 0.0
     @State private var telemetry = DashboardTelemetry()
     /// Shared by the Playback row and the attention list, so both go by one reading of the rate (E30 G40).

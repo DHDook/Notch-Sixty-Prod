@@ -120,7 +120,7 @@ extension ProductProfileController {
     }
 
     /// The Speakers page's way out of a block when the speakers no longer need a crossover. The page asks first.
-    func removeStoredCrossover(defaults: UserDefaults = .standard) throws {
+    func removeStoredCrossover(defaults: UserDefaults = ProductProcessEnvironment.preferences) throws {
         if engine.lifecycleState == .failed { engine.stop() }
         if selectedSystemProfile?.state.legacyCrossover != nil {
             var routing = selectedSystemProfile?.state.outputRouting
@@ -146,7 +146,7 @@ extension ProductProfileController {
     /// Before E39 S6d a crossover was never saved, so a user who had one starts this version without it. The driver
     /// checks they confirmed were saved, per output device: a confirmed tweeter or midrange on the selected output, with
     /// no Playback System storing a crossover, means one was in use. A notice only; it never blocks a start.
-    func lostCrossoverNotice(defaults: UserDefaults = .standard) -> String? {
+    func lostCrossoverNotice(defaults: UserDefaults = ProductProcessEnvironment.preferences) -> String? {
         guard !defaults.bool(forKey: Self.lostCrossoverNoticeKey),
               let output = engine.selectedOutputDevice,
               !systemProfiles.contains(where: { $0.state.speakerRouting != nil || $0.state.outputRouting?.enabled == true }),
@@ -157,7 +157,7 @@ extension ProductProfileController {
             + " not active now. If your speakers still need it, set it again on the Speakers & Room page before you play."
     }
 
-    func dismissLostCrossoverNotice(defaults: UserDefaults = .standard) {
+    func dismissLostCrossoverNotice(defaults: UserDefaults = ProductProcessEnvironment.preferences) {
         defaults.set(true, forKey: Self.lostCrossoverNoticeKey)
         objectWillChange.send()
     }

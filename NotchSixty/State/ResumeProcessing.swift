@@ -67,7 +67,7 @@ enum ResumePolicy {
 
 /// Persists the facts resume needs. Injectable defaults for tests.
 struct ResumeProcessingStore {
-    var defaults: UserDefaults = .standard
+    var defaults: UserDefaults = ProductProcessEnvironment.preferences
     typealias K = PreferenceKeys.Application
 
     struct Launch: Equatable {
@@ -114,7 +114,7 @@ final class ResumeProcessingCoordinator: ObservableObject {
     private let defaults: UserDefaults
     private var didBegin = false
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = ProductProcessEnvironment.preferences) {
         self.defaults = defaults
         store = ResumeProcessingStore(defaults: defaults)
     }
@@ -238,7 +238,7 @@ protocol PermissionStatusReading {
 /// Reads the real statuses. System audio has no public status call, so it reads "Allowed" once audio has been
 /// processed on this Mac and "Asked when needed" before that.
 struct SystemPermissionStatusReader: PermissionStatusReading {
-    var defaults: UserDefaults = .standard
+    var defaults: UserDefaults = ProductProcessEnvironment.preferences
 
     func state(for kind: PermissionKind) -> PermissionState {
         switch kind {

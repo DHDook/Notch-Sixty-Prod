@@ -10,7 +10,7 @@ final class E30ShipTests: XCTestCase {
     private static let sizes = [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)]
     private static let rates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]
     private let flags = FeatureFlags()
-    private var suite = "", defaults = UserDefaults.standard
+    private var suite = "", defaults = ProductProcessEnvironment.preferences
 
     override func setUp() async throws {
         suite = "E30ShipTests-\(UUID().uuidString)"
@@ -20,7 +20,7 @@ final class E30ShipTests: XCTestCase {
     override func tearDown() async throws {
         flags.resetOverrides()
         defaults.removePersistentDomain(forName: suite)
-        UserDefaults.standard.removeObject(forKey: CorrectionFreshnessSettings.defaultsKey)
+        ProductProcessEnvironment.preferences.removeObject(forKey: CorrectionFreshnessSettings.defaultsKey)
     }
 
     // MARK: Fixtures
@@ -160,7 +160,7 @@ final class E30ShipTests: XCTestCase {
         try engine.setVolumeLimit(quiet)
         try engine.setMasterVolumeLevel(0.2)
         engine.volumeSafety.setRemembersVolumePerSystem(true)
-        UserDefaults.standard.set(6, forKey: CorrectionFreshnessSettings.defaultsKey)
+        ProductProcessEnvironment.preferences.set(6, forKey: CorrectionFreshnessSettings.defaultsKey)
         let ambient = profiles.selectedSystemProfile?.state.ambientCompensation
 
         try snapshots.restore(saved.id)
@@ -191,7 +191,7 @@ final class E30ShipTests: XCTestCase {
             measurementContext: MeasurementContext(outputUID: "another", routing: 1, arrangement: 1)))
         for size in Self.sizes {
             for months in [0, 3] {
-                UserDefaults.standard.set(months, forKey: CorrectionFreshnessSettings.defaultsKey)
+                ProductProcessEnvironment.preferences.set(months, forKey: CorrectionFreshnessSettings.defaultsKey)
                 let page = HostedPage(
                     ProductionStatusDashboardView(
                         engine: rig.engine, profiles: rig.profiles, navigation: ProductionNavigation(), failsafeMessage: nil,

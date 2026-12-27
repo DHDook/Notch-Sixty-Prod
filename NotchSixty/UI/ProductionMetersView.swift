@@ -185,17 +185,25 @@ struct ProductionMetersView: View {
     /// E32 S3 (R19, design 7): everything that changes per tick lives in `tick`, which only `MeterTickScope`
     /// observes, so the page body (header, picker, cards that do not move) does not re-run at the poll rate.
     @State private var tick = MeterTickModel()
-    @AppStorage("meters.ballistics") private var ballisticsRaw = MeterBallistics.peak.rawValue
+    @AppStorage("meters.ballistics",
+        store: ProductProcessEnvironment.preferences)
+    private var ballisticsRaw = MeterBallistics.peak.rawValue
     @State private var meterRevision = 0
     @State private var grAttachment: UUID?
-    @AppStorage("meters.loudnessSource") private var loudnessSourceRaw = LoudnessSource.output.rawValue
+    @AppStorage("meters.loudnessSource",
+        store: ProductProcessEnvironment.preferences)
+    private var loudnessSourceRaw = LoudnessSource.output.rawValue
     /// E33 S8 (behind `e33.page-enhancements`): analysis cards, headroom strip, dropout counter and RTA mode.
     private let enhanced = FeatureFlags().isEnabled(.eqPageEnhancements)
     @ObservedObject private var history = ProductionMeterHub.eventHistory
     @State private var spectrumMode = SpectrumPageMode.spectrum
     /// E33 S6 (behind `e33.page-enhancements`): the one Peak hold and the Scale of the level bars.
-    @AppStorage(PreferenceKeys.Meters.peakHold) private var holdRaw = MeterHoldChoice.default.rawValue
-    @AppStorage(PreferenceKeys.Meters.scaleFloorDB) private var scaleRaw = MeterScaleChoice.default.rawValue
+    @AppStorage(PreferenceKeys.Meters.peakHold,
+        store: ProductProcessEnvironment.preferences)
+    private var holdRaw = MeterHoldChoice.default.rawValue
+    @AppStorage(PreferenceKeys.Meters.scaleFloorDB,
+        store: ProductProcessEnvironment.preferences)
+    private var scaleRaw = MeterScaleChoice.default.rawValue
     @State private var spectrogramWindow = SpectrogramWindow.tenSeconds
     /// E33 S17: the View of Spectrum, RTA and Spectrogram, and the pair of the Stereo page (codes of `AnalysisView`, `AnalysisPair`).
     @State private var analysisViewCode: UInt8 = 0
@@ -214,7 +222,9 @@ struct ProductionMetersView: View {
     private var outputTruePeakHold: TruePeakMaxHold { get { tick.outputTruePeakHold } nonmutating set { tick.outputTruePeakHold = newValue } }
     private var headroomStrip: HeadroomStripModel { get { tick.headroomStrip } nonmutating set { tick.headroomStrip = newValue } }
     private var loudnessHistory: LoudnessShortTermHistory { get { tick.loudnessHistory } nonmutating set { tick.loudnessHistory = newValue } }
-    @AppStorage(PreferenceKeys.Meters.loudnessTarget) private var loudnessTargetRaw = LoudnessHistoryTarget.default.rawValue
+    @AppStorage(PreferenceKeys.Meters.loudnessTarget,
+        store: ProductProcessEnvironment.preferences)
+    private var loudnessTargetRaw = LoudnessHistoryTarget.default.rawValue
     private var inputOvers: InputOversReading { get { tick.inputOvers } nonmutating set { tick.inputOvers = newValue } }
 
     private var viewOptions: AnalysisViewOptions { AnalysisViewOptions(transport: transportMeterSnapshot) }

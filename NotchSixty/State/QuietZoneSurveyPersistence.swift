@@ -21,7 +21,7 @@ struct QuietZoneSurveyRecord: Codable, Equatable, Sendable {
 final class QuietZoneSurveyStore {
     private let defaults: UserDefaults
 
-    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+    init(defaults: UserDefaults = ProductProcessEnvironment.preferences) { self.defaults = defaults }
 
     func load() -> QuietZoneSurveyRecord {
         guard let data = defaults.data(forKey: PreferenceKeys.quietZoneSurveys),

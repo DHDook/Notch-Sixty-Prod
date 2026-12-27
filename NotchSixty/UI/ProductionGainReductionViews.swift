@@ -173,7 +173,9 @@ struct GainReductionPanel: View {
         self.source = source
         self.curve = curve
         let isLimiter = curve?.kind == .limiter
-        _showCurve = AppStorage(wrappedValue: !isLimiter, PreferenceKeys.Dynamics.showTransferCurve(source.rawValue))
+        _showCurve = AppStorage(
+            wrappedValue: !isLimiter, PreferenceKeys.Dynamics.showTransferCurve(source.rawValue),
+            store: ProductProcessEnvironment.preferences)
     }
 
     var body: some View {

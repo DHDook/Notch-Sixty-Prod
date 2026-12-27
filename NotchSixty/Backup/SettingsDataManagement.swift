@@ -170,7 +170,7 @@ final class SettingsDataManager: ObservableObject {
         backup: NotchSixtyBackupService,
         store: AutomaticBackupStore = .standard(),
         isIdle: @escaping () -> Bool,
-        defaults: UserDefaults = .standard,
+        defaults: UserDefaults = ProductProcessEnvironment.preferences,
         appVersion: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—",
         appBuild: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—",
         now: @escaping () -> Date = Date.init,

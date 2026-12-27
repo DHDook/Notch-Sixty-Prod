@@ -12,11 +12,13 @@ struct ProductionDashboardView: View {
     /// E39 S6h: with a group of devices as the output, choosing another one is a setup change.
     var profiles: ProductProfileController?
     @State private var leavingGroup: OutputGroupLeave?
-    @AppStorage(PreferenceKeys.Application.volumeStepResolution)
+    @AppStorage(PreferenceKeys.Application.volumeStepResolution, store: ProductProcessEnvironment.preferences)
     private var storedVolumeStepResolution = ApplicationVolumeStepResolution.standard.rawValue
     @State private var actionError: String?
     /// E15: while Follow macOS output is on the picker is read-only (the flag forces the mode to fixed when off).
-    @AppStorage(OutputSelectionMode.defaultsKey) private var storedOutputMode = OutputSelectionMode.fixed.rawValue
+    @AppStorage(OutputSelectionMode.defaultsKey,
+        store: ProductProcessEnvironment.preferences)
+    private var storedOutputMode = OutputSelectionMode.fixed.rawValue
     private var followingMacOS: Bool {
         OutputSelectionMode.effective(
             stored: OutputSelectionMode(rawValue: storedOutputMode) ?? .fixed,

@@ -327,7 +327,7 @@ final class SpectrumDisplayModel {
     @ObservationIgnored private var lastIngestTime: Double?
     @ObservationIgnored private let defaults: UserDefaults
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = ProductProcessEnvironment.preferences) {
         self.defaults = defaults
         self.options = SpectrumDisplayOptions.load(from: defaults)
     }

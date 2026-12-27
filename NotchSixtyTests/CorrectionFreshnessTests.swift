@@ -21,7 +21,7 @@ final class CorrectionFreshnessTests: XCTestCase {
     override func tearDown() async throws {
         for root in roots { try? FileManager.default.removeItem(at: root) }
         roots = []
-        UserDefaults.standard.removeObject(forKey: CorrectionFreshnessSettings.defaultsKey)
+        ProductProcessEnvironment.preferences.removeObject(forKey: CorrectionFreshnessSettings.defaultsKey)
     }
 
     private func context(_ uid: String? = "dac-1", routing: UInt64 = 1, arrangement: UInt64 = 2) -> MeasurementContext {
@@ -152,7 +152,7 @@ final class CorrectionFreshnessTests: XCTestCase {
     // MARK: page row
 
     private func assertRowFits(width: CGFloat, height: CGFloat, file: StaticString = #filePath, line: UInt = #line) {
-        UserDefaults.standard.set(3, forKey: CorrectionFreshnessSettings.defaultsKey)
+        ProductProcessEnvironment.preferences.set(3, forKey: CorrectionFreshnessSettings.defaultsKey)
         let page = HostedPage(
             RoomCorrectionFreshnessRow(summary: summary(context: context("elsewhere")), profiles: makeProfiles()),
             size: CGSize(width: width, height: height))
@@ -171,12 +171,12 @@ final class CorrectionFreshnessTests: XCTestCase {
     /// G6: the menu stays inside the page and the note follows the stored choice while the row is on show, at both sizes.
     func testTheNoteFollowsTheReminderOnTheHostedRow() {
         for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {
-            UserDefaults.standard.set(0, forKey: CorrectionFreshnessSettings.defaultsKey)
+            ProductProcessEnvironment.preferences.set(0, forKey: CorrectionFreshnessSettings.defaultsKey)
             let page = HostedPage(
                 RoomCorrectionFreshnessRow(summary: summary(context: context("elsewhere")), profiles: makeProfiles()), size: size)
             XCTAssertEqual(page.drawnControls.count, 1, "the reminder menu")
             for months in [0, 3, 6, 0] {
-                UserDefaults.standard.set(months, forKey: CorrectionFreshnessSettings.defaultsKey)
+                ProductProcessEnvironment.preferences.set(months, forKey: CorrectionFreshnessSettings.defaultsKey)
                 page.settle()
                 let note = page.selectableTexts.first { $0.text.hasPrefix("This room correction may be out of date") }
                 XCTAssertEqual(note != nil, months > 0, "\(months) months")

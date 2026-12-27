@@ -32,7 +32,7 @@ final class QuietZoneMeasuredLatencyStore {
     private let defaults: UserDefaults
     private var entries: [QuietZoneLatencyKey: QuietZoneMeasuredLatency]
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = ProductProcessEnvironment.preferences) {
         self.defaults = defaults
         let data = defaults.data(forKey: PreferenceKeys.quietZoneMeasuredLatency)
         let decoded = data.flatMap { try? JSONDecoder().decode([QuietZoneMeasuredLatency].self, from: $0) }

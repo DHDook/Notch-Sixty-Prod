@@ -119,7 +119,7 @@ final class EQProgramAnalyserController: ObservableObject {
     private let defaults: UserDefaults
     private let tapAnalyzer = ProductionSpectrumAnalyzer()
 
-    init(source: EQProgramAnalysisSource, defaults: UserDefaults = .standard) {
+    init(source: EQProgramAnalysisSource, defaults: UserDefaults = ProductProcessEnvironment.preferences) {
         self.source = source
         self.defaults = defaults
         self.isOn = defaults.bool(forKey: PreferenceKeys.Equalizer.programAnalyser)

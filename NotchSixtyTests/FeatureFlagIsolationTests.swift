@@ -2,37 +2,31 @@ import XCTest
 @testable import NotchSixty
 
 /// E1 S12 (E23 G72): parallel XCTest workers and consecutive tests never see each other's feature-flag overrides or the
-/// process-wide graph policies another test changed. Each worker keeps its overrides in a suite of its own process
-/// (`FeatureFlags.overrideDefaults`), and the bundle's principal class (`TestProcessIsolation`) puts the overrides and the
-/// launch-time policies back after every test. The app outside XCTest still uses `.standard`.
+/// process-wide graph policies another test changed. Each worker keeps its overrides in the preferences suite of its own
+/// process (`FeatureFlags.overrideDefaults`, `TestHostPreferencesTests`), and the bundle's principal class
+/// (`TestProcessIsolation`) empties it and puts the launch-time policies back after every test.
 @MainActor
 final class FeatureFlagIsolationTests: XCTestCase {
     /// A graduated flag, so "on" is its launch value outside the flags-off matrix.
     private let flag = FeatureFlag.mimoTreatment
     private static let leftoverFlag = FeatureFlag.idleRender
 
-    func testTheAppKeepsStandardAndEachWorkerProcessGetsItsOwnSuite() throws {
-        XCTAssertNil(FeatureFlags.overrideSuiteName(environment: [:], processIdentifier: 4_321), "the app keeps .standard")
-        let hosting = ["XCTestConfigurationFilePath": "/tmp/x.xctestconfiguration"]
-        let first = try XCTUnwrap(FeatureFlags.overrideSuiteName(environment: hosting, processIdentifier: 4_321))
-        let second = try XCTUnwrap(FeatureFlags.overrideSuiteName(environment: hosting, processIdentifier: 4_322))
-        XCTAssertNotEqual(first, second, "two workers (two processes) get two suites")
-        XCTAssertTrue(first.hasPrefix(FeatureFlags.testOverrideSuitePrefix))
+    func testOverridesLiveInThisProcesssPreferences() {
+        XCTAssertTrue(FeatureFlags.overrideDefaults === ProductProcessEnvironment.preferences)
         XCTAssertFalse(FeatureFlags.overrideDefaults === UserDefaults.standard, "this test host does not use the shared domain")
-        let process = ProcessInfo.processInfo
-        XCTAssertEqual(
-            FeatureFlags.overrideSuiteName(environment: process.environment, processIdentifier: process.processIdentifier),
-            FeatureFlags.testOverrideSuitePrefix + String(process.processIdentifier))
     }
 
     /// Two worker processes, each with the store its process id names: an override in one is invisible to the other.
     func testAnOverrideInOneWorkersStoreIsInvisibleToAnother() throws {
-        let hosting = ["XCTestConfigurationFilePath": "/tmp/x.xctestconfiguration"]
-        let names = try [90_001, 90_002].map {
-            try XCTUnwrap(FeatureFlags.overrideSuiteName(environment: hosting, processIdentifier: Int32($0)))
-        }
+        let names = [90_001, 90_002].map { ProductProcessEnvironment.testPreferencesSuiteName(processIdentifier: $0) }
         let stores = try names.map { try XCTUnwrap(UserDefaults(suiteName: $0)) }
-        defer { for (store, name) in zip(stores, names) { store.removePersistentDomain(forName: name) } }
+        defer {
+            for (store, name) in zip(stores, names) {
+                store.removePersistentDomain(forName: name)
+                CFPreferencesAppSynchronize(name as CFString)
+                try? FileManager.default.removeItem(atPath: name + ".plist")
+            }
+        }
         let workerA = FeatureFlags(defaults: stores[0], policy: .storedOverrides, arguments: [], environment: [:])
         let workerB = FeatureFlags(defaults: stores[1], policy: .storedOverrides, arguments: [], environment: [:])
         XCTAssertTrue(workerA.isEnabled(flag))

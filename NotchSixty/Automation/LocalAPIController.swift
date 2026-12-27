@@ -61,7 +61,7 @@ final class LocalAPIController: ObservableObject {
     init(
         service: ControlService,
         store: LocalAPITokenStore = KeychainLocalAPITokenStore(),
-        defaults: UserDefaults = .standard,
+        defaults: UserDefaults = ProductProcessEnvironment.preferences,
         flags: @escaping @MainActor () -> FeatureFlags = { FeatureFlags() },
         configuration: LocalAPIServer.Configuration = .init(),
         clock: ControlClock = SystemControlClock(),

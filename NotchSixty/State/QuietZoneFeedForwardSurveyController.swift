@@ -130,7 +130,7 @@ final class QuietZoneFeedForwardSurveyController: ObservableObject {
     init(
         quietZone: ActiveQuietZoneController,
         calibration: RoomCorrectionCalibrationController,
-        defaults: UserDefaults = .standard,
+        defaults: UserDefaults = ProductProcessEnvironment.preferences,
         captureFactory: @escaping QuietZoneFeedForwardPairCaptureFactory = { device, reference, error in
             try FeedForwardReferenceTransport(
                 microphone: device, inputChannelIndex: reference, errorChannelIndex: error

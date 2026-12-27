@@ -1102,7 +1102,9 @@ private struct ProductSafeLaunchSheet: View {
 
 struct StereoSignatureVUMeterPanel: View {
     var engine: AudioIOEngine
-    @AppStorage(PreferenceKeys.vuMetersEnabled) private var vuMetersEnabled = true
+    @AppStorage(PreferenceKeys.vuMetersEnabled,
+        store: ProductProcessEnvironment.preferences)
+    private var vuMetersEnabled = true
     @State private var leftVU = ProductionVUScale.minimumVU
     @State private var rightVU = ProductionVUScale.minimumVU
     @Environment(\.colorScheme) private var colorScheme

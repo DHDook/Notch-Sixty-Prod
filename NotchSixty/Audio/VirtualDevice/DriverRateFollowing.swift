@@ -31,7 +31,7 @@ protocol RateFollowingStore: AnyObject {
 final class UserDefaultsRateFollowingStore: RateFollowingStore {
     static let key = "n60.e36.automaticRateFollowing"
     private let defaults: UserDefaults
-    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+    init(defaults: UserDefaults = ProductProcessEnvironment.preferences) { self.defaults = defaults }
     /// Off until the user turns it on.
     var isEnabled: Bool {
         get { defaults.bool(forKey: Self.key) }

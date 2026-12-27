@@ -40,7 +40,8 @@ enum LoudnessHistoryTarget: Int, CaseIterable, Identifiable, Sendable {
     static let `default` = LoudnessHistoryTarget.minus16
 
     static func stored() -> LoudnessHistoryTarget {
-        LoudnessHistoryTarget(rawValue: UserDefaults.standard.integer(forKey: PreferenceKeys.Meters.loudnessTarget)) ?? .default
+        let raw = ProductProcessEnvironment.preferences.integer(forKey: PreferenceKeys.Meters.loudnessTarget)
+        return LoudnessHistoryTarget(rawValue: raw) ?? .default
     }
 
     /// The Loudness Match target if that stage is on, else the chosen value.

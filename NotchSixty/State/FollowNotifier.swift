@@ -127,7 +127,7 @@ final class FollowNotificationController: ObservableObject {
     init(
         notifier: any FollowNotifier,
         scheduler: any FollowScheduling = DispatchFollowScheduler(),
-        defaults: UserDefaults = .standard,
+        defaults: UserDefaults = ProductProcessEnvironment.preferences,
         isActive: @escaping @MainActor () -> Bool
     ) {
         self.notifier = notifier

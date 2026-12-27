@@ -138,7 +138,7 @@ struct SpeakerCommissioningConfirmations: Codable, Equatable, Sendable {
 
 /// Saves the confirmations (a small JSON blob in the app's defaults). Injectable so tests use their own suite.
 struct SpeakerCommissioningConfirmationStore {
-    var defaults: UserDefaults = .standard
+    var defaults: UserDefaults = ProductProcessEnvironment.preferences
     var key = "n60.e8.commissioningConfirmations"
 
     func load() -> SpeakerCommissioningConfirmations {
