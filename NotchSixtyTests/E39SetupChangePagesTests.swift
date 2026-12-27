@@ -30,6 +30,8 @@ final class E39SetupChangePagesTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
+    private static let rates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]
+
     // MARK: Fakes
 
     private final class Catalog: OutputDeviceCataloging {
@@ -108,6 +110,8 @@ final class E39SetupChangePagesTests: XCTestCase {
         let engine: AudioIOEngine
         let profiles: ProductProfileController
         let volume: Volume
+        let catalog: Catalog
+        let monitor: Monitor
         var setup: SpeakerSetupState { .capture(engine: engine, profiles: profiles) }
         var stored: PlaybackSystemState? { profiles.selectedSystemProfile?.state }
         var playing: Bool { engine.lifecycleState == .running }
@@ -116,17 +120,18 @@ final class E39SetupChangePagesTests: XCTestCase {
         }
     }
 
-    private func launch(_ devices: [String] = ["dac", "other", "third"]) throws -> App {
+    private func launch(_ devices: [String] = ["dac", "other", "third"], rate: Double = 48_000) throws -> App {
         let ids: [String: AudioDeviceID] = ["dac": 70, "other": 71, "third": 72]
         let catalog = Catalog(devices.map { uid in
             AudioOutputDevice(
-                deviceID: ids[uid]!, uid: uid, name: "The \(uid)", nominalSampleRate: 48_000,
+                deviceID: ids[uid]!, uid: uid, name: "The \(uid)", nominalSampleRate: rate,
                 availableSampleRateRanges: [AudioSampleRateRange(minimum: 44_100, maximum: 384_000)], outputChannelCount: 8)
         })
         let volume = Volume()
+        let monitor = Monitor()
         let engine = AudioIOEngine(
             deviceCatalog: catalog, initialRouteConfiguration: AudioRouteConfiguration(selectedOutputUID: devices[0]),
-            eventMonitor: Monitor(), masterVolumeController: volume, outputBufferSizeController: Buffers())
+            eventMonitor: monitor, masterVolumeController: volume, outputBufferSizeController: Buffers())
         engines.append(engine)
         _ = try engine.refreshOutputDevices()
         let driver = FakeSatelliteDriver()
@@ -154,7 +159,7 @@ final class E39SetupChangePagesTests: XCTestCase {
         try FileManager.default.createDirectory(at: store.deletingLastPathComponent(), withIntermediateDirectories: true)
         let profiles = ProductProfileController(engine: engine, storageURL: store)
         profiles.restoreSelectedLayers()
-        return App(engine: engine, profiles: profiles, volume: volume)
+        return App(engine: engine, profiles: profiles, volume: volume, catalog: catalog, monitor: monitor)
     }
 
     // MARK: Fixtures
@@ -275,6 +280,7 @@ final class E39SetupChangePagesTests: XCTestCase {
     // MARK: Output Routing page
 
     func testEachDeviceEditOfTheOutputRoutingPageIsOneChange() async throws {
+        try requireGraduated(.multiDAC)
         struct Edit {
             var name: String, start: Start
             var run: (OutputRoutingPageModel) -> Void
@@ -306,6 +312,7 @@ final class E39SetupChangePagesTests: XCTestCase {
     }
 
     func testAnEditOfTheOutputRoutingPageWhoseStartFailsIsUndoneAndSaysWhy() async throws {
+        try requireGraduated(.multiDAC)
         let app = try await app(.activeGroup)
         installStart(app, failing: 1)
         let before = app.setup, stored = app.stored
@@ -323,7 +330,82 @@ final class E39SetupChangePagesTests: XCTestCase {
     }
 
     /// The page may wire a tweeter elsewhere but never leave it on its output without a high-pass.
+    /// E39 S8: the whole feature through the production page and engine. A two-way on one device gets a second device,
+    /// its tweeters move there and play; live treatment is refused on the two clocks; unplugging the second device stops
+    /// everything and waits for it; the group is left only with the crossover back on one device, nothing louder.
+    func testAGroupFromOneDevicePlaysWaitsAndIsLeftNoLouderAtEveryRate() async throws {
+        try requireGraduated(.multiDAC)
+        for rate in Self.rates {
+            let label = "\(rate) Hz"
+            let app = try launch(rate: rate)
+            var trimmed = Self.twoWay()
+            for s in trimmed.speakers.indices {
+                for w in trimmed.speakers[s].ways.indices where trimmed.speakers[s].ways[w].highPass != nil {
+                    trimmed.speakers[s].ways[w].trimDB = -6
+                }
+            }
+            var state = SpeakerSetupState()
+            state.routing = .captured(trimmed)
+            let made = await app.profiles.commit(state)
+            XCTAssertEqual(made.outcome, .committed, label)
+            installStart(app)
+            try app.engine.start()
+
+            func trims() -> [Double] {
+                app.engine.speakerRoutingConfiguration?.speakers.flatMap { $0.ways.map(\.trimDB) } ?? []
+            }
+            let before = trims()
+            let model = page(app)
+            func moveTweeters(to uid: String) async throws {
+                model.reload(devices: app.engine.outputDevices)
+                let tweeters = try XCTUnwrap(model.document?.routing).speakers.flatMap(\.ways).filter { $0.highPass != nil }
+                XCTAssertEqual(tweeters.count, 2, label)
+                for tweeter in tweeters { model.setWayDevice(tweeter.id, deviceUID: uid) }
+                model.applyConnections()
+                XCTAssertNil(model.errorText, label)
+                await finished(app)
+            }
+
+            model.addDevice("other")
+            await finished(app)
+            try await moveTweeters(to: "other")
+            XCTAssertEqual(app.engine.activeOutputGroup?.deviceUIDs, ["dac", "other"], "\(label): \(model.errorText ?? "")")
+            XCTAssertEqual(app.wiring.filter { $0.deviceUID == "other" }.count, 2, label)
+            XCTAssertEqual(trims(), before, "\(label): nothing is louder on the new device")
+            XCTAssertTrue(app.playing, label)
+            XCTAssertNotNil(app.engine.nChannelTransportSession?.satelliteOutput, label)
+            XCTAssertNotNil(app.engine.outputGroupClockRefusal, "\(label): two clocks refuse Quiet Zone")
+            XCTAssertEqual(app.engine.mimoTreatmentContext().outputGroupClockRefusal, app.engine.outputGroupClockRefusal, label)
+
+            let device = try XCTUnwrap(app.catalog.devices.first { $0.uid == "other" })
+            app.catalog.devices.removeAll { $0.uid == "other" }
+            app.monitor.onDeviceListChanged?()
+            XCTAssertEqual(app.engine.lifecycleState, .recoveringOutput, label)
+            XCTAssertNil(app.engine.nChannelTransportSession, "\(label): nothing plays on the devices that are left")
+            XCTAssertEqual(app.engine.routeConfiguration.selectedOutputUID, "dac", "\(label): no other output is taken")
+            app.catalog.devices.append(device)
+            app.monitor.onDeviceListChanged?()
+            let deadline = Date().addingTimeInterval(3)
+            while !app.playing, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertTrue(app.playing, "\(label): it starts again when the device is back")
+
+            let wired = app.setup
+            XCTAssertThrowsError(try app.profiles.leaveOutputGroup(playingOn: "third"), "\(label): never without the crossover")
+            XCTAssertEqual(app.setup, wired, label)
+            try await moveTweeters(to: "dac")
+            model.removeDevice("other")
+            XCTAssertNil(model.errorText, label)
+            await finished(app)
+            XCTAssertNil(app.engine.activeOutputGroup, label)
+            XCTAssertNil(app.stored?.storedOutputGroup, label)
+            XCTAssertEqual(app.wiring.map(\.deviceUID), Array(repeating: "dac", count: 4), label)
+            XCTAssertEqual(trims(), before, "\(label): leaving is not louder")
+            app.engine.stop()
+        }
+    }
+
     func testTheOutputRoutingPageMovesAWayAndRefusesALostCrossover() async throws {
+        try requireGraduated(.multiDAC)
         let app = try await app(.activeGroup)
         installStart(app)
         let model = page(app)
@@ -347,6 +429,7 @@ final class E39SetupChangePagesTests: XCTestCase {
 
     // E39 S8 (G10): a layout's wiring is changed in the layout, so Full setup and this page stay in step.
     func testTheOutputRoutingPageMovesTheWiringOfAStoredLayout() async throws {
+        try requireGraduated(.multiDAC)
         let app = try await app(.arrangedGroup)
         installStart(app)
         let model = page(app)
@@ -387,6 +470,7 @@ final class E39SetupChangePagesTests: XCTestCase {
 
     /// Left and right swapped in the routing alone: moving the sub must not swap them back.
     func testMovingTheSubAfterASwapMovesTheLayoutAndKeepsTheSwap() async throws {
+        try requireGraduated(.multiDAC)
         let app = try await app(.arrangedGroup)
         installStart(app)
         var swapped = try XCTUnwrap(app.profiles.selectedOutputSetupDocument())
@@ -410,6 +494,7 @@ final class E39SetupChangePagesTests: XCTestCase {
     // MARK: Speakers page
 
     func testTheSpeakersEditorKeepsTheGroupItsLevelsAndNeverLosesACrossover() async throws {
+        try requireGraduated(.multiDAC)
         for playing in [false, true] {
             let app = try await app(.arrangedGroup, playing: playing)
             installStart(app)
@@ -475,6 +560,7 @@ final class E39SetupChangePagesTests: XCTestCase {
     /// The step written without a setup change (G52): the group goes and comes with its routing, the playing session is built
     /// once for it, and writing the same setup again, as a snapshot restore does, starts nothing.
     func testAnEditStateWrittenAtOnceBringsItsGroup() async throws {
+        try requireGraduated(.multiDAC)
         let app = try await app(.activeGroup, playing: false)
         let grouped = SpeakersPageEditState.current(engine: app.engine, profiles: app.profiles)
         var alone = grouped
@@ -502,6 +588,7 @@ final class E39SetupChangePagesTests: XCTestCase {
 
     /// A leader that drives no speaker gives only the clock (G119): the group plays, one device is refused as before.
     func testAGroupWhoseLeaderDrivesNoSpeakerPlays() async throws {
+        try requireGraduated(.multiDAC)
         let app = try launch()
         app.volume.hardware = false
         try app.engine.syncMasterVolumeMonitorToSelectedOutput()
@@ -539,6 +626,7 @@ final class E39SetupChangePagesTests: XCTestCase {
 
     /// G145: the last speaker may leave a leader with its own volume; the app's volume reaches the other device.
     func testAnEditThatSilencesALeaderWithItsOwnVolumeKeepsAppVolume() async throws {
+        try requireGraduated(.multiDAC)
         let app = try launch()
         var pair = Self.pair()
         pair.speakers[1].ways[0].endpoint = Self.ep("other", 1)
@@ -578,6 +666,7 @@ final class E39SetupChangePagesTests: XCTestCase {
     // MARK: Crossover editor
 
     func testMovingAnOutputInTheRoutingEditorOfAGroupIsOneChange() async throws {
+        try requireGraduated(.multiDAC)
         let app = try await app(.activeGroup)
         let starts = installStart(app)
         var moved = try XCTUnwrap(app.engine.speakerRoutingConfiguration)
@@ -602,6 +691,7 @@ final class E39SetupChangePagesTests: XCTestCase {
     // MARK: Choosing an output (G45, Q15)
 
     func testChoosingAnOutputDuringAGroupAsksAndTheAnswerIsOneChange() async throws {
+        try requireGraduated(.multiDAC)
         for start in [Start.activeGroup, .pairGroup, .arrangedGroup] {
             for playing in [false, true] {
                 let app = try await app(start, playing: playing)
@@ -642,6 +732,7 @@ final class E39SetupChangePagesTests: XCTestCase {
 
     /// The left output moves with its cut and its protection; nothing on the new device is louder than it was.
     func testLeavingAGroupKeepsTheLevelsAndTheProtection() async throws {
+        try requireGraduated(.multiDAC)
         let app = try await app(.pairGroup)
         installStart(app)
         try app.profiles.leaveOutputGroup(playingOn: "third")
@@ -698,6 +789,7 @@ final class E39SetupChangePagesTests: XCTestCase {
 
     /// Speakers that need a device profile cannot hold a limiter, so a protected one is refused on a new device as well.
     func testSpeakersThatCannotHoldALimiterAreRefusedOnANewDevice() async throws {
+        try requireGraduated(.multiDAC)
         let app = try await app(.arrangedGroup)
         try await protect(app, speaker: 1)
         let base = app.profiles.captureSystemState()
@@ -760,6 +852,7 @@ final class E39SetupChangePagesTests: XCTestCase {
 
     /// Another page moves the leader and the undo puts it back: the next speaker edit still belongs to the whole group.
     func testAnEditAfterAnUndoOfTheLeaderKeepsTheGroup() async throws {
+        try requireGraduated(.multiDAC)
         for refreshed in [true, false] {
             let app = try await app(.arrangedGroup, playing: false)
             let editor = SpeakersArrangementEditorModel(engine: app.engine, profiles: app.profiles)
@@ -783,6 +876,7 @@ final class E39SetupChangePagesTests: XCTestCase {
     }
 
     func testALeaveWhoseStartFailsKeepsTheGroupPlaying() async throws {
+        try requireGraduated(.multiDAC)
         let app = try await app(.pairGroup)
         installStart(app, failing: 1)
         let before = app.setup, stored = app.stored
@@ -807,6 +901,7 @@ final class E39SetupChangePagesTests: XCTestCase {
     }
 
     func testTheClockDoctorMovesTheLeaderOfTheGroup() async throws {
+        try requireGraduated(.multiDAC)
         for start in [Start.activeGroup, .arrangedGroup] {
             let app = try await app(start)
             installStart(app)
@@ -898,8 +993,57 @@ final class E39SetupChangePagesTests: XCTestCase {
         }
         let formats = Formats()
         let selected = HostedPage(OutputFormatPicker(engine: app.engine, control: formats))
-        XCTAssertEqual(formats.asked, [70], "the Dashboard's menu stays with the selected output")
+        XCTAssertEqual(formats.asked, [70], "the menu without a device, as with the flag off, is the selected output's")
         withExtendedLifetime(selected) {}
+    }
+
+    /// E39 S8: with the Dashboard's menu gone, one DAC still has its sample formats on Output Routing.
+    func testOneDeviceHasItsFormatMenuOnOutputRouting() async throws {
+        try requireGraduated(.autoDither, .multiDAC)
+        let app = try await app(.active, playing: false)
+        let formats = Formats()
+        let hosted = HostedPage(ProductionOutputRoutingPage(
+            model: page(app), devices: app.engine.outputDevices, engine: app.engine, formatControl: formats),
+            size: CGSize(width: 1_280, height: 800))
+        XCTAssertEqual(formats.asked, [70])
+        withExtendedLifetime(hosted) {}
+    }
+
+    /// E39 S8: one DAC with no speaker setup of any kind, as a new user has it.
+    func testAPlainSingleDeviceHasItsFormatMenuOnOutputRouting() async throws {
+        try requireGraduated(.autoDither, .multiDAC)
+        let app = try launch(["dac"])
+        let model = page(app)
+        let formats = Formats()
+        let hosted = HostedPage(ProductionOutputRoutingPage(
+            model: model, devices: app.engine.outputDevices, engine: app.engine, formatControl: formats),
+            size: CGSize(width: 1_280, height: 800))
+        XCTAssertEqual(model.deviceRows.map(\.uid), ["dac"])
+        XCTAssertEqual(formats.asked, [70])
+        withExtendedLifetime(hosted) {}
+    }
+
+    /// E39 S8: a stored arrangement on one DAC and another one picked: the device in use is not in the group, and it
+    /// still has its format menu. A device that is neither has none.
+    func testTheDeviceInUseHasAFormatMenuWhenTheArrangementListsAnother() async throws {
+        try requireGraduated(.autoDither, .multiDAC)
+        let app = try launch()
+        try app.engine.selectOutput(uid: "other")
+        var arrangement = Self.subOnSecond()
+        arrangement.outputs = SystemOutputs(group: Self.group(["dac"]))
+        arrangement.subwooferCount = 0
+        arrangement.subOutputs = []
+        var state = PlaybackSystemState()
+        state.associatedOutputUID = "other"
+        state.systemArrangement = arrangement
+        let model = OutputRoutingPageModel(load: { OutputSetupDocument(state: state) }, store: { _ in })
+        let formats = Formats()
+        let hosted = HostedPage(ProductionOutputRoutingPage(
+            model: model, devices: app.engine.outputDevices, engine: app.engine, formatControl: formats),
+            size: CGSize(width: 1_280, height: 800))
+        XCTAssertEqual(model.deviceRows.first { $0.uid == "other" }?.inGroup, false)
+        XCTAssertEqual(formats.asked, [70, 71])
+        withExtendedLifetime(hosted) {}
     }
 
     func testThePlaybackRowFitsWithAGroupAsTheOutput() async throws {

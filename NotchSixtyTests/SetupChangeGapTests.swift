@@ -508,6 +508,7 @@ final class SetupChangeGapTests: XCTestCase {
     }
 
     func testTheUsersOwnMuteAndVolumeSurviveTheGap() async throws {
+        try requireGraduated(.multiDAC)
         let muted = try playingActive()
         muted.volume.muted = [70]
         installStart(muted)
@@ -863,6 +864,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// G54: a group is built on its leader, across all its devices; a headphone profile over any of their crossovers is refused.
     func testAHeadphoneProfileIsRefusedOverTheCrossoverOfAnyDeviceOfAGroup() throws {
+        try requireGraduated(.multiDAC)
         let app = try launch()
         app.engine.setOutputGroup(Self.group(["dac", "other"]))
         try app.engine.replaceHeadphoneDeviceProfileConfiguration(HeadphoneDeviceProfileConfiguration(enabled: true, name: "HP"))
@@ -982,6 +984,7 @@ final class SetupChangeGapTests: XCTestCase {
     /// G62, second half: after a calibrated group's system is deleted, the next one has nothing of it, and a calibration
     /// made then is stored without the deleted system's group.
     func testACalibrationAfterDeletingAGroupsSystemHoldsNothingOfIt() throws {
+        try requireGraduated(.multiDAC)
         for nextIsGroup in [false, true] {
             for playing in [false, true] {
                 let label = "next is a group \(nextIsGroup), playing \(playing)"
@@ -1356,6 +1359,7 @@ final class SetupChangeGapTests: XCTestCase {
     }
 
     func testAGroupWithOtherSettingsStopsFirst() async throws {
+        try requireGraduated(.multiDAC)
         let app = try playingActive()
         installStart(app)
         _ = await app.profiles.commit(Self.toGroup)
@@ -1561,6 +1565,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// Nothing here depends on a flag: the mute is live for everyone.
     func testTheNextLaunchPutsBackWhatACrashInTheGapLeft() async throws {
+        try requireGraduated(.multiDAC)
         for flag in [true, false] {
             for hasMute in [true, false] {
                 flags.setEnabled(true, for: .multiDAC)
@@ -1804,6 +1809,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// A choice made in the app during the gap is part of the record, but nothing comes back louder than it was.
     func testAChoiceMadeInTheAppDuringTheGapComesBackOnlyWhereItIsQuieter() async throws {
+        try requireGraduated(.multiDAC)
         for (hasMute, grouped) in [(true, false), (false, false), (true, true), (false, true)] {
             // With the flag off the group is ignored and the device's own volume is the app's, as before E39 G145.
             flags.setEnabled(grouped, for: .multiDAC)
@@ -1976,6 +1982,7 @@ final class SetupChangeGapTests: XCTestCase {
     }
 
     func testASystemSwitchOnARunningGroupStoresAndPlaysItsCalibration() throws {
+        try requireGraduated(.multiDAC)
         for hasMute in [true, false] {
             try? FileManager.default.removeItem(at: store)
             let hardware = Volume()
@@ -2037,6 +2044,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// Two systems on the same group and crossovers differ only in their calibration.
     func testASwitchBetweenTwoCalibrationsOfARunningGroupKeepsEachOne() throws {
+        try requireGraduated(.multiDAC)
         try? FileManager.default.removeItem(at: store)
         let app = try launch(recordsMutes: true)
         let built = try recordSessions(app)
@@ -2079,6 +2087,7 @@ final class SetupChangeGapTests: XCTestCase {
     /// A calibration is refused while a setup change on the running group starts playback again; a crash in that gap leaves
     /// a record of both members, and the next launch puts both back.
     func testACalibrationIsRefusedAndACrashIsRepairedWhileARunningGroupChanges() async throws {
+        try requireGraduated(.multiDAC)
         try? FileManager.default.removeItem(at: store)
         let hardware = Volume()
         hardware.levels = [70: 0.4, 71: 0.6]
@@ -2248,6 +2257,7 @@ final class SetupChangeGapTests: XCTestCase {
     }
 
     func testLosingADeviceOfAGroupMutesTheOthersThatNeedTheirCrossoverUntilItIsBack() async throws {
+        try requireGraduated(.multiDAC)
         for hasMute in [true, false] {
             let hardware = Volume()
             hardware.hasMute = hasMute
@@ -2279,6 +2289,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// Every other way out of the wait gives the device its sound back.
     func testAGroupsMuteEndsWithStopQuitAFailureAndAnotherSetup() async throws {
+        try requireGraduated(.multiDAC)
         for way in ["Stop", "Quit", "failure", "another setup"] {
             let app = try await playingGroup(recordsMutes: true)
             let gone = lose("other", app)
@@ -2312,6 +2323,7 @@ final class SetupChangeGapTests: XCTestCase {
     }
 
     func testTheNextLaunchPutsBackADeviceMutedForALostGroupMember() async throws {
+        try requireGraduated(.multiDAC)
         let hardware = Volume()
         hardware.levels[70] = 0.4
         let crashed = try await playingGroup(on: hardware, recordsMutes: true)
@@ -2329,6 +2341,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// Two devices go; the one that comes back first waits muted, and a second loss of a device does the same.
     func testADeviceThatReturnsWhileAnotherIsAwayIsMutedToo() async throws {
+        try requireGraduated(.multiDAC)
         let app = try await playingGroup()
         let tweeters = lose("other", app), idle = lose("third", app)
         XCTAssertTrue(app.volume.isSilent(70))
@@ -2348,6 +2361,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// The user's own unmute stays, and a device that cannot be muted is named: both with the warning.
     func testADeviceThatPlaysDuringTheWaitIsNamed() async throws {
+        try requireGraduated(.multiDAC)
         let app = try await playingGroup()
         lose("third", app)
         XCTAssertEqual(app.volume.muted, [70, 71])
@@ -2372,6 +2386,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// A device lost during sleep, and one whose crossover is edited away while the group waits.
     func testADeviceLostDuringSleepMutesTheOthersAfterTheWake() async throws {
+        try requireGraduated(.multiDAC)
         let app = try await playingGroup()
         app.monitor.onWillSleep?()
         app.catalog.devices.removeAll { $0.uid == "other" }
@@ -2552,6 +2567,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// The editor of a group makes one checked change; its confirmation covers the low-pass there too.
     func testRemovingALowPassInAGroupAsksAndTheAnswerIsOneChange() async throws {
+        try requireGraduated(.multiDAC)
         let app = try await playingGroup()
         installStart(app)
         var open = try XCTUnwrap(app.engine.speakerRoutingConfiguration)
@@ -2575,6 +2591,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// E39 S8 (G118): with every output here and only the programme source gone, the crossover outputs are muted too.
     func testAGroupWaitingOnlyForItsProgramSourceMutesTheOutputsThatNeedTheirCrossover() async throws {
+        try requireGraduated(.multiDAC)
         let hardware = Volume()
         hardware.levels = [70: 0.4, 71: 0.6, 72: 0.5]
         let app = try await playingGroup(on: hardware)

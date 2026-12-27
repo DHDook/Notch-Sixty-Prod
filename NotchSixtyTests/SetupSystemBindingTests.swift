@@ -254,6 +254,7 @@ final class SetupSystemBindingTests: XCTestCase {
     // MARK: Every action, with everything applied
 
     func testNoActionWritesAnotherSystem() async throws {
+        try requireGraduated(.multiDAC)
         for shape in Shape.allCases {
             for playing in [false, true] {
                 let label = "\(shape), playing \(playing)"
@@ -347,6 +348,7 @@ final class SetupSystemBindingTests: XCTestCase {
 
     /// Both give the own system what they give it when it is selected, and leave the other one and what plays alone.
     func testCancelAndCloseWhileAwayPutTheOwnSystemBack() async throws {
+        try requireGraduated(.multiDAC)
         for shape in Shape.allCases {
             for playing in [false, true] {
                 for close in [false, true] {
@@ -405,6 +407,7 @@ final class SetupSystemBindingTests: XCTestCase {
 
     /// The old Cancel while the own system is selected gives the same stored state, so the two ways cannot drift apart.
     func testCancelWhileAwayStoresWhatCancelStoresAtEveryRate() async throws {
+        try requireGraduated(.multiDAC)
         for shape in Shape.allCases {
             for rate in Self.rates {
                 let label = "\(shape), \(rate) Hz"
@@ -458,6 +461,7 @@ final class SetupSystemBindingTests: XCTestCase {
     }
 
     func testARunWhoseSystemWasDeletedCanOnlyBeClosed() async throws {
+        try requireGraduated(.multiDAC)
         for close in [false, true] {
             let c = try make(.group)
             defer { c.rig.tearDown() }
@@ -494,6 +498,7 @@ final class SetupSystemBindingTests: XCTestCase {
 
     /// The switch happens while the alignment, the bass or the correction is being worked out or written.
     func testADesignInProgressWritesNothingAfterASwitchOrACancel() async throws {
+        try requireGraduated(.multiDAC)
         enum Interruption: CaseIterable { case switched, switchedAndBack, cancelled }
         for shape in Shape.allCases {
             for stage in SystemSetupDesignStage.inOrder {
@@ -586,6 +591,7 @@ final class SetupSystemBindingTests: XCTestCase {
 
     /// Another system is selected before, during and after each stage of putting a trial back.
     func testAResumedTrialNeverReachesAnotherSystemAndIsFinishedOnItsOwn() async throws {
+        try requireGraduated(.multiDAC)
         for shape in Shape.allCases {
             for applied in 0...2 {
                 for cancelled in [false, true] {
@@ -644,6 +650,7 @@ final class SetupSystemBindingTests: XCTestCase {
 
     /// Closed again before all of the trial was back: the next resume puts all of it back.
     func testAResumedTrialClosedHalfwayIsWholeAtTheNextResume() async throws {
+        try requireGraduated(.multiDAC)
         let c = try make(.group)
         defer { c.rig.tearDown() }
         await driveToApplied(c, "halfway")
@@ -669,6 +676,7 @@ final class SetupSystemBindingTests: XCTestCase {
 
     /// E39 S6g: Close while the resume is still putting the speakers in use. The kept measurements are the run's only ones.
     func testCloseWhileAResumeStartsPlaybackKeepsTheMeasurements() async throws {
+        try requireGraduated(.multiDAC)
         let label = "close during a resume"
         let c = try make(.group)
         defer { c.rig.tearDown() }
@@ -715,6 +723,7 @@ final class SetupSystemBindingTests: XCTestCase {
 
     /// E39 S6i, G108: a device is off at the resume. The measurements wait for it, also over another Close.
     func testARunWhoseDeviceIsOffKeepsItsMeasurementsForTheNextResume() async throws {
+        try requireGraduated(.multiDAC)
         for closesAgain in [false, true] {
             let label = "closes again \(closesAgain)"
             let c = try make(.group)
@@ -760,6 +769,7 @@ final class SetupSystemBindingTests: XCTestCase {
     /// The app ends, without Close, while another system is selected and part of the trial is back: the next resume puts all
     /// of it back, not only the stages that were still waiting.
     func testAResumedTrialInterruptedByAQuitIsWholeAtTheNextResume() async throws {
+        try requireGraduated(.multiDAC)
         for shape in Shape.allCases {
             for applied in 1...2 {
                 let label = "\(shape), quit with \(applied) stages back"
@@ -814,6 +824,7 @@ final class SetupSystemBindingTests: XCTestCase {
     }
 
     func testADesignIsNotAppliedWhenTheCrossoverIsLostMeanwhile() async throws {
+        try requireGraduated(.multiDAC)
         enum Path: CaseIterable { case bass, lanes, timingOnly, filter }
         for shape in Shape.allCases {
             for path in Path.allCases where !(shape == .group && path == .filter) { // a group always has lanes

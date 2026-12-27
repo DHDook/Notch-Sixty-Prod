@@ -333,6 +333,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     // MARK: Next and Cancel, stopped
 
     func testNextUsesTheWholeNewSetupAndCancelPutsTheWholeEarlierOneBackAtEveryRate() async throws {
+        try requireGraduated(.multiDAC)
         for rate in Self.rates {
             for start in Self.starts {
                 for choice in Choice.allCases {
@@ -366,6 +367,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     /// A compiled group routing has no trims. Next keeps the ones in use: at once while playing, and nothing gets louder on an
     /// output that was not measured.
     func testNextOnATunedGroupKeepsItsTrimsAndNeverGetsLouder() async throws {
+        try requireGraduated(.multiDAC)
         for playing in [false, true] {
             for moves in [false, true] {
                 for subTrim in [-7.0, 3.0] {
@@ -406,6 +408,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     /// G170: speakers moved within the devices that play keep their delay; a wholly different device, or the Dashboard's
     /// choice of output, takes none.
     func testDelaysDoNotFollowToAWhollyDifferentDevice() async throws {
+        try requireGraduated(.multiDAC)
         let app = try launch()
         try await prepare(.tunedGroup, app)
         let base = app.profiles.captureSystemState()
@@ -445,6 +448,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
 
     /// Joining or leaving a group changes the form the trims are held in, not what plays.
     func testNextKeepsTheTrimsWhenOneDeviceBecomesAGroupAtEveryRate() async throws {
+        try requireGraduated(.multiDAC)
         for rate in Self.rates {
             for moves in [false, true] {
                 try reset()
@@ -481,6 +485,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     }
 
     func testNextKeepsTheFeedTrimsWhenTwoChannelStereoBecomesAGroup() async throws {
+        try requireGraduated(.multiDAC)
         try reset()
         let app = try launch()
         let base = app.profiles.captureSystemState()
@@ -503,6 +508,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     }
 
     func testNextKeepsTheTrimsWhenAGroupBecomesOneDeviceAtEveryRate() async throws {
+        try requireGraduated(.multiDAC)
         for rate in Self.rates {
             for channels in [2, 3] {
                 try reset()
@@ -532,6 +538,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     /// The Alignment step's levels are in use by then. Next on Speakers again must not go back to the louder ones from before
     /// the run.
     func testNextAgainKeepsTheLevelsAppliedInThisRun() async throws {
+        try requireGraduated(.multiDAC)
         try reset()
         let app = try launch()
         try await prepare(.tunedGroup, app)
@@ -555,6 +562,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     /// After the group is left, Next again compiles from the setup before the run, which has no calibration. The levels in use
     /// stay, through 2 and 3 channels, and an Alignment of this run stays too.
     func testNextAgainAfterLeavingAGroupNeverGetsLouder() async throws {
+        try requireGraduated(.multiDAC)
         for aligned in [false, true] {
             try reset()
             let label = "aligned \(aligned)"
@@ -620,6 +628,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
 
     /// A refused write leaves the Speakers step in charge: no later step opens over a choice that is not in use.
     func testALevelOneDeviceCannotHoldIsRefusedAndLaterStepsStayClosed() async throws {
+        try requireGraduated(.multiDAC)
         try reset()
         let app = try launch()
         try await prepare(.tunedGroup, app)
@@ -641,6 +650,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
 
     /// What plays can differ from what is stored when setup opens. Cancel and Close give each back, also from another system.
     func testCancelGivesBackTheStoredSetupWhenAnotherOnePlayed() async throws {
+        try requireGraduated(.multiDAC)
         for closes in [false, true] {
             for away in [false, true] {
                 try reset()
@@ -669,6 +679,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     }
 
     func testCancelBeforeTheSpeakersAreInUseWritesNothing() async throws {
+        try requireGraduated(.multiDAC)
         let app = try launch()
         try await prepare(.tunedGroup, app)
         choose(.oneDevice, app, "early cancel")
@@ -704,6 +715,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
 
     /// G33, G37: Next that fails anywhere leaves the earlier setup, stays on Speakers with the reason, and can be pressed again.
     func testANextThatFailsAtAnyWriteLeavesTheEarlierSetupAndCanBeRetried() async throws {
+        try requireGraduated(.multiDAC)
         for start in Self.starts {
             for choice in Choice.allCases {
                 var index = 0, count = 1
@@ -741,6 +753,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
 
     /// A Cancel that fails keeps the session with the earlier setup in it; the next window can cancel again.
     func testACancelThatFailsAtAnyWriteCanBeCancelledAgain() async throws {
+        try requireGraduated(.multiDAC)
         var blocked = 0
         for (start, choice) in [(Start.stereoSub, Choice.group), (.tunedGroup, .oneDevice), (.tunedGroup, .otherLeader)] {
             var index = 0, count = 1
@@ -810,6 +823,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
 
     /// G30, G38: the relaunch has the whole earlier or the whole new setup; Cancel in it gives the earlier one.
     func testAForceQuitAtAnyPointOfNextOrCancelLeavesTheOldOrTheNewSetup() async throws {
+        try requireGraduated(.multiDAC)
         for start in Self.starts {
             for choice in Choice.allCases {
                 try reset()
@@ -852,6 +866,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     }
 
     func testNothingIsChangedWhenTheEarlierSetupCannotBeSaved() async throws {
+        try requireGraduated(.multiDAC)
         let app = try launch()
         try await prepare(.tunedGroup, app)
         let before = seen(app)
@@ -868,6 +883,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     // MARK: Close, resume, set aside
 
     func testCloseGivesTheEarlierSetupBackAndResumeTheChosenOne() async throws {
+        try requireGraduated(.multiDAC)
         for start in Self.starts {
             for choice in Choice.allCases {
                 try reset()
@@ -898,6 +914,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
 
     /// Changes made between Close and the resume are the user's: Cancel returns to them.
     func testCancelAfterAResumeKeepsWhatWasChangedInBetween() async throws {
+        try requireGraduated(.multiDAC)
         let app = try launch()
         try await prepare(.tunedGroup, app)
         choose(.oneDevice, app, "in between")
@@ -917,6 +934,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
 
     /// The chosen second device is gone at the resume: the run goes back to Speakers and the setup stays as it is.
     func testAResumeThatCannotUseItsSpeakersGoesBackToTheSpeakersStep() async throws {
+        try requireGraduated(.multiDAC)
         let app = try launch()
         try await prepare(.stereoSub, app)
         let before = seen(app)
@@ -936,6 +954,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     }
 
     func testASetAsideRunPutsItsSetupBackBeforeTheOtherSetupStarts() async throws {
+        try requireGraduated(.multiDAC)
         for fails in [false, true] {
             try reset()
             let first = try launch()
@@ -970,6 +989,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     /// G43: the committed file is a run in the format of S6f part 3 on its Levels step. It does not know the wiring it started
     /// with, so Cancel leaves the wiring as it is, puts the rest back and says so.
     func testASessionOfAnEarlierVersionLeavesTheWiringAlone() async throws {
+        try requireGraduated(.multiDAC)
         let app = try launch()
         try await prepare(.tunedGroup, app)
         let wiring = seen(app)
@@ -1038,6 +1058,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     }
 
     func testAChangeWhilePlayingStopsOnceAndCancelPlaysTheEarlierSetupAgain() async throws {
+        try requireGraduated(.multiDAC)
         for rate in Self.rates {
             for choice in [Choice.sameOutputs, .group, .otherLeader] {
                 try reset()
@@ -1094,6 +1115,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
 
     /// Cancel and Close pressed while Next is still starting playback: they wait for it and then put the earlier setup back.
     func testLeavingWhileTheNewSetupIsStartingEndsInTheEarlierSetup() async throws {
+        try requireGraduated(.multiDAC)
         for closes in [false, true] {
             for fails in [false, true] {
                 try reset()
@@ -1122,6 +1144,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
 
     /// Stop, a switch of the system, a second Close and a lost device while Next, or then Cancel, starts playback again.
     func testStopSwitchAndUnplugWhileASetupChangeStartsAgain() async throws {
+        try requireGraduated(.multiDAC)
         for leaving in [false, true] {
             for unplugs in [false, true] {
                 try reset()
@@ -1174,6 +1197,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     }
 
     func testAResumeWhilePlayingStopsOnceAndLeavingPlaysTheEarlierSetupAgain() async throws {
+        try requireGraduated(.multiDAC)
         for closes in [false, true] {
             try reset()
             let label = closes ? "Close" : "Cancel"
@@ -1209,6 +1233,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     }
 
     func testAFailedStartOfTheNewSetupPlaysTheEarlierOneAndASecondFailureStaysSilent() async throws {
+        try requireGraduated(.multiDAC)
         for failures in [Set([1]), [1, 2]] {
             try reset()
             let label = "failing starts \(failures.sorted())"
@@ -1234,6 +1259,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
 
     /// The earlier setup is back but playback did not start again: said as such, and the run is over.
     func testACancelWhoseStartFailsHasTheEarlierSetupBackAndSaysSo() async throws {
+        try requireGraduated(.multiDAC)
         let app = try launch()
         try await prepare(.tunedGroup, app)
         let before = seen(app)
@@ -1256,6 +1282,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     /// G37, G39: a crossover that the chosen speakers would lose is refused with the driver named; one device keeps it, with
     /// the bass switch its lanes need.
     func testACrossoverIsNeverLost() async throws {
+        try requireGraduated(.multiDAC)
         for playing in [false, true] {
             try reset()
             let label = "playing: \(playing)"
@@ -1324,6 +1351,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     /// The setup changed behind the run to a group with a higher tweeter corner; leaving that group would go back to the
     /// one-device crossover from before, more than an octave lower.
     func testFullSetupAsksBeforeATweetersHighPassGoesDownAlot() async throws {
+        try requireGraduated(.multiDAC)
         for confirms in [false, true] {
             try reset()
             let app = try launch()
@@ -1375,6 +1403,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     }
 
     func testAnOutputSetupThatLowersAHighPassIsStoredOnlyWhenConfirmed() throws {
+        try requireGraduated(.multiDAC)
         let app = try launch()
         try app.profiles.replaceSelectedSystemSpeakerRouting(Self.twoWay(crossover: 4_000))
         let before = seen(app)
@@ -1388,6 +1417,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     }
 
     func testTheOutputRoutingPagesQuestionIsDroppedWhenTheSetupChangedMeanwhile() throws {
+        try requireGraduated(.multiDAC)
         let app = try launch()
         try app.profiles.replaceSelectedSystemSpeakerRouting(Self.twoWay(crossover: 9_000))
         let page = routingPage(app)
@@ -1416,6 +1446,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
 
     /// Losing the high-pass altogether is not offered here: only the routing editor lets the user confirm that.
     func testAChangeThatRemovesATweetersHighPassStaysRefused() async throws {
+        try requireGraduated(.multiDAC)
         let app = try launch()
         try await prepare(.twoWay, app)
         let before = seen(app)
@@ -1431,6 +1462,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     // MARK: S6i, G107: a Cancel that did not work, tried again from its message
 
     func testTryAgainFinishesACancelOrACloseThatFailed() async throws {
+        try requireGraduated(.multiDAC)
         var blocked = 0
         for closes in [false, true] {
             for (start, choice) in [(Start.stereoSub, Choice.group), (.tunedGroup, .oneDevice)] {
@@ -1478,6 +1510,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     }
 
     func testTryAgainFinishesASetAsideRunAndTheOtherSetupStarts() async throws {
+        try requireGraduated(.multiDAC)
         let first = try launch()
         try await prepare(.tunedGroup, first)
         let before = seen(first)
@@ -1553,6 +1586,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     }
 
     func testMovingToADeviceWithoutTheCrossoverAsksFirst() async throws {
+        try requireGraduated(.multiDAC)
         for playing in [false, true] {
             for confirms in [false, true] {
                 try reset()
@@ -1609,6 +1643,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     /// G140: a run that ended on another device left the crossover behind. A later run that goes back to the first device
     /// asks before its outputs play the full range.
     func testGoingBackToADeviceWhoseCrossoverWasLeftAsks() async throws {
+        try requireGraduated(.multiDAC)
         let app = try launch()
         try await prepare(.twoWay, app)
         chooseOther(app, "first run")
@@ -1670,6 +1705,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     /// G108 with G114: the question of a run that waited for its device is answered, and the run still goes on, although the
     /// levels in use have changed.
     func testAWaitingRunGoesOnAfterItsQuestion() async throws {
+        try requireGraduated(.multiDAC)
         let app = try launch()
         try await prepare(.twoWay, app)
         chooseOther(app, "waits")
@@ -1727,6 +1763,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
 
     /// The answer was for the speakers on the other device: back on the first one its crossover is there again.
     func testGoingBackToTheFirstDeviceBringsItsCrossoverBack() async throws {
+        try requireGraduated(.multiDAC)
         for limiter in [false, true] {
             for detour in [false, true] {
                 try reset()
@@ -1754,6 +1791,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
 
     /// The same by way of a group that would play the first device's tweeter outputs without a filter.
     func testAGroupWithTheFirstDeviceAfterAnotherOneIsRefused() async throws {
+        try requireGraduated(.multiDAC)
         let app = try launch()
         _ = try await movedToOther(app, "group")
         app.model.open(.output)
@@ -1789,6 +1827,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
 
     /// Several round trips, with a refused group in between: the crossover comes back every time, and Cancel ends it.
     func testSeveralRoundTripsBringTheCrossoverBackEveryTime() async throws {
+        try requireGraduated(.multiDAC)
         let app = try launch()
         let first = try await movedToOther(app, limiter: true, "trips")
         for (trip, away) in ["third", "other", "third", "other", "third"].enumerated() {
@@ -1821,6 +1860,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     /// The user changes the first device's crossover, or takes it away, while the run is open. That choice is what comes back,
     /// by way of any number of other devices or of a group; the crossover from before the run is not.
     func testANewerChoiceOnADeviceIsNotReplacedByItsOlderCrossover() async throws {
+        try requireGraduated(.multiDAC)
         for removes in [false, true] {
             for detour in [["other"], ["other", "third", "fourth", "fifth", "sixth"], ["group"]] where removes || detour != ["group"] {
                 try reset()
@@ -1861,6 +1901,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
 
     /// The output is picked elsewhere in the app during the run: the crossover that is still in place is the newest one.
     func testACrossoverStillInPlaceIsNotReplacedByAnOlderOneOfTheRun() async throws {
+        try requireGraduated(.multiDAC)
         let app = try launch()
         _ = try await movedToOther(app, "picker")
         await go(to: "dac", app, "picker")
@@ -1873,6 +1914,35 @@ final class E39SetupChangeFlowTests: XCTestCase {
         XCTAssertEqual(Self.wiring(app.engine.speakerRoutingConfiguration), Self.wiring(newer))
         app.model.cancel()
         await settled(app, "picker")
+    }
+
+    /// G141: a crossover the user removes during the run stays removed, also when the output is then picked elsewhere in
+    /// the app before the run changes anything. An edit that only goes back to an earlier setup says nothing about what the
+    /// user wants, so then the filters come back.
+    func testACrossoverRemovedOnPurposeStaysRemovedAfterTheOutputIsPickedOutsideTheSetup() async throws {
+        try requireGraduated(.multiDAC)
+        for consent in [HighPassConsent.confirmed, .goingBack] {
+            try reset()
+            let label = "\(consent)"
+            let app = try launch()
+            let first = try await movedToOther(app, label)
+            await go(to: "dac", app, label)
+            XCTAssertEqual(Self.wiring(app.engine.speakerRoutingConfiguration), Self.wiring(first), label)
+            try app.profiles.replaceSelectedSystemSpeakerRouting(nil, lowerHighPass: consent)
+            try app.engine.selectOutput(uid: "other")
+            await go(to: "dac", app, label)
+            XCTAssertEqual(app.engine.selectedOutputDevice?.uid, "dac", "\(label): \(app.model.message ?? "")")
+            let filtered = app.engine.speakerRoutingConfiguration.flatMap { SpeakerSetupPlanner.filteredDriver(in: $0) }
+            if consent == .confirmed {
+                XCTAssertNil(filtered, label)
+                XCTAssertEqual(app.model.step, .microphone, "\(label): \(app.model.message ?? "")")
+            } else {
+                XCTAssertNotNil(filtered, "\(label): \(app.model.message ?? "")")
+            }
+            app.model.cancel()
+            await settled(app, label)
+            XCTAssertEqual(app.engine.speakerRoutingConfiguration, first, "\(label): Cancel goes back to before the run")
+        }
     }
 
     /// The last setup on one device alone stays, also when a newer group has the device in it.
@@ -1893,6 +1963,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
 
     /// Coming back fails at each write: the other device plays on as it did, and never the first one without its crossover.
     func testComingBackThatFailsAnywhereLeavesNoTweeterWithoutItsCrossover() async throws {
+        try requireGraduated(.multiDAC)
         var index = 0, count = 1
         while index <= count {
             try reset()
@@ -1926,6 +1997,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
 
     /// G116 in Full setup: a much higher low-pass is asked like a much lower high-pass, and the answer is enough.
     func testFullSetupAsksBeforeALowPassGoesUpAlot() async throws {
+        try requireGraduated(.multiDAC)
         let app = try launch()
         func routing(_ hz: Double) -> SpeakerRoutingConfiguration {
             var routing = Self.twoWay(crossover: 4_000)
@@ -1953,6 +2025,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
 
     /// Dac to other (answered) to third: the resume has another question. One answer is enough to go on with the measurements.
     func testAResumeThatHasToAskKeepsTheMeasurements() async throws {
+        try requireGraduated(.multiDAC)
         let app = try launch()
         _ = try await movedToOther(app, "third")
         app.model.open(.output)
@@ -1993,6 +2066,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
 
     /// Another question by the time of the answer, or of the resume, is asked again.
     func testAnAnswerCountsOnlyForTheQuestionThatWasShown() async throws {
+        try requireGraduated(.multiDAC)
         let app = try launch()
         try await prepare(.twoWay, app)
         chooseOther(app, "answer")
@@ -2043,6 +2117,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     // MARK: G108: a run that waits for its device
 
     func testAResumeWithoutItsDeviceWaitsAndGoesOnWhenTheDeviceIsBack() async throws {
+        try requireGraduated(.multiDAC)
         for how in ["the next resume", "Next in the same window", "Close and resume"] {
             try reset()
             let app = try launch()
@@ -2081,6 +2156,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     }
 
     func testOtherSpeakersEndTheWaitingRun() async throws {
+        try requireGraduated(.multiDAC)
         let app = try launch()
         try await prepare(.stereoSub, app)
         choose(.group, app, "other speakers")
@@ -2105,6 +2181,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
 
     /// A session file from before S6i has none of the new fields.
     func testASessionWithoutTheNewFieldsStillResumes() async throws {
+        try requireGraduated(.multiDAC)
         let app = try launch()
         try await prepare(.stereoSub, app)
         let before = seen(app)

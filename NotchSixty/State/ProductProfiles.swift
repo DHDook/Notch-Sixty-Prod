@@ -961,6 +961,9 @@ final class ProductProfileController: ObservableObject {
 
     /// E39 S6h: the last setup change a page made, and the one that still starts playback again.
     @Published var setupChangeStatus = SetupChangeStatus()
+    /// E39 S8 (G141): a user's own, confirmed edit has just taken a filter away. An open setup run notes what plays
+    /// then, so it does not bring the filter back.
+    let crossoverRemovedByUser = PassthroughSubject<Void, Never>()
     var setupChangeTask: Task<Void, Never>?
     /// The last Output Routing change's note about speakers that lost their delay and polarity (E39 G170).
     var setupResetNote: String?
@@ -2040,6 +2043,12 @@ final class ProductProfileController: ObservableObject {
             systemProfiles[index].state.speakerRouting = configuration
             try persistThrowing()
             lastErrorDescription = nil
+            if removingMissingCrossover || lowerHighPass == .confirmed {
+                // While the stored crossover is not loaded the engine holds none: what was removed is the stored one.
+                noteCrossoverRemoval(
+                    from: removingMissingCrossover ? previousState.activeSpeakerRouting : previousEngineConfiguration,
+                    to: configuration)
+            }
         } catch {
             systemProfiles[index].state = previousState
             putBack(previousReferences)
@@ -2054,6 +2063,10 @@ final class ProductProfileController: ObservableObject {
         guard consent == .ask, let lowering = HighPassLoweringCheck.lowered(
             from: speakerRoutingForEditing, to: configuration, references: selectedHighPassReferences) else { return }
         throw SpeakerSetupRefusal.highPassLowered(lowering)
+    }
+
+    func noteCrossoverRemoval(from old: SpeakerRoutingConfiguration?, to new: SpeakerRoutingConfiguration?) {
+        if SpeakerSetupPlanner.unfilteredDriver(from: old, to: new) != nil { crossoverRemovedByUser.send() }
     }
 
     var selectedHighPassReferences: HighPassReferences {

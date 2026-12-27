@@ -200,25 +200,36 @@ extension AudioIOEngine {
         }
     }
 
-    /// Runs `rebuild` (a session build on the main actor: a rate change, an output recovery) after the live EQ's FIR, and
-    /// a wide build's group FIRs, at the selected output's rate were designed off the main actor. With nothing to design
-    /// it runs at once, as before, and returns nil. Otherwise it returns the task; `stillWanted` is checked after the
-    /// design, and false drops the rebuild (a stop or a newer request took over). The device list is read first
-    /// (`refreshOutputDevices`, which the rebuild itself repeats; it changes no selection). If the rate or the EQ changes
-    /// again during the design, the rebuild misses the cache and designs on the main actor, as it did before this slice:
-    /// correct, only not off main.
+    /// Runs `rebuild` (a session build on the main actor: a rate change, an output recovery) after an output group's
+    /// member rates were set (E39 G14) and the live EQ's FIR, and a wide build's group FIRs, at the selected output's
+    /// rate were designed, both off the main actor. With neither to do it runs at once, as before, and returns nil.
+    /// Otherwise it returns the task; `stillWanted` is checked after each step, and false drops the rebuild (a stop or a
+    /// newer request took over). The device list is read first (`refreshOutputDevices`, which the rebuild itself
+    /// repeats; it changes no selection). If the rate or the EQ changes again during the design, the rebuild misses the
+    /// cache and designs on the main actor, as it did before this slice: correct, only not off main.
     @discardableResult
     func rebuildAfterEQFIRDesignOffMain(
         stillWanted: @escaping @MainActor () -> Bool, _ rebuild: @escaping @MainActor () -> Void
     ) -> Task<Void, Never>? {
-        let pending = eqFIRDesignPendingForNextBuild(refreshing: true)
-        let group = eqGroupDesignPendingForNextBuild().flatMap { shape in nextBuildRate(refreshing: false).map { (shape, $0) } }
-        guard pending != nil || group != nil else {
+        var pending = eqFIRDesignPendingForNextBuild(refreshing: true)
+        if activeOutputGroup != nil { _ = try? refreshOutputDevices() }
+        let rates = pendingOutputGroupRates()
+        var group = eqGroupDesignPendingForNextBuild().flatMap { shape in nextBuildRate(refreshing: false).map { (shape, $0) } }
+        guard rates != nil || pending != nil || group != nil else {
             rebuild()
             return nil
         }
         let rendered = renderStereoEQConfiguration
         return Task { @MainActor [weak self] in
+            if let rates {
+                await self?.setOutputGroupRates(rates, stillWanted: stillWanted)
+                guard let self, stillWanted() else { return }
+                // The design is for the rate the leader has now.
+                pending = eqFIRDesignPendingForNextBuild(refreshing: true)
+                group = eqGroupDesignPendingForNextBuild().flatMap { shape in
+                    nextBuildRate(refreshing: false).map { (shape, $0) }
+                }
+            }
             if let pending { try? await self?.prepareEQFIRDesignOffMain(pending.rendered, sampleRate: pending.sampleRate) }
             if let group { try? await self?.prepareEQGroupFIRsOffMain(rendered, shape: group.0, sampleRate: group.1) }
             guard self != nil, stillWanted() else { return }

@@ -853,11 +853,12 @@ extension FeatureFlag {
     /// compiler's group output and the document on the profile controller; the arrangement compiler takes the flag as
     /// `allowsOutputGroups`. Swift only; the engine never reads it. Off: a stored group is refused by the compiler, no
     /// document is offered, and today's single-device setup, legacy routing editor and E37 behaviour are unchanged.
-    /// Graduates in E39 S8 (available, never armed).
+    /// Graduated in E39 S8 (available, never armed).
     static let multiDAC = FeatureFlag(
         id: "e39.multi-dac",
         title: "Multi-DAC output groups",
-        epic: "E39"
+        epic: "E39",
+        graduated: true
     )
 
     /// E10 S11: named seat weightings on the Room Correction page. Each is designed once from the stored measurements

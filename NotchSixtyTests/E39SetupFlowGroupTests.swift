@@ -106,6 +106,7 @@ final class E39SetupFlowGroupTests: XCTestCase {
     }
 
     func testSubOnAnotherDeviceBuildsSubEndpointsOnTheSecondDeviceAndAppliesRoutingWithBassManagement() throws {
+        try requireGraduated(.multiDAC)
         let rig = try rig()
         defer { rig.tearDown() }
         let model = rig.model

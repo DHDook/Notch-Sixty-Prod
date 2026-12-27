@@ -9,6 +9,22 @@ import Network
 // Network.framework's websocket protocol cannot share a listener with plain HTTP. Everything runs on the main queue;
 // nothing here touches the audio path.
 
+/// The open connections by an identifier that is never reused. An identifier taken from the object's address could be
+/// handed to a newer connection, which the older one's late `.cancelled` callback would then remove.
+nonisolated struct LocalAPIConnectionRegistry<Member> {
+    private(set) var members: [UInt64: Member] = [:]
+    private var issued: UInt64 = 0
+
+    mutating func add(_ member: Member) -> UInt64 {
+        issued += 1
+        members[issued] = member
+        return issued
+    }
+
+    mutating func remove(_ id: UInt64) { members[id] = nil }
+    mutating func removeAll() { members.removeAll() }
+}
+
 @MainActor
 final class LocalAPIServer {
     nonisolated struct Configuration: Equatable {
@@ -53,6 +69,8 @@ final class LocalAPIServer {
         var lastActivity: Date
         var closing = false
         var tokenID: UUID?
+        /// Its key in the registry.
+        var id: UInt64 = 0
         /// True when the connection came in on the TLS listener (every request on it is encrypted).
         let lan: Bool
         init(_ nw: NWConnection, now: Date, lan: Bool) { self.nw = nw; self.lastActivity = now; self.lan = lan }
@@ -67,16 +85,16 @@ final class LocalAPIServer {
     private var lanListener: NWListener?
     private(set) var lanPort: UInt16?
     var isLANRunning: Bool { lanListener != nil }
-    private var connections: [ObjectIdentifier: Connection] = [:]
+    private var connections = LocalAPIConnectionRegistry<Connection>()
     private var cancellables = Set<AnyCancellable>()
     private var pollTask: Task<Void, Never>?
     private var sweepTask: Task<Void, Never>?
     private(set) var port: UInt16?
     private(set) var isRunning = false
 
-    var connectionCount: Int { connections.count }
-    var lanConnectionCount: Int { connections.values.filter { $0.lan }.count }
-    var webSocketCount: Int { connections.values.filter { $0.isWebSocket && !$0.closing }.count }
+    var connectionCount: Int { connections.members.count }
+    var lanConnectionCount: Int { connections.members.values.filter { $0.lan }.count }
+    var webSocketCount: Int { connections.members.values.filter { $0.isWebSocket && !$0.closing }.count }
 
     init(
         router: LocalAPIRouter,
@@ -180,7 +198,7 @@ final class LocalAPIServer {
         lanListener?.cancel()
         lanListener = nil
         lanPort = nil
-        for connection in connections.values where connection.lan { drop(connection) }
+        for connection in connections.members.values where connection.lan { drop(connection) }
         updatePolling()
     }
 
@@ -235,7 +253,7 @@ final class LocalAPIServer {
         pollTask = nil
         sweepTask?.cancel()
         sweepTask = nil
-        for connection in connections.values {
+        for connection in connections.members.values {
             if connection.isWebSocket {
                 connection.nw.send(
                     content: LocalAPIWebSocket.encode(.close, LocalAPIWebSocket.closePayload(1001)),
@@ -251,18 +269,18 @@ final class LocalAPIServer {
     // MARK: Connections
 
     private func accept(_ nw: NWConnection, lan: Bool) {
-        guard isRunning, lan || Self.isLoopback(nw.endpoint), connections.count < configuration.maxConnections else {
+        guard isRunning, lan || Self.isLoopback(nw.endpoint), connections.members.count < configuration.maxConnections else {
             nw.cancel()
             return
         }
         let connection = Connection(nw, now: clock.now, lan: lan)
-        let id = ObjectIdentifier(connection)
-        connections[id] = connection
+        let id = connections.add(connection)
+        connection.id = id
         nw.stateUpdateHandler = { [weak self] state in
             MainActor.assumeIsolated {
                 switch state {
                 case .failed, .cancelled:
-                    self?.connections[id] = nil
+                    self?.connections.remove(id)
                     self?.updatePolling()
                 default: break
                 }
@@ -369,7 +387,7 @@ final class LocalAPIServer {
     private func close(_ connection: Connection, after final: Data? = nil) {
         guard !connection.closing else { return }
         connection.closing = true
-        connections[ObjectIdentifier(connection)] = nil
+        connections.remove(connection.id)
         if let final {
             connection.nw.send(content: final, completion: .contentProcessed { _ in connection.nw.cancel() })
         } else {
@@ -381,7 +399,7 @@ final class LocalAPIServer {
     /// Closes sockets with no client bytes for `idleTimeout`. Called by the sweep timer; tests call it with a fake clock.
     func sweepIdle() {
         let now = clock.now
-        for connection in connections.values where now.timeIntervalSince(connection.lastActivity) >= configuration.idleTimeout {
+        for connection in connections.members.values where now.timeIntervalSince(connection.lastActivity) >= configuration.idleTimeout {
             if connection.isWebSocket {
                 close(connection, after: LocalAPIWebSocket.encode(.close, LocalAPIWebSocket.closePayload(1001)))
             } else {
@@ -392,7 +410,7 @@ final class LocalAPIServer {
 
     /// Closes the event streams that belong to a revoked token.
     func disconnect(tokenID: UUID) {
-        for connection in connections.values where connection.tokenID == tokenID {
+        for connection in connections.members.values where connection.tokenID == tokenID {
             close(connection, after: LocalAPIWebSocket.encode(.close, LocalAPIWebSocket.closePayload(1008)))
         }
     }
@@ -410,7 +428,7 @@ final class LocalAPIServer {
     }
 
     private func broadcast(_ snapshot: ControlStateSnapshot) {
-        for connection in connections.values where connection.isWebSocket && !connection.closing {
+        for connection in connections.members.values where connection.isWebSocket && !connection.closing {
             sendEvent(snapshot, to: connection)
         }
     }

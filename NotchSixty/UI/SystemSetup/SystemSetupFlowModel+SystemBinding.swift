@@ -143,8 +143,23 @@ extension SystemSetupFlowModel {
 
     /// Told of every selection, just before it is stored.
     func watchSelectedSystem() -> AnyCancellable {
-        profiles.$selectedSystemProfileID.sink { [weak self] id in
+        let selection = profiles.$selectedSystemProfileID.sink { [weak self] id in
             MainActor.assumeIsolated { self?.selectedSystemWillBe(id) }
         }
+        let removal = profiles.crossoverRemovedByUser.sink { [weak self] in
+            MainActor.assumeIsolated { self?.noteRemovedCrossover() }
+        }
+        return AnyCancellable {
+            selection.cancel()
+            removal.cancel()
+        }
+    }
+
+    /// E39 S8 (G141): the state without the filter is the newest one on its device, also when the output is picked
+    /// outside the setup before the run changes anything itself.
+    private func noteRemovedCrossover() {
+        guard isRunning, !anotherSystemIsSelected, earlierSetup != nil else { return }
+        earlierSetup?.notePlayed(.capture(engine: engine, profiles: profiles))
+        persistSession()
     }
 }

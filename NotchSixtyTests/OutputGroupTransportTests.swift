@@ -43,6 +43,9 @@ final class OutputGroupTransportTests: XCTestCase {
         let catalog: Catalog
         var calls: [(deviceID: AudioDeviceID, rate: Double)] = []
         var refuse = false
+        /// Writes made on the main thread, and a gate a write waits at (G14).
+        var mainThreadWrites = 0
+        var gate: DispatchSemaphore?
         init(_ catalog: Catalog) { self.catalog = catalog }
         func availableRates(deviceID: AudioDeviceID) throws -> [Double] { [] }
         func nominalRate(deviceID: AudioDeviceID) throws -> Double {
@@ -50,6 +53,8 @@ final class OutputGroupTransportTests: XCTestCase {
         }
         func setNominalRate(_ rate: Double, deviceID: AudioDeviceID) throws {
             calls.append((deviceID, rate))
+            if Thread.isMainThread { mainThreadWrites += 1 }
+            gate?.wait()
             if refuse { throw OutputSampleRateError.notApplied(requested: rate, actual: 0) }
             if let uid = catalog.devices.first(where: { $0.deviceID == deviceID })?.uid { catalog.set(uid, rate: rate) }
         }
@@ -114,9 +119,12 @@ final class OutputGroupTransportTests: XCTestCase {
 
     nonisolated private static let wide = [AudioSampleRateRange(minimum: 44_100, maximum: 384_000)]
 
-    nonisolated private static func device(_ id: AudioDeviceID, _ uid: String, rate: Double, ranges: [AudioSampleRateRange] = wide) -> AudioOutputDevice {
+    nonisolated private static func device(
+        _ id: AudioDeviceID, _ uid: String, rate: Double, ranges: [AudioSampleRateRange] = wide, clockDomain: UInt32 = 0
+    ) -> AudioOutputDevice {
         AudioOutputDevice(
-            deviceID: id, uid: uid, name: uid, nominalSampleRate: rate, availableSampleRateRanges: ranges, outputChannelCount: 4)
+            deviceID: id, uid: uid, name: uid, nominalSampleRate: rate, availableSampleRateRanges: ranges,
+            outputChannelCount: 4, clockDomain: clockDomain)
     }
 
     /// Woofers on "main", tweeters on "sat" (E37's split fixture).
@@ -215,6 +223,7 @@ final class OutputGroupTransportTests: XCTestCase {
     // MARK: Start (G5, G7)
 
     func testStartSetsTheCommonRateAndBufferOnEveryMemberAtEveryRate() throws {
+        try requireGraduated(.multiDAC)
         for rate in Self.rates {
             let other = rate == 48_000 ? 96_000.0 : 48_000.0
             let rig = try makeRig(devices: [Self.device(10, "main", rate: rate), Self.device(11, "sat", rate: other)])
@@ -233,6 +242,7 @@ final class OutputGroupTransportTests: XCTestCase {
     }
 
     func testNoCommonRateAboveTheLeaderPicksTheHighestCommonRate() throws {
+        try requireGraduated(.multiDAC)
         let low = [AudioSampleRateRange(minimum: 44_100, maximum: 96_000)]
         let rig = try makeRig(devices: [Self.device(10, "main", rate: 192_000), Self.device(11, "sat", rate: 96_000, ranges: low)])
         let leaderIsNotCommon = Self.device(10, "main", rate: 192_000)
@@ -244,6 +254,7 @@ final class OutputGroupTransportTests: XCTestCase {
     }
 
     func testTheLeaderNotTheSelectedOutputIsTheReferenceDevice() throws {
+        try requireGraduated(.multiDAC)
         for rate in Self.rates {
             let rig = try makeRig(
                 devices: [Self.device(10, "main", rate: rate), Self.device(11, "sat", rate: rate)], leader: "sat")
@@ -258,6 +269,7 @@ final class OutputGroupTransportTests: XCTestCase {
     }
 
     func testNoCommonRateRefusesTheStartNamingTheDevices() throws {
+        try requireGraduated(.multiDAC)
         let a = [AudioSampleRateRange(minimum: 44_100, maximum: 44_100)]
         let b = [AudioSampleRateRange(minimum: 96_000, maximum: 96_000)]
         let rig = try makeRig(devices: [Self.device(10, "main", rate: 44_100, ranges: a), Self.device(11, "sat", rate: 96_000, ranges: b)])
@@ -269,6 +281,7 @@ final class OutputGroupTransportTests: XCTestCase {
     }
 
     func testAMemberThatRefusesTheRateRefusesTheStart() throws {
+        try requireGraduated(.multiDAC)
         let rig = try makeRig(devices: [Self.device(10, "main", rate: 96_000), Self.device(11, "sat", rate: 48_000)])
         rig.rateController.refuse = true
         XCTAssertThrowsError(try rig.engine.start())
@@ -286,6 +299,7 @@ final class OutputGroupTransportTests: XCTestCase {
     /// E40 S3: the rate listeners are off during a rebuild, so a second change made in that time sends nothing. It is found
     /// when they are back, on the leader or another member, and the rebuild settles at the leader's rate.
     func testARateChangeDuringARebuildIsActedOnAtEveryRate() async throws {
+        try requireGraduated(.multiDAC)
         for rate in Self.rates {
             for (uid, settled) in [("main", rate), ("sat", 32_000.0)] {
                 let wide = [AudioSampleRateRange(minimum: 32_000, maximum: 384_000)]
@@ -313,6 +327,7 @@ final class OutputGroupTransportTests: XCTestCase {
     // MARK: Unplug (decision 5)
 
     func testUnplugOfAnyMemberStopsTheWholeGroupAndRestartsOnlyWhenEveryUIDReturns() async throws {
+        try requireGraduated(.multiDAC)
         for unplugged in [["sat"], ["main"], ["third"], ["sat", "third"]] {
             let devices = [Self.device(10, "main", rate: 96_000), Self.device(11, "sat", rate: 96_000),
                            Self.device(12, "third", rate: 96_000)]
@@ -346,6 +361,7 @@ final class OutputGroupTransportTests: XCTestCase {
     }
 
     func testRecoveryNamesTheMemberItWaitsFor() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try makeRig(devices: [Self.device(10, "main", rate: 48_000), Self.device(11, "sat", rate: 48_000)])
         try rig.engine.start()
         defer { finish(rig) }
@@ -358,6 +374,7 @@ final class OutputGroupTransportTests: XCTestCase {
     // MARK: Member rate change (G5)
 
     func testAMemberRateChangeRestartsAtTheLeadersRateAtEveryRate() async throws {
+        try requireGraduated(.multiDAC)
         for rate in Self.rates {
             let changed = rate == 48_000 ? 96_000.0 : 48_000.0
             let rig = try makeRig(devices: [Self.device(10, "main", rate: rate), Self.device(11, "sat", rate: rate)])
@@ -374,6 +391,7 @@ final class OutputGroupTransportTests: XCTestCase {
     }
 
     func testALeaderRateChangeMovesTheMemberToTheNewCommonRate() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try makeRig(devices: [Self.device(10, "main", rate: 48_000), Self.device(11, "sat", rate: 48_000)])
         try rig.engine.start()
         defer { finish(rig) }
@@ -386,6 +404,7 @@ final class OutputGroupTransportTests: XCTestCase {
     }
 
     func testAMemberRateChangeWithNoCommonRateRefuses() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try makeRig(devices: [Self.device(10, "main", rate: 48_000), Self.device(11, "sat", rate: 48_000)])
         try rig.engine.start()
         defer { finish(rig) }
@@ -422,6 +441,7 @@ final class OutputGroupTransportTests: XCTestCase {
     }
 
     func testStopStartRunsTheSameStartPathAtEveryRate() throws {
+        try requireGraduated(.multiDAC)
         for rate in Self.rates {
             let rig = try makeRig(devices: [Self.device(10, "main", rate: rate), Self.device(11, "sat", rate: 48_000 == rate ? 96_000 : 48_000)])
             try rig.engine.start()
@@ -466,6 +486,164 @@ final class OutputGroupTransportTests: XCTestCase {
         XCTAssertEqual(rig.engine.outputGroupDeviceHealth.map(\.uid), ["main", "sat"])
     }
 
+    // MARK: Member rates off the main actor (E39 S8, G14)
+
+    func testMemberRatesAreSetOffTheMainThreadBeforeAStartAtEveryRate() async throws {
+        try requireGraduated(.multiDAC)
+        for rate in Self.rates {
+            let other = rate == 48_000 ? 96_000.0 : 48_000.0
+            let rig = try makeRig(devices: [Self.device(10, "main", rate: rate), Self.device(11, "sat", rate: other)])
+            let wanted = await rig.engine.prepareOutputGroupRatesForNextStartOffMain()
+            XCTAssertTrue(wanted, "\(rate)")
+            XCTAssertEqual(rig.rateController.calls.map(\.deviceID), [11], "\(rate)")
+            XCTAssertEqual(rig.rateController.mainThreadWrites, 0, "\(rate)")
+            try rig.engine.start()
+            defer { finish(rig) }
+            XCTAssertEqual(rig.rateController.calls.count, 1, "\(rate): the start finds the rate set")
+        }
+    }
+
+    func testAStopWhileAMemberRateIsBeingSetWins() async throws {
+        try requireGraduated(.multiDAC)
+        let rig = try makeRig(devices: [Self.device(10, "main", rate: 96_000), Self.device(11, "sat", rate: 48_000)])
+        defer { finish(rig) }
+        let gate = DispatchSemaphore(value: 0)
+        rig.rateController.gate = gate
+        let start = Task { await rig.engine.prepareOutputGroupRatesForNextStartOffMain() }
+        await until("the write is waiting") { !rig.rateController.calls.isEmpty }
+        rig.engine.switchProcessingOff()  // the user's Stop
+        gate.signal()
+        let wanted = await start.value
+        XCTAssertFalse(wanted, "the caller starts nothing")
+        XCTAssertNil(rig.engine.nChannelTransportSession)
+        XCTAssertEqual(rig.engine.lifecycleState, .idle)
+    }
+
+    func testARefusedMemberRateIsReportedByTheStartWithoutASecondWrite() async throws {
+        try requireGraduated(.multiDAC)
+        let rig = try makeRig(devices: [Self.device(10, "main", rate: 96_000), Self.device(11, "sat", rate: 48_000)])
+        defer { finish(rig) }
+        rig.rateController.refuse = true
+        let wanted = await rig.engine.prepareOutputGroupRatesForNextStartOffMain()
+        XCTAssertTrue(wanted)
+        XCTAssertThrowsError(try rig.engine.start()) { XCTAssertTrue($0.localizedDescription.contains("sat"), "\($0)") }
+        XCTAssertEqual(rig.rateController.calls.count, 1)
+        XCTAssertNil(rig.engine.nChannelTransportSession)
+    }
+
+    func testAStartAfterAFailureAlsoSetsMemberRatesOffTheMainThread() async throws {
+        try requireGraduated(.multiDAC)
+        let rig = try makeRig(devices: [Self.device(10, "main", rate: 96_000), Self.device(11, "sat", rate: 48_000)])
+        defer { finish(rig) }
+        rig.rateController.refuse = true
+        XCTAssertThrowsError(try rig.engine.start())
+        XCTAssertEqual(rig.engine.lifecycleState, .failed)
+        rig.rateController.refuse = false
+        rig.rateController.mainThreadWrites = 0
+        let wanted = await rig.engine.prepareOutputGroupRatesForNextStartOffMain()
+        XCTAssertTrue(wanted)
+        XCTAssertEqual(rig.rateController.calls.last?.deviceID, 11)
+        XCTAssertEqual(rig.rateController.mainThreadWrites, 0)
+    }
+
+    func testARefusedMemberRateOnAStartAfterAFailureIsNotWrittenAgainOnTheMainThread() async throws {
+        try requireGraduated(.multiDAC)
+        let rig = try makeRig(devices: [Self.device(10, "main", rate: 96_000), Self.device(11, "sat", rate: 48_000)])
+        defer { finish(rig) }
+        rig.rateController.refuse = true
+        XCTAssertThrowsError(try rig.engine.start())
+        XCTAssertEqual(rig.engine.lifecycleState, .failed)
+        let writes = rig.rateController.calls.count
+        rig.rateController.mainThreadWrites = 0
+        do {
+            try await ProductController(audioEngine: rig.engine).startProcessing()
+            XCTFail("the member still refuses its rate")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("sat"), "\(error)")
+        }
+        XCTAssertEqual(rig.rateController.calls.count, writes + 1)
+        XCTAssertEqual(rig.rateController.mainThreadWrites, 0)
+    }
+
+    func testAStopWhileIdleForgetsARefusedMemberRate() async throws {
+        try requireGraduated(.multiDAC)
+        let rig = try makeRig(devices: [Self.device(10, "main", rate: 96_000), Self.device(11, "sat", rate: 48_000)])
+        defer { finish(rig) }
+        rig.rateController.refuse = true
+        let wanted = await rig.engine.prepareOutputGroupRatesForNextStartOffMain()
+        XCTAssertTrue(wanted)
+        rig.engine.stop()
+        rig.rateController.refuse = false
+        let writes = rig.rateController.calls.count
+        try rig.engine.start()
+        XCTAssertEqual(rig.rateController.calls.count, writes + 1, "the device is tried again")
+        XCTAssertEqual(rig.engine.lifecycleState, .running)
+    }
+
+    func testASecondStartLeavesARefusalTheFirstHasNotRead() async throws {
+        try requireGraduated(.multiDAC)
+        let rig = try makeRig(devices: [Self.device(10, "main", rate: 96_000), Self.device(11, "sat", rate: 48_000)])
+        defer { finish(rig) }
+        rig.rateController.refuse = true
+        let first = await rig.engine.prepareOutputGroupRatesForNextStartOffMain()
+        XCTAssertTrue(first)
+        // The second start is still waiting for its own write when the first one builds.
+        let gate = DispatchSemaphore(value: 0)
+        rig.rateController.gate = gate
+        let writes = rig.rateController.calls.count
+        let second = Task { await rig.engine.prepareOutputGroupRatesForNextStartOffMain() }
+        await until("the second write is waiting") { rig.rateController.calls.count > writes }
+        rig.rateController.mainThreadWrites = 0
+        XCTAssertThrowsError(try rig.engine.start()) { XCTAssertTrue($0.localizedDescription.contains("sat"), "\($0)") }
+        XCTAssertEqual(rig.rateController.mainThreadWrites, 0)
+        gate.signal()
+        _ = await second.value
+    }
+
+    func testAPlainStartGoesOnWhenASilentStartFinishedFirst() async throws {
+        try requireGraduated(.multiDAC)
+        let rig = try makeRig(devices: [Self.device(10, "main", rate: 96_000), Self.device(11, "sat", rate: 48_000)])
+        defer { finish(rig) }
+        rig.engine.transport.processingOffHoldAllowed = true
+        let gate = DispatchSemaphore(value: 0)
+        rig.rateController.gate = gate
+        let start = Task { await rig.engine.prepareOutputGroupRatesForNextStartOffMain() }
+        await until("the write is waiting") { !rig.rateController.calls.isEmpty }
+        // The silent start builds while the write waits: the device already reports the rate.
+        rig.catalog.set("sat", rate: 96_000)
+        _ = try rig.engine.refreshOutputDevices()
+        XCTAssertTrue(try rig.engine.startSilentWhileOff())
+        gate.signal()
+        let wanted = await start.value
+        XCTAssertTrue(wanted, "the user's Start goes on and resumes the silent session")
+        XCTAssertTrue(rig.engine.processingOffHoldBuilt)
+    }
+
+    // MARK: Shared-clock gate (E39 S7, G15)
+
+    /// The reason live Quiet Zone and MIMO are refused, read from the engine while the real group transport runs and
+    /// while it is stopped. Devices on one clock domain are not refused.
+    func testIndependentClocksRefuseTreatmentThroughTheRunningGroup() throws {
+        try requireGraduated(.multiDAC)
+        for rate in Self.rates {
+            for domains in [(UInt32(0), UInt32(0)), (7, 8), (7, 7)] {
+                let label = "\(rate) Hz, domains \(domains)"
+                let rig = try makeRig(devices: [Self.device(10, "main", rate: rate, clockDomain: domains.0),
+                                                Self.device(11, "sat", rate: rate, clockDomain: domains.1)])
+                let shared = domains == (7, 7)
+                XCTAssertEqual(rig.engine.outputGroupClockRefusal == nil, shared, label)
+                XCTAssertEqual(rig.engine.outputGroupClockRefusal?.contains("start audio") == true, !shared, label)
+                try rig.engine.start()
+                defer { finish(rig) }
+                XCTAssertNotNil(rig.engine.nChannelTransportSession?.satelliteOutput, label)
+                XCTAssertEqual(rig.engine.outputGroupClockRefusal == nil, shared, label)
+                XCTAssertFalse(rig.engine.outputGroupClockRefusal?.contains("start audio") == true, label)
+                XCTAssertEqual(rig.engine.outputGroupClockRefusal?.contains("sat") == true, !shared, label)
+                XCTAssertEqual(rig.engine.mimoTreatmentContext().outputGroupClockRefusal, rig.engine.outputGroupClockRefusal)
+            }
+        }
+    }
+
     // MARK: Flags off
 
     // MARK: A measured calibration inside a publish batch (E31 S7, S6b)
@@ -482,6 +660,7 @@ final class OutputGroupTransportTests: XCTestCase {
     }
 
     func testAGroupsCalibrationAndItsRevertAreOnePublishEachInABatchAtEveryRate() throws {
+        try requireGraduated(.multiDAC)
         for rate in Self.rates {
             let rig = try makeRig(devices: [Self.device(10, "main", rate: rate), Self.device(11, "sat", rate: rate)])
             let engine = rig.engine

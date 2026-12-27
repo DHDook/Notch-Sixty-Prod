@@ -146,6 +146,7 @@ final class CrossoverSuggestionShipTests: XCTestCase {
 
     /// E39 S6g: with output groups available, Use counts as in use, so the later steps stay open.
     func testUseLeavesTheLaterStepsOpenWithOutputGroups() async throws {
+        try requireGraduated(.multiDAC)
         let flags = FeatureFlags()
         flags.setEnabled(true, for: .multiDAC)
         defer { flags.resetOverrides() }

@@ -31,6 +31,8 @@ struct ProductionOutputRoutingPage: View {
                 if model.document == nil {
                     Text("Choose an output device first.")
                         .foregroundStyle(.secondary)
+                    // With no playback system selected there are no rows; the device in use keeps its format menu.
+                    if let engine { OutputFormatPicker(engine: engine, control: formatControl) }
                 } else {
                     devicesPart
                     speakersPart
@@ -115,9 +117,10 @@ struct ProductionOutputRoutingPage: View {
                 Text("Drift: \(row.driftText) · Delay: \(row.delayText)")
                     .font(DesignType.caption.font)
                     .foregroundStyle(.secondary)
-                if let engine {
-                    OutputFormatPicker(engine: engine, deviceUID: row.uid, control: formatControl)
-                }
+            }
+            // The device in use keeps its format menu when the stored setup does not list it (E39 S8).
+            if let engine, row.inGroup || row.uid == engine.routeConfiguration.selectedOutputUID {
+                OutputFormatPicker(engine: engine, deviceUID: row.uid, control: formatControl)
             }
             controls(for: row)
         }

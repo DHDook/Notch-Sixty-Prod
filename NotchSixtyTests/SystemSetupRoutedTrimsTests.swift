@@ -280,7 +280,9 @@ final class SystemSetupRoutedTrimsTests: XCTestCase {
         model.next()
         XCTAssertEqual(Array(wayTrims(rig).prefix(2)), [-3, -20], "Speakers again: \(model.message ?? "")")
         model.cancel()
-        XCTAssertEqual(Array(wayTrims(rig).prefix(2)), [-6, -20])
+        // With groups, Cancel puts the whole earlier setup back (E39 S6g): the level from before the run, not above it.
+        let tweeter: Double = FeatureFlags().isEnabled(.multiDAC) ? -12 : -20
+        XCTAssertEqual(Array(wayTrims(rig).prefix(2)), [-6, tweeter])
     }
 
     /// Outputs exchanged after a nudge: each driver gets its own level back, never the other one's.
@@ -408,6 +410,7 @@ final class SystemSetupRoutedTrimsTests: XCTestCase {
     /// E39 S6c (G147), flag on: the real Cancel of a 5.1 group, from its own system and from another one, puts the
     /// centre speaker's level back.
     func testCancelOfAWideGroupPutsTheCentreBackFromItsOwnAndFromAnotherSystem() throws {
+        try requireGraduated(.multiDAC)
         flags.setEnabled(true, for: .multiDAC)
         for away in [false, true] {
             let rig = try OfflineSetupRig(
@@ -474,12 +477,15 @@ final class SystemSetupRoutedTrimsTests: XCTestCase {
         model.next()
         XCTAssertEqual(wayTrims(rig).first, -2, model.message ?? "")
         model.cancel()
-        XCTAssertEqual(Array(wayTrims(rig).prefix(2)), [-2, -12], "the nudged tweeter goes back, the later level stays")
+        // With groups, Cancel puts the whole earlier setup back (E39 S6g), which is quieter than the later level here.
+        let woofer: Double = FeatureFlags().isEnabled(.multiDAC) ? -6 : -2
+        XCTAssertEqual(Array(wayTrims(rig).prefix(2)), [woofer, -12], "the nudged tweeter goes back, nothing gets louder")
     }
 
     // MARK: A group of devices
 
     func testAGroupOfDevicesHasTrimsThatCloseAndResumeKeep() throws {
+        try requireGraduated(.multiDAC)
         flags.setEnabled(true, for: .multiDAC)
         let rig = try OfflineSetupRig(
             rate: 48_000, seats: 1, outputChannels: 2,
