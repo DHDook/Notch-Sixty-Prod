@@ -889,6 +889,12 @@ protocol MasterVolumePersisting: AnyObject {
     /// keep the current in-memory configuration.
     func restoredSoftwareVolume(forOutputUID uid: String) -> MasterVolumeConfiguration?
     func storeSoftwareVolume(_ configuration: MasterVolumeConfiguration, forOutputUID uid: String)
+    /// E39 S8: whether a volume was ever stored for this output, as opposed to the first-use level.
+    func hasStoredSoftwareVolume(forOutputUID uid: String) -> Bool
+}
+
+extension MasterVolumePersisting {
+    func hasStoredSoftwareVolume(forOutputUID uid: String) -> Bool { restoredSoftwareVolume(forOutputUID: uid) != nil }
 }
 
 final class UserDefaultsMasterVolumeStore: MasterVolumePersisting {
@@ -914,6 +920,10 @@ final class UserDefaultsMasterVolumeStore: MasterVolumePersisting {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+    }
+
+    func hasStoredSoftwareVolume(forOutputUID uid: String) -> Bool {
+        defaults.dictionary(forKey: Self.defaultsKey)?[uid] != nil
     }
 
     func restoredSoftwareVolume(forOutputUID uid: String) -> MasterVolumeConfiguration? {

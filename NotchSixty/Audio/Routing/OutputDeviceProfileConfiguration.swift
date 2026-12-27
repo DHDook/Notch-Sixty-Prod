@@ -243,7 +243,6 @@ enum OutputDeviceProfileError: Error, Equatable, LocalizedError {
     case sampleRateUnsupported(deviceUID: String, sampleRate: Double)
     case invalidSampleRate(Double)
     case selectedOutputNotRouted(String)
-    case silentLeaderHasOwnVolume(String)
     case referenceDeviceNotRouted(String)
     case softwarePLLSuperseded
     case physicalChannelCountOverflow
@@ -286,8 +285,6 @@ enum OutputDeviceProfileError: Error, Equatable, LocalizedError {
             return "Output Device Profile sample rate \(sampleRate) Hz is invalid."
         case .selectedOutputNotRouted(let uid):
             return "The selected output device \(uid) is not used by the Output Device Profile."
-        case .silentLeaderHasOwnVolume(let name):
-            return "\(name) drives no speaker and has its own volume control, so Volume and Mute would not reach your speakers. Choose a device that drives a speaker as the clock leader."
         case .referenceDeviceNotRouted(let uid):
             return "The synchronization reference device \(uid) is not used by the Output Device Profile."
         case .softwarePLLSuperseded:

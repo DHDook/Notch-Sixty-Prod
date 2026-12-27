@@ -14,6 +14,15 @@ final class MasterVolumeState {
     /// Output whose stored software volume has already been restored. A sync for the same output (external change,
     /// device-list refresh) never overwrites the user's current level.
     @ObservationIgnored private(set) var synchronizedOutputUID: String?
+    /// E39 S8 (G145): the devices app volume covers; nil while the selected output's own controls apply.
+    private(set) var groupVolumeUIDs: Set<String>?
+    /// The group the built session plays; nil for a single device.
+    @ObservationIgnored private(set) var builtGroupUIDs: Set<String>?
+    /// Devices a group covered that have not taken its level onto their own controls yet, with the level and Mute owed.
+    /// For this run of the app.
+    @ObservationIgnored private(set) var owedGroupVolume: [String: MasterVolumeConfiguration] = [:]
+    /// Devices whose own mute the app's Mute stands for, taken off again on unmute.
+    @ObservationIgnored private(set) var groupMutedUIDs: Set<String> = []
     /// E30 S4: the seat level calibration per output and the device volume it is combined with.
     let seatLevel = SeatLevelState()
     /// E30 S5: the maximum level, the crash gate and the volume each Playback System remembers.
@@ -27,6 +36,19 @@ final class MasterVolumeState {
         softwareVolumeKeyStep = step
     }
     func setSynchronizedOutputUID(_ uid: String?) { synchronizedOutputUID = uid }
+    func setGroupVolumeUIDs(_ uids: Set<String>?) {
+        if groupVolumeUIDs != uids { groupVolumeUIDs = uids }
+        if let uids { for uid in uids { owedGroupVolume[uid] = nil } } else { groupMutedUIDs = [] }
+    }
+    func setOwedGroupVolume(_ value: MasterVolumeConfiguration?, for uid: String) { owedGroupVolume[uid] = value }
+    /// The group is gone: every member it covered now owes `value`.
+    func endGroupVolume(owing value: MasterVolumeConfiguration) {
+        for uid in groupVolumeUIDs ?? [] { owedGroupVolume[uid] = value }
+        setGroupVolumeUIDs(nil)
+    }
+    func setBuiltGroupUIDs(_ uids: Set<String>?) { builtGroupUIDs = uids }
+    func addGroupMutedUID(_ uid: String) { groupMutedUIDs.insert(uid) }
+    func removeGroupMutedUID(_ uid: String) { groupMutedUIDs.remove(uid) }
 }
 
 extension AudioIOEngine {

@@ -10,9 +10,9 @@ enum ShortcutsSettingsContent {
 
     static func statusText(_ state: GlobalVolumeKeyMonitoringState) -> String {
         switch state {
-        case .active: return "Media keys are on. They change Notch Sixty's volume while this output has no volume control of its own."
+        case .active: return "Media keys are on. They change Notch Sixty's volume while this output has no volume control of its own, or plays a device group."
         case .permissionRequired: return "Input Monitoring is off for Notch Sixty. Turn it on in System Settings > Privacy & Security > Input Monitoring."
-        case .stopped: return "Media keys are used only when the selected output has no volume control of its own."
+        case .stopped: return "Media keys are used only when the selected output has no volume control of its own, or plays a device group."
         }
     }
 

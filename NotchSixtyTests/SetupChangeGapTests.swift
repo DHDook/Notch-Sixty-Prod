@@ -390,7 +390,9 @@ final class SetupChangeGapTests: XCTestCase {
         }
         _ = await app.profiles.commit(Self.toGroup)
         XCTAssertFalse(app.volume.isSilent(70))
-        XCTAssertEqual(try XCTUnwrap(app.volume.levels[70]), 0.3, accuracy: 1e-6)
+        // E39 G145: the new setup is a group, so the key sets the app's own level and the device is left where it was.
+        XCTAssertEqual(app.engine.masterVolumeConfiguration.level, 0.3, accuracy: 1e-6)
+        XCTAssertEqual(app.engine.currentMasterSoftwareGain, MasterVolumeConfiguration(level: 0.3, muted: false).softwareGain(for: .softwareOnly))
     }
 
     func testUnequalChannelsWithoutAMuteControlAreLeftAlone() async throws {
@@ -1416,7 +1418,8 @@ final class SetupChangeGapTests: XCTestCase {
                 let app = try launch(on: hardware, recordsMutes: true)
                 app.engine.prepareForUse()
                 XCTAssertTrue(hardware.isSilent(70), "not before the launch has decided")
-                XCTAssertEqual(app.engine.masterVolumeConfiguration.level, 0.4, "the engine's mute is not the user's")
+                // E39 G145: a group's level is the app's own, 100 % until it is changed, over the device's own 0.4.
+                XCTAssertEqual(app.engine.masterVolumeConfiguration.level, flag ? 1 : 0.4, "the engine's mute is not the user's")
                 XCTAssertFalse(app.engine.masterVolumeConfiguration.muted)
                 await app.engine.holdingMutesFromLastRun {}
                 XCTAssertFalse(hardware.isSilent(70), "flag \(flag), mute control \(hasMute)")
@@ -1649,8 +1652,11 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// A choice made in the app during the gap is part of the record, but nothing comes back louder than it was.
     func testAChoiceMadeInTheAppDuringTheGapComesBackOnlyWhereItIsQuieter() async throws {
-        for hasMute in [true, false] {
-            for (chosen, expected) in [(0.2, 0.2), (0.9, 0.4)] {
+        for (hasMute, grouped) in [(true, false), (false, false), (true, true), (false, true)] {
+            // With the flag off the group is ignored and the device's own volume is the app's, as before E39 G145.
+            flags.setEnabled(grouped, for: .multiDAC)
+            for (chosen, onDevice) in [(0.2, 0.2), (0.9, 0.4)] {
+                let expected = grouped ? 0.4 : onDevice
                 let hardware = try await crash(hasMute: hasMute) { app in
                     var volume = app.engine.masterVolumeConfiguration
                     volume.level = chosen
@@ -1659,20 +1665,30 @@ final class SetupChangeGapTests: XCTestCase {
                 let app = try launch(on: hardware, recordsMutes: true)
                 await finishLaunch(app)
                 XCTAssertFalse(hardware.muted.contains(70))
-                XCTAssertEqual(hardware.levels[70], expected, "mute control \(hasMute), chosen \(chosen)")
+                XCTAssertEqual(hardware.levels[70], expected, "group \(grouped), mute control \(hasMute), chosen \(chosen)")
+                if grouped { XCTAssertEqual(app.engine.masterVolumeConfiguration.level, chosen, "the app's own level") }
                 assertSettled(app, "\(chosen)")
             }
         }
-        let hardware = try await crash { app in
-            var volume = app.engine.masterVolumeConfiguration
-            volume.muted = true
-            try app.engine.applyMasterVolumeConfiguration(volume, writeDevice: true)
+        for grouped in [false, true] {
+            flags.setEnabled(grouped, for: .multiDAC)
+            let hardware = try await crash { app in
+                var volume = app.engine.masterVolumeConfiguration
+                volume.muted = true
+                try app.engine.applyMasterVolumeConfiguration(volume, writeDevice: true)
+            }
+            let app = try launch(on: hardware, recordsMutes: true)
+            await finishLaunch(app)
+            // E39 G145: a group's Mute is the app's own, so the engine's gain holds it and not the device's switch.
+            if grouped {
+                XCTAssertTrue(app.engine.masterVolumeConfiguration.muted, "the user muted it in the app")
+                XCTAssertEqual(app.engine.currentMasterSoftwareGain, 0)
+            } else {
+                XCTAssertTrue(hardware.muted.contains(70), "the user muted it in the app")
+            }
+            XCTAssertNil(app.engine.lastErrorDescription)
+            assertSettled(app, "muted in the app, group \(grouped)")
         }
-        let app = try launch(on: hardware, recordsMutes: true)
-        await finishLaunch(app)
-        XCTAssertTrue(hardware.muted.contains(70), "the user muted it in the app")
-        XCTAssertNil(app.engine.lastErrorDescription)
-        assertSettled(app, "muted in the app")
     }
 
     func testACrashWhileTheDeviceWasPutBackNeverUndoesTheUsersMute() async throws {

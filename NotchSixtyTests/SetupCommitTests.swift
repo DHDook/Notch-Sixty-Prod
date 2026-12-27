@@ -735,10 +735,10 @@ final class SetupCommitTests: XCTestCase {
         let saved = service.save(named: "One device")
         let remembered = app.engine.volumeSafety.systemVolumes
         XCTAssertEqual(remembered.count, 2)
-        func check(_ what: String) {
+        func check(_ what: String, level: Double = 0.6) {
             XCTAssertEqual(app.engine.lifecycleState, .running, what)
             XCTAssertEqual(app.engine.selectedOutputDevice?.uid, "dac", what)
-            XCTAssertEqual(app.engine.masterVolumeConfiguration.level, 0.6, accuracy: 1e-9, what)
+            XCTAssertEqual(app.engine.masterVolumeConfiguration.level, level, accuracy: 1e-9, what)
             XCTAssertEqual(app.engine.volumeSafety.systemVolumes, remembered, what)
         }
         // A change to another leader and back, one whose start fails, one refused at the file, and a snapshot restore.
@@ -756,7 +756,7 @@ final class SetupCommitTests: XCTestCase {
         check("a file that could not be written")
         let grouped = await app.profiles.commit(Self.toSpread)
         XCTAssertEqual(grouped.outcome, .committed)
-        check("a change")
+        check("a change into a group, which starts at its own full level (E39 G145)", level: 1)
         _ = try await service.restoreOffMain(saved.id)
         check("a snapshot restore")
         app.engine.stop()
