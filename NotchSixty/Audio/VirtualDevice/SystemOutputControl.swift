@@ -36,11 +36,37 @@ final class CoreAudioSystemOutputController: SystemOutputControlling {
     }
 
     func setDefaultOutput(uid: String) -> Bool {
-        guard var deviceID = deviceID(forUID: uid) else { return false }
+        // The virtual device is published by the lease written just before this call, and Core Audio announces it
+        // asynchronously, so it may not be listed yet. Other devices are looked up once.
+        let isVirtual = uid == N60_VD_DEVICE_UID
+        let resolved = Self.resolveDevice(
+            attempts: isVirtual ? Self.attempts(afterMiss: publicationMissed) : 1,
+            lookup: { deviceID(forUID: uid) },
+            pause: { Thread.sleep(forTimeInterval: Self.publicationPollSeconds) })
+        if isVirtual { publicationMissed = resolved == nil }
+        guard var deviceID = resolved else { return false }
         var address = Self.defaultOutputAddress
         return AudioObjectSetPropertyData(
             AudioObjectID(kAudioObjectSystemObject), &address, 0, nil,
             UInt32(MemoryLayout<AudioDeviceID>.size), &deviceID) == noErr
+    }
+
+    /// The wait runs on the main actor: at most one second. The status poll retries a failed takeover every two seconds,
+    /// so after a miss the wait is a fifth of that until the device has been seen again.
+    static let publicationAttempts = 50
+    static let publicationRetryAttempts = 10
+    static let publicationPollSeconds = 0.02
+    private var publicationMissed = false
+
+    static func attempts(afterMiss: Bool) -> Int { afterMiss ? publicationRetryAttempts : publicationAttempts }
+
+    /// Looks up until a device appears or the attempts run out; pauses only between attempts.
+    static func resolveDevice(attempts: Int, lookup: () -> AudioDeviceID?, pause: () -> Void) -> AudioDeviceID? {
+        for attempt in 0..<max(attempts, 1) {
+            if attempt > 0 { pause() }
+            if let found = lookup() { return found }
+        }
+        return nil
     }
 
     private func deviceID(forUID uid: String) -> AudioDeviceID? {

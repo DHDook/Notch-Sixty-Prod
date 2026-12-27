@@ -29,6 +29,10 @@ struct AudioInputPathSettingsSection: View {
                 set: { model.select($0 ? .virtualDriver : .processTap) }
             ))
             .disabled(!presentation.canSwitchToDriver && model.selectedPath != .virtualDriver)
+            if model.selectedPath != .virtualDriver, let reason = presentation.switchUnavailableReason {
+                Text(reason).font(DesignType.caption.font).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             // Wraps onto a second line instead of forcing the window wider (AGENTS.md section 13).
             ViewThatFits(in: .horizontal) {

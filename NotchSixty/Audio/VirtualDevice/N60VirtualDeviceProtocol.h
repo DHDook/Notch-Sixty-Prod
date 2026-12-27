@@ -23,6 +23,9 @@ extern "C" {
 #define N60_VD_DEVICE_UID "com.dhdook.NotchSixty.VirtualDriver.Device"
 
 /// Custom property selectors on the plug-in object (scope global, element main). Four-character codes.
+/// Wire form: the driver lists all six in kAudioObjectPropertyCustomPropertyInfoList as CFPropertyList with no qualifier
+/// (the HAL carries no other custom property), and every value is a CFData holding the raw bytes named below. A read
+/// returns a retained CFData; a write passes a CFDataRef the writer keeps.
 #define N60_VD_PROP_PROTOCOL_VERSION 0x6e367076u /* 'n6pv' read: uint32 protocol version the driver speaks */
 #define N60_VD_PROP_LEASE            0x6e366c73u /* 'n6ls' write: N60VDLease */
 #define N60_VD_PROP_CLOCK_SCALAR     0x6e366373u /* 'n6cs' write: float64 rate scalar (S3) */
@@ -30,7 +33,7 @@ extern "C" {
 #define N60_VD_PROP_LAYOUT           0x6e366c79u /* 'n6ly' write: uint32 channel layout code (S3) */
 #define N60_VD_PROP_LATENCY          0x6e366c74u /* 'n6lt' write: uint32 frames of added delay (S6) */
 
-/// Value encodings (E36 S3, G6). All values are native-endian, written whole in one property call.
+/// Value encodings (E36 S3, G6): the bytes inside the CFData. All values are native-endian, written whole in one call.
 ///  CLOCK_SCALAR  float64, the factor the driver multiplies its clock by: 1.0 nominal, always within 1 +- 0.001.
 ///  DAC_RATES     float64[1 ... N60_VD_MAX_DAC_RATES], ascending, in Hz: the rates the driver offers. While the driver path
 ///                is on the app writes the DAC's rates up to 384 kHz; pinning to one rate is a one-entry list.

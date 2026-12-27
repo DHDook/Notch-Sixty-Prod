@@ -30,9 +30,19 @@ All are custom properties on the plug-in object, scope global, element main. Sel
 | `N60_VD_PROP_LAYOUT` | `n6ly` | write | uint32 layout code (stereo to 7.1.4) | S3 |
 | `N60_VD_PROP_LATENCY` | `n6lt` | write | uint32 frames of added delay | S6 |
 
+### Wire form
+
+The HAL carries a plug-in's custom property only when the object describes it in
+`kAudioObjectPropertyCustomPropertyInfoList`, and only as a CFString or CFPropertyList (`AudioServerPlugIn.h`).
+Otherwise a client's read fails with `'who?'`, which the app reports as unknown version 0. The driver lists all six
+selectors as `kAudioServerPlugInCustomPropertyDataTypeCFPropertyList` with no qualifier, and every value is a CFData
+holding the raw bytes below. A read returns a retained CFData the reader releases; a write passes a CFDataRef the writer
+keeps. A wrong reference size, a null or non-CFData value and a wrong byte length are refused. The protocol version
+stays 1: the raw form never reached a client, so there is no installed base to tell apart.
+
 ### Value encodings (S3)
 
-Native-endian, one property call per value; `N60VirtualDeviceProtocol.h` has the macros.
+The bytes inside the CFData. Native-endian, one property call per value; `N60VirtualDeviceProtocol.h` has the macros.
 
 - `n6cs` clock scalar: float64, the factor the driver multiplies its clock by. 1.0 nominal, always within 1 +- 0.001
   (`N60_VD_CLOCK_SCALAR_MAX_PPM`). The app writes it every 250 ms with the lease while the driver path is on.
@@ -53,6 +63,8 @@ stream, so macOS shows neither the orange nor the purple capture indicator and a
 - Name: `<app group id>/n60vd`, at most 31 characters in all (macOS shared-memory limit). The app group id is
   `<TeamID>.group.n60vd` (22 characters). The app needs only the app-group entitlement; no mach-lookup exception (the
   Mach handshake, A1, needs one and is not used).
+- The driver writes the ring header when it publishes the device, as well as at each IO start: the app maps the ring as
+  soon as its lease is accepted, which can be before any client has played into the device.
 - Size is fixed at 8 MiB (`N60_VD_RING_BYTES`): 384 kHz with 12 channels holds 0.45 s.
 - Header, 4096 bytes, then the frames. The writer is the only writer of `writeFrames` (release); a restart bumps `epoch`.
   The reader primes to 1024 frames, drops back to that level if the ring runs half full, and re-primes after running dry.

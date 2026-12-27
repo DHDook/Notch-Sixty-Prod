@@ -19,6 +19,8 @@ struct AudioInputPathPresentation: Equatable {
     let actions: [Action]
     /// The driver switch is available only when the app can take the driver path.
     let canSwitchToDriver: Bool
+    /// Why the switch is greyed out, shown beside it so a click that does nothing is explained; nil when it works.
+    var switchUnavailableReason: String? { canSwitchToDriver ? nil : headline }
     /// E36 S7: a non-blocking notice when the installed driver still works but is older than this app's current protocol.
     /// Pure text from the version the driver reports; the app never fetches a version list (it makes no network request).
     let updateNotice: String?
