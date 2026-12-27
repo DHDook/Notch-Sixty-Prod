@@ -534,8 +534,9 @@ final class OutputRoutingPageModel: ObservableObject {
         commit(next) { [weak self] in self?.draft = [:] }
     }
 
-    /// A group's arrangement with the edited ways' outputs moved: each main speaker and sub keeps its place in the
-    /// layout. nil when the stored routing is not the one the layout made (no layout, one device, or wiring of its own).
+    /// A group's arrangement with its outputs brought to the edited wiring: each main speaker and sub keeps its place in
+    /// the layout and takes the output its source plays on now, so wiring already swapped on this page is kept too. nil
+    /// when the routing is no longer the layout's speakers (no layout, one device, other sources, ways or a matrix).
     private static func arrangement(
         of document: OutputSetupDocument, moving draft: [UUID: PhysicalOutputEndpoint]
     ) -> SystemArrangement? {
@@ -543,18 +544,33 @@ final class OutputRoutingPageModel: ObservableObject {
               let routing = document.routing, routing.matrix.isEmpty,
               case .success(let made) = SystemArrangementCompiler.compile(arrangement, allowsOutputGroups: true),
               let compiled = made.speakerRouting, compiled.speakers.count == routing.speakers.count,
-              // Each speaker and sub is still on the output the layout gave it: swapped wiring is the user's own.
-              routing.speakers.allSatisfy({ speaker in
-                  speaker.ways.count == 1 && compiled.speakers.contains {
-                      $0.source == speaker.source && $0.ways.map(\.endpoint) == speaker.ways.map(\.endpoint)
-                  }
-              }) else { return nil }
-        let ways = routing.speakers.flatMap(\.ways)
+              routing.speakers.allSatisfy({ $0.ways.count == 1 }), compiled.speakers.allSatisfy({ $0.ways.count == 1 })
+        else { return nil }
+        // Pair each speaker the layout makes with a stored one of the same source: those on their own output first, so
+        // two subs that share a source keep their places.
+        var unpaired = routing.speakers
+        var moves: [PhysicalOutputEndpoint: PhysicalOutputEndpoint] = [:]
+        var elsewhere: [RoutedSpeaker] = []
+        func pair(_ speaker: RoutedSpeaker, at index: Int) {
+            let way = unpaired.remove(at: index).ways[0]
+            moves[speaker.ways[0].endpoint] = draft[way.id] ?? way.endpoint
+        }
+        for speaker in compiled.speakers {
+            if let index = unpaired.firstIndex(where: {
+                $0.source == speaker.source && $0.ways[0].endpoint == speaker.ways[0].endpoint
+            }) {
+                pair(speaker, at: index)
+            } else {
+                elsewhere.append(speaker)
+            }
+        }
+        for speaker in elsewhere {
+            guard let index = unpaired.firstIndex(where: { $0.source == speaker.source }) else { return nil }
+            pair(speaker, at: index)
+        }
         // A managed LFE has no output of its own, whatever its entry says.
         let managed = arrangement.bass == .dspToSubOutputs
         func plays(_ speaker: ArrangedSpeaker) -> Bool { !(managed && speaker.role == .lowFrequencyEffects) }
-        let moves = Dictionary(
-            ways.compactMap { way in draft[way.id].map { (way.endpoint, $0) } }, uniquingKeysWith: { first, _ in first })
         for index in arrangement.speakers.indices where plays(arrangement.speakers[index]) {
             if let new = arrangement.speakers[index].directEndpoint.flatMap({ moves[$0] }) {
                 arrangement.speakers[index].feed = .direct(new)

@@ -182,6 +182,36 @@ final class OutputGroupTransportTests: XCTestCase {
         XCTAssertTrue(done(), what)
     }
 
+    /// E39 S8: the lights are read on a timer by several pages, so their reads must not add drift samples.
+    func testReadingTheHealthLightsAgainAtOnceAddsNoDriftSample() throws {
+        try requireGraduated(.clockSync)
+        final class Counting: DeviceClockSource {
+            var reads = 0
+            func reading(for device: ClockDriftDevice) -> DeviceClockReading {
+                reads += 1
+                return .rateScalar(1)
+            }
+        }
+        let rig = try makeRig(devices: [Self.device(10, "main", rate: 48_000), Self.device(11, "sat", rate: 48_000)])
+        let watch = SatelliteDriftWatch.shared
+        let source = watch.source, now = watch.now
+        let counting = Counting()
+        watch.source = counting
+        watch.now = { 100 }
+        watch.reset()
+        defer {
+            finish(rig)
+            watch.source = source
+            watch.now = now
+            watch.reset()
+        }
+        try rig.engine.start()
+        XCTAssertEqual(rig.engine.outputGroupDeviceHealth.count, 2)
+        XCTAssertEqual(counting.reads, 2, "the leader and the satellite, once")
+        for _ in 0..<5 { _ = rig.engine.outputGroupDeviceHealth }
+        XCTAssertEqual(counting.reads, 2)
+    }
+
     // MARK: Start (G5, G7)
 
     func testStartSetsTheCommonRateAndBufferOnEveryMemberAtEveryRate() throws {

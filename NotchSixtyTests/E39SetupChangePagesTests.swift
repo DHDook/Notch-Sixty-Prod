@@ -374,7 +374,7 @@ final class E39SetupChangePagesTests: XCTestCase {
     }
 
     /// Left and right swapped in the routing alone: moving the sub must not swap them back.
-    func testMovingTheSubKeepsWiringThatDiffersFromTheStoredLayout() async throws {
+    func testMovingTheSubAfterASwapMovesTheLayoutAndKeepsTheSwap() async throws {
         let app = try await app(.arrangedGroup)
         installStart(app)
         var swapped = try XCTUnwrap(app.profiles.selectedOutputSetupDocument())
@@ -389,6 +389,10 @@ final class E39SetupChangePagesTests: XCTestCase {
         XCTAssertNil(model.errorText)
         await finished(app)
         XCTAssertEqual(app.wiring, [Self.ep("dac", 1), Self.ep("dac", 0), Self.ep("other", 4)])
+        // The layout follows, so Full setup compiles this same wiring and undoes neither the swap nor the sub move.
+        let layout = try XCTUnwrap(app.profiles.selectedOutputSetupDocument()?.arrangement)
+        let made = try SystemArrangementCompiler.compile(layout, allowsOutputGroups: true).get()
+        XCTAssertEqual(made.speakerRouting?.speakers.flatMap { $0.ways.map(\.endpoint) }, app.wiring)
     }
 
     // MARK: Speakers page
