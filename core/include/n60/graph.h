@@ -471,7 +471,10 @@ typedef struct n60_upmix_readback {
  *  [13] EQ section count n (0..N60_PEQ_MAX_SECTIONS, topology), then 4 per section (type, Hz, dB, Q) with the PEQ
  *  meaning and ranges; Hz, dB and Q are live, the type is not.
  * A live Hz, Q or dB edit starts a coefficient crossfade over the ramp window (the incoming cascade continues from
- * the live one's state, as in PEQ); an edit that arrives during a crossfade is applied when it ends. Trim and
+ * the live one's state, as in PEQ); an edit that arrives during a crossfade is applied when it ends. The Linkwitz
+ * transform is heard late instead (E33 G126, as a prepared PEQ pair): its new biquad starts from zero state, runs unheard
+ * for six time constants of its slowest pole (at most 1 s), then crossfades over the ramp window. Linkwitz edits posted
+ * meanwhile wait and the newest values are applied next; corner, EQ, trim and polarity edits do not wait for it. Trim and
  * polarity ramp linearly. A family, order, enable or count change is a rebuild (the snapshot fade). The corner
  * edit runs n60_xover_realise (tan and divides, no loops of unbounded length) on the realtime thread; the Bessel
  * root solve is done once, at build. Latency 0.

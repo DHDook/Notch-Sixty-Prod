@@ -9,7 +9,10 @@
 // the rendered coefficients equal the offline prediction (n60_xover_design) bit for bit. The Linkwitz transform is
 // n60_xover_linkwitz (Linkwitz, "Active crossover networks for noncoincident drivers" / closed-box transform).
 // A live edit crossfades the filter block over the ramp window: the incoming cascade starts from the live one's
-// state (as PEQ), both run on the same input and the outputs are mixed with a linear weight.
+// state (as PEQ), both run on the same input and the outputs are mixed with a linear weight. The Linkwitz block differs
+// (E33 G126, as G125): state carried into a new denominator overshoots on a large step, so the incoming biquad starts
+// from zero, runs unheard for peqWarmFrames and only then fades in. It has counters of its own, so a corner or EQ edit
+// is not held back by the warm-up.
 //
 // Realtime documentation (docs/REALTIME_RULES.md): see "Speaker routing" in n60/graph.h. In short, no allocation
 // (every byte, scratch included, is in the snapshot arena), no synchronisation, latency 0, any sample rate, any
@@ -109,7 +112,8 @@ struct XShared {
     uint32_t nBlocks;
     uint32_t xfLeft;        // frames of coefficient crossfade left (0 = none)
     uint32_t rampFrames;
-    uint32_t pad;
+    uint32_t ltWarm;        // E33 G126: frames the incoming Linkwitz design still runs unheard
+    uint32_t ltLeft;        // frames of the Linkwitz crossfade left after that (0 = no change in progress)
     Ramp gain;              // trim x polarity, linear
     XBlock blocks[kMaxBlocks];
 };
@@ -243,6 +247,7 @@ void routeInit(SnapHeader *h, const StageRec &r) {
     XShared &S = *reinterpret_cast<XShared *>(sharedState(h, r));
     S.rampFrames = h->rampFrames;
     S.xfLeft = 0;
+    S.ltWarm = S.ltLeft = 0;
     rampInit(S.gain, gainTarget(p));
     S.nBlocks = 0;
     auto add = [&](uint32_t type, uint32_t paramIdx, uint32_t family, uint32_t order) {
@@ -315,37 +320,53 @@ static void runXoverStage(SnapHeader *h, StageRec &r, float *const *lanes, uint3
     const float *p = paramsOf(h, r);
     XShared &S = *reinterpret_cast<XShared *>(sharedState(h, r));
 
-    // Block start: pick up live edits. Coefficients only when no crossfade is running (an edit during one waits).
-    if (S.xfLeft == 0) {
-        bool any = false;
-        for (uint32_t b = 0; b < S.nBlocks; ++b) {
-            XBlock &B = S.blocks[b];
-            float now[4];
-            readSeen(B, p, now);
-            if (std::memcmp(now, B.seen, sizeof now) == 0) continue;
-            std::memcpy(B.seen, now, sizeof now);
-            if (!designBlock(B, p, h->sampleRate, B.nxt)) continue;
-            B.fading = 1;
+    // Block start: pick up live edits. Coefficients only when no crossfade of theirs is running (an edit during one waits):
+    // the Linkwitz block has its own counters (E33 G126), the other blocks share xfLeft.
+    const bool idle = S.xfLeft == 0;
+    bool any = false;
+    for (uint32_t b = 0; b < S.nBlocks; ++b) {
+        XBlock &B = S.blocks[b];
+        const bool lt = B.type == kLinkwitz;
+        if (lt ? S.ltLeft != 0 : !idle) continue;
+        float now[4];
+        readSeen(B, p, now);
+        if (std::memcmp(now, B.seen, sizeof now) == 0) continue;
+        std::memcpy(B.seen, now, sizeof now);
+        if (!designBlock(B, p, h->sampleRate, B.nxt)) continue;
+        B.fading = 1;
+        if (lt) {
+            S.ltWarm = peqWarmFrames(B.nxt[0], h->sampleRate);
+            S.ltLeft = S.rampFrames;
+        } else {
             any = true;
-            for (uint32_t l = 0; l < r.laneCount; ++l) {
-                XLane &L = *reinterpret_cast<XLane *>(laneState(h, r, l));
-                std::memcpy(L.zn[b], L.z[b], sizeof L.z[b]);
-            }
         }
-        if (any) S.xfLeft = S.rampFrames;
+        for (uint32_t l = 0; l < r.laneCount; ++l) {
+            XLane &L = *reinterpret_cast<XLane *>(laneState(h, r, l));
+            if (lt) std::memset(L.zn[b], 0, sizeof L.zn[b]);
+            else std::memcpy(L.zn[b], L.z[b], sizeof L.z[b]);
+        }
     }
+    if (any) S.xfLeft = S.rampFrames;
     const float gt = gainTarget(p);
     if (gt != S.gain.target) rampSet(S.gain, gt, S.rampFrames);
 
     simd::f64x2 x[kChunk], y[kChunk];
     float gv[kChunk];
-    double tv[kChunk];
+    double tv[kChunk], ltv[kChunk];
     for (uint32_t done = 0; done < frames;) {
         uint32_t n = std::min(kChunk, frames - done);
         const bool fading = S.xfLeft != 0;
         if (fading) {
             n = std::min(n, S.xfLeft);
             for (uint32_t i = 0; i < n; ++i) tv[i] = double(S.rampFrames - S.xfLeft + i + 1) / double(S.rampFrames);
+        }
+        const bool warming = S.ltWarm != 0;
+        const bool ltFading = !warming && S.ltLeft != 0;
+        if (warming) {
+            n = std::min(n, S.ltWarm);
+        } else if (ltFading) {
+            n = std::min(n, S.ltLeft);
+            for (uint32_t i = 0; i < n; ++i) ltv[i] = double(S.rampFrames - S.ltLeft + i + 1) / double(S.rampFrames);
         }
         for (uint32_t i = 0; i < n; ++i) gv[i] = rampNext(S.gain);
         for (uint32_t l = 0; l < r.laneCount; l += 2) {  // lane pairs; an odd last lane pairs with a spare element
@@ -363,7 +384,10 @@ static void runXoverStage(SnapHeader *h, StageRec &r, float *const *lanes, uint3
                         bqRun2(B.cur[s], LA.z[b][s], LB != nullptr ? &LB->z[b][s] : nullptr, x, n);
                         bqRun2(B.nxt[s], LA.zn[b][s], LB != nullptr ? &LB->zn[b][s] : nullptr, y, n);
                     }
-                    for (uint32_t i = 0; i < n; ++i) x[i] = simd::fma(simd::splat2(tv[i]), simd::sub(y[i], x[i]), x[i]);
+                    if (B.type != kLinkwitz || !warming) {  // a warming design is run but not heard
+                        const double *t = B.type == kLinkwitz ? ltv : tv;
+                        for (uint32_t i = 0; i < n; ++i) x[i] = simd::fma(simd::splat2(t[i]), simd::sub(y[i], x[i]), x[i]);
+                    }
                 } else {
                     for (uint32_t s = 0; s < B.nsec; ++s) {
                         bqRun2(B.cur[s], LA.z[b][s], LB != nullptr ? &LB->z[b][s] : nullptr, x, n);
@@ -383,19 +407,25 @@ static void runXoverStage(SnapHeader *h, StageRec &r, float *const *lanes, uint3
                 for (uint32_t i = 0; i < n; ++i) bufB[i] = static_cast<float>(simd::lane(x[i], 1) * double(gv[i]));
             }
         }
+        bool shared = false, linkwitz = false;  // which crossfades ended with this chunk
         if (fading) {
             S.xfLeft -= n;
-            if (S.xfLeft == 0) {
-                for (uint32_t b = 0; b < S.nBlocks; ++b) {
-                    XBlock &B = S.blocks[b];
-                    if (!B.fading) continue;
-                    std::memcpy(B.cur, B.nxt, sizeof B.cur);
-                    B.fading = 0;
-                    for (uint32_t l = 0; l < r.laneCount; ++l) {
-                        XLane &L = *reinterpret_cast<XLane *>(laneState(h, r, l));
-                        std::memcpy(L.z[b], L.zn[b], sizeof L.z[b]);
-                    }
-                }
+            shared = S.xfLeft == 0;
+        }
+        if (warming) {
+            S.ltWarm -= n;
+        } else if (ltFading) {
+            S.ltLeft -= n;
+            linkwitz = S.ltLeft == 0;
+        }
+        for (uint32_t b = 0; (shared || linkwitz) && b < S.nBlocks; ++b) {
+            XBlock &B = S.blocks[b];
+            if (!B.fading || !(B.type == kLinkwitz ? linkwitz : shared)) continue;
+            std::memcpy(B.cur, B.nxt, sizeof B.cur);
+            B.fading = 0;
+            for (uint32_t l = 0; l < r.laneCount; ++l) {
+                XLane &L = *reinterpret_cast<XLane *>(laneState(h, r, l));
+                std::memcpy(L.z[b], L.zn[b], sizeof L.z[b]);
             }
         }
         done += n;
