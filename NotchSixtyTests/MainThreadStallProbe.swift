@@ -1,5 +1,8 @@
+import CoreAudio
 import Darwin
 import Foundation
+import Synchronization
+@testable import NotchSixty
 
 /// E38 S22 (I9): a main-thread stall probe for tests. E38 S23 (G89): the pass mark is the longest stretch of main-thread
 /// CPU time between two heartbeats, which host load does not inflate (a loaded host delays the main thread but does not
@@ -10,6 +13,10 @@ import Foundation
 /// wakeups, UI and timers) is spread thinly over the whole test, about 40 ms per second on a fast Mac and several
 /// times that on CI, so a long off-main design added 0.3-0.6 s of it on CI while no design ran on the main thread.
 /// `mainThreadCPU` still reports the total for messages.
+///
+/// E40 S5 (G13): the test host is the app, so a device that comes or goes makes it redraw its window on the main thread
+/// (about 0.1 s each time in a Debug build). The probe counts changes to the device list while it runs; the idle test
+/// measures a window without one.
 ///
 /// The heartbeat also records the longest wall-clock gap between beats. That catches a main thread that blocks without
 /// computing (waiting on a semaphore for the design, say); its budget is generous so scheduling delay on a busy host
@@ -32,6 +39,9 @@ final class MainThreadStallProbe {
     /// All main-thread CPU time between `start` and `stop`, the test host's own work included.
     private(set) var mainThreadCPU: TimeInterval = 0
     private(set) var beats = 0
+    /// Changes to the Core Audio device list between `start` and `stop`.
+    private(set) var deviceListChanges = 0
+    private var devices: DeviceListWatch?
 
     init(interval: TimeInterval = 0.02) {
         self.interval = interval
@@ -47,6 +57,8 @@ final class MainThreadStallProbe {
         longestBurst = 0
         mainThreadCPU = 0
         beats = 0
+        deviceListChanges = 0
+        devices = DeviceListWatch()
         lastBeat = DispatchTime.now().uptimeNanoseconds
         cpuAtStart = Self.threadCPUNanoseconds()
         cpuAtLastBeat = cpuAtStart
@@ -66,6 +78,9 @@ final class MainThreadStallProbe {
         beat()
         timer?.cancel()
         timer = nil
+        deviceListChanges = devices?.changes ?? 0
+        devices?.stop()
+        devices = nil
         mainThreadCPU = Double(Self.threadCPUNanoseconds() &- cpuAtStart) / 1e9
         return longestBurst
     }
@@ -74,7 +89,7 @@ final class MainThreadStallProbe {
     func failure(_ label: String) -> String? {
         if longestBurst >= Self.budget {
             return "\(label): main thread computed \(longestBurst) s in one stretch (budget \(Self.budget) s; "
-                + "\(mainThreadCPU) s in all)"
+                + "\(mainThreadCPU) s in all; \(deviceListChanges) device list changes)"
         }
         if longestGap >= Self.blockingBudget {
             return "\(label): main thread blocked \(longestGap) s (budget \(Self.blockingBudget) s)"
@@ -90,5 +105,48 @@ final class MainThreadStallProbe {
         cpuAtLastBeat = cpu
         lastBeat = now
         beats += 1
+    }
+}
+
+/// Counts changes to the Core Audio device list, on its own queue. `stop` removes the listener.
+final class DeviceListWatch {
+    private final class Counter: Sendable {
+        let value = Mutex(0)
+    }
+
+    private static let address = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain)
+
+    private let counter = Counter()
+    private let queue = DispatchQueue(label: "notchsixty.tests.device-list")
+    private let listener: AudioPropertyListener
+
+    init() {
+        listener = AudioPropertyListener { [counter] _, _ in counter.value.withLock { $0 += 1 } }
+        _ = AudioPropertyListeners.coreAudio.add(
+            AudioObjectID(kAudioObjectSystemObject), Self.address, queue, listener)
+    }
+
+    var changes: Int { counter.value.withLock { $0 } }
+
+    func stop() {
+        AudioPropertyListeners.coreAudio.remove(AudioObjectID(kAudioObjectSystemObject), Self.address, queue, listener)
+    }
+
+    /// Returns once the device list has not changed for `seconds`, or after `limit` seconds.
+    @MainActor
+    static func waitForQuiet(_ seconds: TimeInterval, limit: TimeInterval = 30) async throws {
+        let watch = DeviceListWatch()
+        defer { watch.stop() }
+        var seen = 0
+        var quiet: TimeInterval = 0
+        var waited: TimeInterval = 0
+        while quiet < seconds, waited < limit {
+            try await Task.sleep(nanoseconds: 100_000_000)
+            waited += 0.1
+            quiet = watch.changes == seen ? quiet + 0.1 : 0
+            seen = watch.changes
+        }
     }
 }
