@@ -147,14 +147,14 @@ extension FeatureFlag {
     /// E26: sub-aware Quiet Zone. Bass-path records, per-band eligibility and `SubAwareAncReadiness` replace the blanket
     /// "not available with a subwoofer yet" refusal. S1 only stops counting mono bass on the pair (class C) as a sub.
     /// The undeclared-receiver refusal is not behind this flag. Live output still needs the E4 flags and the user's
-    /// Turn On. On by default (owner decision, E26 S7). Removed when E26 ships.
+    /// Turn On. Graduated (E26 S7): available, never armed; removal is the flag-cleanup phase after E22.
     static let subAwareAnc = FeatureFlag(
         id: "e26.sub-aware-anc",
         title: "Sub-aware Quiet Zone",
         epic: "E26",
-        // Owner-approved flag enablement (E26 S7): on in release builds too. Live output still needs the E4 flags,
-        // the readiness checks, the per-feature arm and the user's Turn On; none of those is loosened.
-        defaultEnabled: true
+        // Live output still needs the E4 flags, the readiness checks, the per-feature arm and the user's Turn On; none of
+        // those is loosened.
+        graduated: true
     )
 
     /// E9 S3: graph FIRs (program, room, speaker IR, driver) of up to 262,144 taps at the engine's 256-frame latency

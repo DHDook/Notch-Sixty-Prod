@@ -34,6 +34,8 @@ struct MultichannelCalibrationMeasurement: Identifiable, Codable, Equatable, Sen
     var source: MultichannelCalibrationSource
     var sampleRate: Double
     var channel: RoomCorrectionChannelMeasurement
+    /// E26 G33: the output gain (dB) the sweep played at; nil when unknown (saved campaigns, flag off).
+    var outputGainDBAtMeasurement: Double? = nil
 }
 
 struct MultichannelSpeakerDesign: Equatable, Sendable {

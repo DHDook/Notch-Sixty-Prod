@@ -1,5 +1,5 @@
 // E33 S27 (G52, E23 G11 EQ half): the linear-phase EQ design, in the portable core. The EQ's prepared biquad sections
-// (b0, b1, b2, a1, a2; a0 = 1, from n60_eq_design_section or the cookbook) give a zero-phase magnitude that
+// (b0, b1, b2, a1, a2; a0 = 1, double: n60_eq_section_precise) give a zero-phase magnitude that
 // n60_correct_synthesize_linear_phase_capped turns into one single-band FIR of 2 L + 1 taps, delayed by exactly L frames
 // and windowed with the Blackman window of the crossover designer (the window the C design in N60LinearPhaseEQ.h used).
 // Derivation: a linear-phase FIR is the inverse DFT of the sampled magnitude, shifted by L and windowed (Oppenheim and
@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 
+#include "n60/biquad.h"
 #include "n60/correct.h"
 #include "n60/graph.h"
 
@@ -20,11 +21,11 @@ constexpr uint32_t kMaxSections = 512;  // the EQ's band limit times its compile
 
 struct Cascade {
     double fs;
-    const float *sections;
+    const double *sections;
     uint32_t count;
 };
 
-// |H| of the cascade at hz: the product of each section's magnitude (float coefficients widened, as the engine runs them).
+// |H| of the cascade at hz: the product of each section's magnitude, in the double coefficients the live stage runs.
 double cascadeMagnitude(const Cascade &c, double hz) {
     const double w = 2.0 * kPi * hz / c.fs;
     const double c1 = std::cos(w), s1 = std::sin(w), c2 = std::cos(2.0 * w), s2 = std::sin(2.0 * w);
@@ -67,7 +68,46 @@ double tapMagnitude(const float *taps, uint32_t count, double fs, double hz) {
 
 extern "C" {
 
-int32_t n60_eq_linear_phase_design(double sampleRate, uint32_t groupDelayFrames, const float *sections, uint32_t sectionCount,
+int32_t n60_eq_section_precise(uint32_t type, double sampleRate, double hz, double gainDb, double q, const float *prepared5,
+                               const double *deviation5, double *out5) {
+    if (out5 == nullptr || prepared5 == nullptr) return 0;
+    if (deviation5 != nullptr) {  // the Linkwitz transform's form: N60BiquadDesignLinkwitzTransformDeviation
+        const double n0 = deviation5[0], n1 = deviation5[1], n2 = deviation5[2], d0 = deviation5[3], d1 = deviation5[4];
+        const double c[5] = {n0 + n1 + n2, -n1 - 2.0 * n2, n2, d1 + 2.0 * d0 - 2.0, 1.0 - d0 - d1};
+        for (int i = 0; i < 5; ++i) {
+            if (!std::isfinite(c[i])) return 0;
+        }
+        std::copy(c, c + 5, out5);
+        return 1;
+    }
+    for (int i = 0; i < 5; ++i) {
+        if (!std::isfinite(prepared5[i])) return 0;
+    }
+    // The double design is used only when it is the same filter as the prepared float one (first-order sections, whose
+    // single pole survives float, and other sections this designer does not make keep their own coefficients).
+    double d[5];
+    const auto matches = [&](double sectionQ) {
+        if (n60_eq_design_section(type, sampleRate, hz, gainDb, sectionQ, d) != 1) return false;
+        for (int i = 0; i < 5; ++i) {
+            const double bound = 5.0e-7 * std::max(1.0, std::fabs(static_cast<double>(prepared5[i])));
+            if (!(std::fabs(d[i] - prepared5[i]) <= bound)) return false;
+        }
+        return true;
+    };
+    bool same = matches(q);
+    // A Butterworth low or high pass carries the band's q, not the section's own.
+    if (type == N60BiquadFilterTypeLowPass || type == N60BiquadFilterTypeHighPass) {
+        for (int order = 2; !same && order <= 16; ++order) {
+            for (int pair = 0; !same && pair < order / 2; ++pair) {
+                same = matches(1.0 / (2.0 * std::sin((2.0 * pair + 1.0) * kPi / (2.0 * order))));
+            }
+        }
+    }
+    for (int i = 0; i < 5; ++i) out5[i] = same ? d[i] : static_cast<double>(prepared5[i]);
+    return 1;
+}
+
+int32_t n60_eq_linear_phase_design(double sampleRate, uint32_t groupDelayFrames, const double *sections, uint32_t sectionCount,
                                    float *taps, uint64_t tapCapacity, n60_eq_linear_phase_report *report) {
     if (taps == nullptr || (sectionCount > 0 && sections == nullptr) || sectionCount > kMaxSections ||
         !std::isfinite(sampleRate) || sampleRate < 8000.0 || sampleRate > 768000.0 || groupDelayFrames < 1 || groupDelayFrames > (N60_EQ_LINEAR_PHASE_MAX_TAPS - 1) / 2) {

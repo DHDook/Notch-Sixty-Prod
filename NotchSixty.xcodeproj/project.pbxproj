@@ -119,6 +119,7 @@
 		E33A21000000000000000001 /* eqfit.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E33A21000000000000000002 /* eqfit.cpp */; };
 		E33A26000000000000000001 /* eqmatched.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E33A26000000000000000002 /* eqmatched.cpp */; };
 		E33A27000000000000000001 /* eq_linear_phase.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E33A27000000000000000002 /* eq_linear_phase.cpp */; };
+		E33B11800000000000000001 /* rack_level.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E33B11800000000000000002 /* rack_level.cpp */; };
 		E19A00000000000000000021 /* design.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E19A00000000000000000011 /* design.cpp */; };
 		E6C000000000000000000033 /* stages_dsp.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E6C000000000000000000013 /* stages_dsp.cpp */; };
 		E9A100000000000000000002 /* nufir.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E9A100000000000000000001 /* nufir.cpp */; };
@@ -320,6 +321,7 @@
 		E33A21000000000000000002 /* eqfit.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = eqfit/eqfit.cpp; sourceTree = "<group>"; };
 		E33A26000000000000000002 /* eqmatched.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = eqmatched.cpp; sourceTree = "<group>"; };
 		E33A27000000000000000002 /* eq_linear_phase.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = eq_linear_phase.cpp; sourceTree = "<group>"; };
+		E33B11800000000000000002 /* rack_level.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = rack_level.cpp; sourceTree = "<group>"; };
 		E6C000000000000000000013 /* stages_dsp.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = stages_dsp.cpp; sourceTree = "<group>"; };
 		E9A100000000000000000001 /* nufir.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = conv/nufir.cpp; sourceTree = "<group>"; };
 		E6C000000000000000000014 /* stages_system.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = stages_system.cpp; sourceTree = "<group>"; };
@@ -556,6 +558,7 @@
 				E33A21000000000000000002 /* eqfit.cpp */,
 				E33A26000000000000000002 /* eqmatched.cpp */,
 				E33A27000000000000000002 /* eq_linear_phase.cpp */,
+				E33B11800000000000000002 /* rack_level.cpp */,
 				E21A00000000000000003001 /* anc_guard.cpp */,
 				E21A00000000000000003011 /* ff_live.cpp */,
 				E21A00000000000000003021 /* ff_echo.cpp */,
@@ -847,6 +850,7 @@
 				E33A21000000000000000001 /* eqfit.cpp in Sources */,
 				E33A26000000000000000001 /* eqmatched.cpp in Sources */,
 				E33A27000000000000000001 /* eq_linear_phase.cpp in Sources */,
+				E33B11800000000000000001 /* rack_level.cpp in Sources */,
 				E21A00000000000000003002 /* anc_guard.cpp in Sources */,
 				E21A00000000000000003012 /* ff_live.cpp in Sources */,
 				E21A00000000000000003022 /* ff_echo.cpp in Sources */,

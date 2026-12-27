@@ -104,9 +104,15 @@ for name in pr59_advanced_spatial pr73_mimo_room_treatment pr74_mimo_fir_runtime
 done
 
 # Audio Unit rack exchange and stage-fault containment (PR82, PR84A).
+# The exchange feeds the core's rack level tap (E33 G118), so these link libn60core.
+if selected pr82_audio_unit_rack_exchange || selected pr84a_audio_unit_stage_fault_gate; then
+    build_core_objs
+fi
 for name in pr82_audio_unit_rack_exchange pr84a_audio_unit_stage_fault_gate; do
+    # shellcheck disable=SC2086
     harness "$name" "${STRICT[@]}" -O2 -I"$RT" -Icore/include "ci/validate_$name.c" \
-        "$RT/N60AudioUnitRackExchange.c" "$RT/N60AudioUnitLiveRackBridge.c" -lm
+        "$RT/N60AudioUnitRackExchange.c" "$RT/N60AudioUnitLiveRackBridge.c" \
+        ${CORE_OBJS[@]+"${CORE_OBJS[@]}"} -lc++ -framework Accelerate -lm
 done
 
 # SOFA/AES69 macOS bridge (PR85, E21 G66b): file read plus the core's in-house decoder; behaviour checked on the generated fixtures.

@@ -35,7 +35,7 @@ extern "C" {
 #endif
 
 /* Bumped on any incompatible change to a struct or function below. */
-#define N60_GRAPH_ABI_VERSION 73u
+#define N60_GRAPH_ABI_VERSION 74u
 
 typedef struct n60_graph n60_graph; /* opaque */
 
@@ -945,6 +945,12 @@ uint32_t n60_graph_abi_version(void);
  * (see N60_PEQ_SECTION_MATCHED_BASE). Writes b0, b1, b2, a1, a2 (a0 = 1). Returns 1, or 0 for an argument the stage
  * refuses. Pure, allocation-free, deterministic. */
 int32_t n60_eq_design_section(uint32_t type, double sampleRate, double hz, double gainDb, double q, double *coefficients5);
+/* ABI v74 (E33 G100): the double coefficients of one prepared EQ section, for designs that must not inherit the float
+ * rounding of `prepared5` (narrow low bands at high rates). `deviation5` (the Linkwitz transform's n0, n1, n2, d0, d1,
+ * else NULL) wins; otherwise the double design of (type, hz, gain, q) when it is the prepared filter, else `prepared5`
+ * widened. Returns 1, or 0 for null or non-finite input. Pure, allocation-free, deterministic. */
+int32_t n60_eq_section_precise(uint32_t type, double sampleRate, double hz, double gainDb, double q, const float *prepared5,
+                               const double *deviation5, double *out5);
 /* |H(e^jw)| of one prepared section at `hz`. */
 double n60_eq_section_magnitude(const double *coefficients5, double sampleRate, double hz);
 
@@ -965,7 +971,7 @@ typedef struct n60_eq_linear_phase_report {
     uint32_t reserved;
     double maxErrorDb;
 } n60_eq_linear_phase_report;
-int32_t n60_eq_linear_phase_design(double sampleRate, uint32_t groupDelayFrames, const float *sections, uint32_t sectionCount,
+int32_t n60_eq_linear_phase_design(double sampleRate, uint32_t groupDelayFrames, const double *sections, uint32_t sectionCount,
                                    float *taps, uint64_t tapCapacity, n60_eq_linear_phase_report *report);
 
 /* E21 S15 part 3b (G95): the Equalizer page's drawn response and headroom maths (no graph ABI bump: functions and two

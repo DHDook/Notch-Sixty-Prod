@@ -704,6 +704,10 @@ final class MultichannelCalibrationController: ObservableObject {
         lastErrorDescription = error.localizedDescription
     }
 
+    /// E26 G33: the current output gain, stamped on each stored measurement. Wired in `ProductController` under the
+    /// sub-aware flag.
+    var outputGainStamp: (() -> Double?)?
+
     /// Stores a whole pass at once: the analysed measurement of every (seat, source) pair, or none.
     func storeSeatMeasurements(
         _ items: [(seatID: UUID, source: MultichannelCalibrationSource, channel: RoomCorrectionChannelMeasurement)],
@@ -713,7 +717,8 @@ final class MultichannelCalibrationController: ObservableObject {
             measurements.removeAll { $0.seatID == item.seatID && $0.source == item.source }
             measurements.append(MultichannelCalibrationMeasurement(
                 seatID: item.seatID, source: item.source, sampleRate: sampleRate,
-                channel: compactMeasurement(item.channel, sampleRate: sampleRate)))
+                channel: compactMeasurement(item.channel, sampleRate: sampleRate),
+                outputGainDBAtMeasurement: outputGainStamp?()))
         }
         latestDesign = nil
         latestPrediction = nil
@@ -918,7 +923,8 @@ final class MultichannelCalibrationController: ObservableObject {
                 seatID: target.seat.id,
                 source: target.source,
                 sampleRate: program.sampleRate,
-                channel: compact
+                channel: compact,
+                outputGainDBAtMeasurement: outputGainStamp?()
             ))
             latestDesign = nil
             latestPrediction = nil

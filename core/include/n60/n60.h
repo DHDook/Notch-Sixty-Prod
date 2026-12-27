@@ -25,6 +25,7 @@
 #include "n60/hrtf.h"
 #include "n60/host.h"
 #include "n60/measure.h"
+#include "n60/rack_level.h"
 #include "n60/mimo.h"
 #include "n60/resample.h"
 #include "n60/roommodel.h"

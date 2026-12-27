@@ -26,19 +26,13 @@ uint32_t delayFor(double rate, double ms) { return static_cast<uint32_t>(std::ll
 uint32_t defaultDelay(double rate) { return std::min<uint32_t>(8192, std::max<uint32_t>(512, static_cast<uint32_t>(std::llround(rate / 46.875)))); }
 
 // A peaking section from the engine's own designer.
-void peak(double rate, double hz, double gainDb, double q, float *out5) {
-    double c[5];
-    CHECK(n60_eq_design_section(0, rate, hz, gainDb, q, c) == 1, "design section");
-    for (int i = 0; i < 5; ++i) out5[i] = static_cast<float>(c[i]);
+void peak(double rate, double hz, double gainDb, double q, double *out5) {
+    CHECK(n60_eq_design_section(0, rate, hz, gainDb, q, out5) == 1, "design section");
 }
 
-double sectionsDb(const float *s, uint32_t n, double rate, double hz) {
+double sectionsDb(const double *s, uint32_t n, double rate, double hz) {
     double mag = 1.0;
-    for (uint32_t i = 0; i < n; ++i) {
-        double c[5];
-        for (int k = 0; k < 5; ++k) c[k] = s[5 * i + k];
-        mag *= n60_eq_section_magnitude(c, rate, hz);
-    }
+    for (uint32_t i = 0; i < n; ++i) mag *= n60_eq_section_magnitude(s + 5 * i, rate, hz);
     return 20.0 * std::log10(mag);
 }
 
@@ -50,18 +44,14 @@ double tapsDb(const std::vector<float> &t, double rate, double hz) {
 }
 
 // The replaced design: samples |H| at N/2 + 1 bins of N = nextpow2(2 taps), inverse DFT, shift by L, Blackman window.
-std::vector<float> legacy(double rate, uint32_t L, const float *s, uint32_t count) {
+std::vector<float> legacy(double rate, uint32_t L, const double *s, uint32_t count) {
     const uint32_t taps = 2 * L + 1;
     uint32_t N = 1;
     while (N < taps * 2) N <<= 1;
     std::vector<double> mag(N / 2 + 1);
     for (uint32_t k = 0; k <= N / 2; ++k) {
         double m = 1.0;
-        for (uint32_t i = 0; i < count; ++i) {
-            double c[5];
-            for (int j = 0; j < 5; ++j) c[j] = s[5 * i + j];
-            m *= n60_eq_section_magnitude(c, rate, rate * k / N);
-        }
+        for (uint32_t i = 0; i < count; ++i) m *= n60_eq_section_magnitude(s + 5 * i, rate, rate * k / N);
         mag[k] = m;
     }
     std::vector<float> out(taps);
@@ -76,10 +66,93 @@ std::vector<float> legacy(double rate, uint32_t L, const float *s, uint32_t coun
 }
 }  // namespace
 
+// E33 G100: a 40 Hz, Q 3 bell at the eight rates on both paths, against the intended response (+12 dB at 40 Hz).
+// Live: the graph's PEQ stage, from its impulse response. Linear phase: the sections n60_eq_section_precise returns for
+// the float coefficients Swift holds (which alone are about 1.6 dB out at 384 kHz), at the longest length.
+double impulseDbAt40(double rate) {
+    const float p[4] = {0, 40.0f, 12.0f, 3.0f};
+    n60_stage_desc st{};
+    st.kind = N60_STAGE_PEQ;
+    st.structSize = sizeof st;
+    st.stageId = 1;
+    st.laneA = 0;
+    st.params = p;
+    st.paramCount = 4;
+    n60_graph_desc d{};
+    d.structSize = sizeof d;
+    d.abiVersion = N60_GRAPH_ABI_VERSION;
+    d.sampleRate = rate;
+    d.maxBlockFrames = 512;
+    d.inputChannels = d.outputChannels = 1;
+    d.stages = &st;
+    d.stageCount = 1;
+    n60_graph *g = nullptr;
+    const n60_status status = n60_graph_build(&d, &g);
+    CHECK(status == N60_STATUS_OK, "live build %.0f: %d", rate, static_cast<int>(status));
+    if (!g) return 0;
+    std::vector<float> in(static_cast<size_t>(rate), 0.0f), out(in.size(), 0.0f);
+    in[0] = 1.0f;
+    for (size_t off = 0; off < in.size(); off += 512) {
+        const float *ip[1] = {in.data() + off};
+        float *op[1] = {out.data() + off};
+        n60_graph_process(g, ip, op, static_cast<uint32_t>(std::min<size_t>(512, in.size() - off)));
+    }
+    n60_graph_retire(g);
+    return tapsDb(out, rate, 40.0);
+}
+
+void checkNarrowLowBand() {
+    double reference = 0;
+    for (double rate : kRates) {
+        double intended[5];
+        peak(rate, 40.0, 12.0, 3.0, intended);
+        CHECK(std::fabs(sectionsDb(intended, 1, rate, 40.0) - 12.0) < 1e-6, "design %.0f", rate);
+        const double live = impulseDbAt40(rate);
+        CHECK(std::fabs(live - 12.0) < 0.05, "live 40 Hz at %.0f: %.3f dB", rate, live);
+        float prepared[5];
+        for (int i = 0; i < 5; ++i) prepared[i] = static_cast<float>(intended[i]);
+        double precise[5];
+        CHECK(n60_eq_section_precise(0, rate, 40.0, 12.0, 3.0, prepared, nullptr, precise) == 1 &&
+                  std::memcmp(precise, intended, sizeof precise) == 0, "precise sections %.0f", rate);
+        const uint32_t L = delayFor(rate, 340);
+        std::vector<float> taps(2ull * L + 1);
+        n60_eq_linear_phase_report r{};
+        CHECK(n60_eq_linear_phase_design(rate, L, precise, 1, taps.data(), taps.size(), &r) == 1, "design %.0f", rate);
+        // The 340 ms window itself costs about 0.5 dB at the band centre, the same at every rate.
+        const double linear = tapsDb(taps, rate, 40.0);
+        CHECK(std::fabs(linear - 12.0) < 0.6, "linear-phase 40 Hz at %.0f: %.3f dB", rate, linear);
+        if (rate == kRates[0]) reference = linear;
+        CHECK(std::fabs(linear - reference) < 0.02, "linear-phase keeps its depth at %.0f: %.3f against %.3f", rate, linear, reference);
+    }
+    // A Butterworth low or high pass section (here order 4, 40 Hz) is found although the band's q is another.
+    for (double rate : kRates) {
+        for (uint32_t type : {3u, 4u}) {
+            for (int pair = 0; pair < 2; ++pair) {
+                const double sectionQ = 1.0 / (2.0 * std::sin((2.0 * pair + 1.0) * M_PI / 8.0));
+                double intended[5], precise[5];
+                CHECK(n60_eq_design_section(type, rate, 40.0, 0.0, sectionQ, intended) == 1, "pass design %.0f", rate);
+                float prepared[5];
+                for (int i = 0; i < 5; ++i) prepared[i] = static_cast<float>(intended[i]);
+                CHECK(n60_eq_section_precise(type, rate, 40.0, 0.0, 0.707, prepared, nullptr, precise) == 1 &&
+                          std::memcmp(precise, intended, sizeof precise) == 0, "Butterworth %u at %.0f", type, rate);
+            }
+        }
+    }
+    // A section this designer does not make keeps its own coefficients; the Linkwitz form wins over both.
+    const float other[5] = {0.5f, 0.25f, 0.0f, -0.25f, 0.0f};
+    const double deviation[5] = {0.001, 0.002, 0.99, 0.003, 0.004};
+    double out[5];
+    CHECK(n60_eq_section_precise(3, 48000, 40, 0, 0.7, other, nullptr, out) == 1 && out[0] == 0.5 && out[3] == -0.25, "kept");
+    CHECK(n60_eq_section_precise(9, 48000, 40, 0, 0.7, other, deviation, out) == 1 && std::fabs(out[0] - 0.993) < 1e-12 &&
+              std::fabs(out[3] - (0.004 + 0.006 - 2.0)) < 1e-12 && std::fabs(out[4] - 0.993) < 1e-12, "deviation form");
+    CHECK(n60_eq_section_precise(0, 48000, 40, 0, 0.7, nullptr, nullptr, out) == 0, "null refused");
+}
+
 int main() {
+    checkNarrowLowBand();
     const double lengthsMs[4] = {0, 85, 170, 340};  // 0: the default 21 ms rule
     for (double rate : kRates) {
-        float section[5];
+        double section[5];
         peak(rate, 40.0, -9.0, 3.0, section);  // a narrow bass cut (about 13 Hz wide)
         double previous = 1e9;
         for (int li = 0; li < 4; ++li) {
@@ -111,7 +184,7 @@ int main() {
     }
     // (d) The default length matches the replaced design.
     for (double rate : {44100.0, 48000.0, 96000.0}) {
-        float sections[10];
+        double sections[10];
         peak(rate, 1000.0, 6.0, 1.0, sections);
         peak(rate, 120.0, -4.0, 0.7, sections + 5);
         const uint32_t L = defaultDelay(rate);
@@ -132,7 +205,7 @@ int main() {
     }
     // (e) Refusals.
     {
-        float s[5] = {1, 0, 0, 0, 0};
+        double s[5] = {1, 0, 0, 0, 0};
         std::vector<float> taps(1025);
         CHECK(n60_eq_linear_phase_design(48000, 512, s, 1, nullptr, 1025, nullptr) == 0, "null taps");
         CHECK(n60_eq_linear_phase_design(48000, 512, s, 1, taps.data(), 1024, nullptr) == 0, "capacity");

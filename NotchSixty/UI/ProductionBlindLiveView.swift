@@ -33,6 +33,10 @@ final class BlindLiveModel: ObservableObject {
     /// Q1: the user confirms, once per test, that the mains can take full-range bass for "Everything off".
     @Published var confirmFullRangeBass = false
     private var preparation: Task<Void, Never>?
+    /// E33 G118: true while the plug-in rack's level is being measured (also `isPreparing`).
+    @Published private(set) var isMeasuringRack = false
+    /// The wait between reads of the rack measurement; tests render audio here.
+    var rackLevelPoll: @MainActor () async -> Void = { try? await Task.sleep(nanoseconds: 100_000_000) }
     /// The record of the test that just finished; nil until the trials are in.
     @Published private(set) var finishedRecord: BlindTestRecord?
     /// The fixed switch time; tests shorten it.
@@ -152,16 +156,35 @@ final class BlindLiveModel: ObservableObject {
                 error = RackComparisonError.mixedSides.localizedDescription
                 return
             }
-            guard let rack else { error = RackComparisonError.noPlugins.localizedDescription; return }
-            do {
-                // Side A of the service is "rack on" whichever order the pickers show.
-                let player = self.player
-                adopt(try BlindLiveComparison.makeRackService(
-                    rack: rack, kind: mode.kind, trialCount: trialCount,
-                    playbackUnavailableReason: { player.unavailableReason }, switchHold: switchHold),
-                      a: a.kind == .rackOn ? a : b, b: a.kind == .rackOn ? b : a)
-            } catch {
-                self.error = error.localizedDescription
+            guard let rack, rack.hasPlugins else { error = RackComparisonError.noPlugins.localizedDescription; return }
+            guard !rack.isBypassed else { error = RackComparisonError.alreadyBypassed.localizedDescription; return }
+            guard rack.levelSwitchboard != nil else { error = RackComparisonError.notPlaying.localizedDescription; return }
+            isPreparing = true
+            isMeasuringRack = true
+            error = nil
+            preparation = Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer {
+                    self.isPreparing = false
+                    self.isMeasuringRack = false
+                }
+                do {
+                    let player = self.player
+                    let match = try await BlindLiveComparison.measureRackMatch(
+                        rack: rack, playbackUnavailableReason: { player.unavailableReason }, poll: self.rackLevelPoll)
+                    guard self.sidesStillMatch(a, b) else {
+                        self.error = "The settings changed while the test was being prepared. Press Start again."
+                        return
+                    }
+                    // Side A of the service is "rack on" whichever order the pickers show.
+                    self.adopt(try BlindLiveComparison.makeRackService(
+                        rack: rack, match: match, kind: self.mode.kind, trialCount: self.trialCount,
+                        playbackUnavailableReason: { player.unavailableReason }, switchHold: self.switchHold),
+                          a: a.kind == .rackOn ? a : b, b: a.kind == .rackOn ? b : a)
+                } catch is CancellationError {
+                } catch {
+                    self.error = error.localizedDescription
+                }
             }
             return
         }
@@ -347,7 +370,7 @@ struct ProductionBlindLiveView: View {
                 Button("Start blind test") { model.start() }
                     .buttonStyle(.glassProminent)
                     .disabled(!model.canStart)
-                if model.isPreparing { ProgressView().controlSize(.small); Text("Preparing both sides…").font(DesignType.caption.font) }
+                if model.isPreparing { ProgressView().controlSize(.small); Text(model.isMeasuringRack ? "Measuring the plug-in rack's level on your music. Keep it playing." : "Preparing both sides…").font(DesignType.caption.font) }
             }
             Text("Playback must be running. The test never starts playback, and it puts your settings back when it ends.")
                 .font(DesignType.caption.font).foregroundStyle(.secondary)

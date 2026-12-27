@@ -72,6 +72,15 @@ enum SystemSetupRoomProjectAdapter {
         case sampleRateMismatch(seat: String)
     }
 
+    /// E26 G33: one stamp for a seat; unknown when the two sweeps ran at different output gains (or either has none).
+    private static func agreedOutputGain(
+        _ left: MultichannelCalibrationMeasurement, _ right: MultichannelCalibrationMeasurement
+    ) -> Double? {
+        guard let l = left.outputGainDBAtMeasurement, let r = right.outputGainDBAtMeasurement,
+              abs(l - r) <= LiveTreatmentSafeguards.outputGainToleranceDB else { return nil }
+        return l
+    }
+
     static func project(
         playbackSystemID: UUID,
         name: String,
@@ -96,7 +105,8 @@ enum SystemSetupRoomProjectAdapter {
             }
             project.measurements.append(RoomCorrectionMeasurementPosition(
                 id: seat.id, name: seat.name, included: true, weight: seat.weight,
-                sampleRate: sampleRate, left: left.channel, right: right.channel))
+                sampleRate: sampleRate, left: left.channel, right: right.channel,
+                outputGainDBAtMeasurement: agreedOutputGain(left, right)))
         }
         guard !project.measurements.isEmpty else { throw AdapterError.noSeatHasBothFrontSpeakers }
         do {

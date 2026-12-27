@@ -695,7 +695,7 @@ struct StereoEQConfiguration: Equatable, Codable, Sendable {
                 for section in try band.compiledSections(sampleRate: sampleRate) {
                     result.append(EQLinearPhaseBand(
                         type: section.type, frequencyHz: section.frequencyHz, gainDB: section.gainDB, q: section.q,
-                        preparedCoefficients: section.coefficients))
+                        preparedCoefficients: section.coefficients, deviation: section.linkwitzDeviationValues))
                 }
             } catch {
                 throw EQConfigurationError.invalidBand(index: index)

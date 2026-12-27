@@ -74,6 +74,22 @@ N60_INLINE float n60_linear_crossfade_alpha(uint32_t position, uint32_t frame, u
     return absolute >= transitionFrames ? 1.0f : (float)absolute / (float)transitionFrames;
 }
 
+/* E33 G118: the AU rack exchange's match trim. Multiplies an interleaved buffer by a gain that moves to `target` by at
+ * most N60_TRIM_STEP per frame, so a change never steps. At unity and settled the buffer is left bit-exact. The
+ * caller keeps `current` between buffers. */
+#define N60_TRIM_STEP (1.0f / 2048.0f)
+N60_INLINE void n60_trim_apply(float *interleaved, uint32_t frames, uint32_t channels, float *current, float target) {
+    float gain = *current;
+    if (gain == 1.0f && target == 1.0f) return;
+    for (uint32_t frame = 0u; frame < frames; ++frame) {
+        if (gain < target) gain = gain + N60_TRIM_STEP < target ? gain + N60_TRIM_STEP : target;
+        else if (gain > target) gain = gain - N60_TRIM_STEP > target ? gain - N60_TRIM_STEP : target;
+        for (uint32_t channel = 0u; channel < channels; ++channel)
+            interleaved[(uint64_t)frame * channels + channel] *= gain;
+    }
+    *current = gain;
+}
+
 #ifdef __cplusplus
 }
 #endif

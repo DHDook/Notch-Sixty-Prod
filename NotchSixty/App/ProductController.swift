@@ -222,6 +222,7 @@ final class ProductController: @MainActor ObservableObject {
         if activeQuietZone.subAwareAncEnabled {
             roomProjects.ancBassStamp = { [weak activeQuietZone] in activeQuietZone?.ancBassPathState.fingerprint }
             roomProjects.outputGainStamp = { [weak activeQuietZone] in activeQuietZone?.currentOutputGainDB }
+            multichannelCalibration.outputGainStamp = { [weak activeQuietZone] in activeQuietZone?.currentOutputGainDB }
         }
         self.activeQuietZone = activeQuietZone
         QuietZoneFlagWiring.attachControllers(
@@ -391,6 +392,7 @@ final class ProductController: @MainActor ObservableObject {
         if activeQuietZone.subAwareAncEnabled {
             roomProjects.ancBassStamp = { [weak activeQuietZone] in activeQuietZone?.ancBassPathState.fingerprint }
             roomProjects.outputGainStamp = { [weak activeQuietZone] in activeQuietZone?.currentOutputGainDB }
+            multichannelCalibration.outputGainStamp = { [weak activeQuietZone] in activeQuietZone?.currentOutputGainDB }
         }
         self.activeQuietZone = activeQuietZone
         // E4 S32: the same flag wiring as `init()`, so an injected engine gets the production configuration.
