@@ -1,10 +1,5 @@
 import Foundation
 
-/// E23 S4 part 4 (G20): the master volume of `AudioIOEngine`: level and mute, what the selected output can do, the
-/// media-key step and the output whose stored volume was last restored. Fields are `private(set)`; they change only
-/// through these methods, called from `AudioIOEngine+MasterVolume.swift`, the output selection and the key-step setter.
-///
-/// Main actor only. The render path never reads it; the engine publishes the resulting gain through the graph.
 /// E39 S8: a handover the device did not take, in dB of its own volume.
 struct FailedHandover: Equatable, Codable, Sendable {
     /// What it read before the first try: the level the app volume was playing over.
@@ -13,6 +8,11 @@ struct FailedHandover: Equatable, Codable, Sendable {
     var readDB: Double
 }
 
+/// E23 S4 part 4 (G20): the master volume of `AudioIOEngine`: level and mute, what the selected output can do, the
+/// media-key step and the output whose stored volume was last restored. Fields are `private(set)`; they change only
+/// through these methods, called from `AudioIOEngine+MasterVolume.swift`, the output selection and the key-step setter.
+///
+/// Main actor only. The render path never reads it; the engine publishes the resulting gain through the graph.
 @MainActor
 @Observable
 final class MasterVolumeState {
