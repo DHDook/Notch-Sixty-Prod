@@ -22,7 +22,10 @@ final class E16ShipTests: XCTestCase {
         let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: [device]))
         _ = try engine.refreshOutputDevices()
         try engine.selectOutput(uid: "desk")
-        let product = ProductController(audioEngine: engine)
+        // E40 S5 (G14): its own folder. The default one is the Mac's real store, which grows with every run.
+        let storage = FileManager.default.temporaryDirectory.appendingPathComponent("E16Ship-store-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: storage) }
+        let product = ProductController(audioEngine: engine, storageDirectory: storage)
         let flagSet = flags()
         return (product, engine, product.makeControlService(flags: { flagSet }))
     }
@@ -269,7 +272,16 @@ final class E16ShipTests: XCTestCase {
     /// A running listener with no client, and the 10 Hz poll, together use well under 1 percent of a core. The bench
     /// limit is 0.1 percent on a signed Release build (E22); a Debug test host gets a looser bound.
     func testIdleListenerAndThePollCostLittleCPU() async throws {
-        let (_, _, service) = try realProduct()
+        let (product, _, service) = try realProduct()
+        // Far more than a user is likely to keep: the poll's cost grows with the number of systems and presets.
+        for index in 0..<50 {
+            _ = product.profiles.saveCurrentSystemProfile(named: "System \(index)")
+            _ = product.profiles.saveCurrentContentPreset(named: "Preset \(index)")
+        }
+        XCTAssertGreaterThanOrEqual(service.systems.count, 50)
+        XCTAssertGreaterThanOrEqual(service.presets.count, 50)
+        XCTAssertNotNil(service.snapshot.system, "a selected system, so the poll looks it up")
+        XCTAssertNotNil(service.snapshot.preset)
         let flagSet = flags()
         let defaults = UserDefaults(suiteName: "E16ShipTests-\(UUID().uuidString)")!
         defaults.set(true, forKey: LocalAPIController.enabledKey)
@@ -313,9 +325,12 @@ final class E16ShipTests: XCTestCase {
         let publisher = WidgetStatePublisher(
             service: service, store: WidgetStateStore(directory: directory), reloader: NoReloader())
         let count = 300
-        let pollBefore = cpuSeconds()
+        // This thread's time only: `getrusage` also counts whatever else the host app is doing.
+        func threadSeconds() -> Double { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e9 }
+        let pollBefore = threadSeconds()
         for _ in 0..<count { publisher.tick() }
-        let perTick = (cpuSeconds() - pollBefore) / Double(count)
+        let perTick = (threadSeconds() - pollBefore) / Double(count)
+        print("widget poll: \(perTick * 1_000) ms per tick")
         XCTAssertLessThan(perTick * 10, 0.01, "poll costs \(perTick * 1_000) ms per tick")
     }
 }
