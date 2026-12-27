@@ -6,6 +6,8 @@ import SwiftUI
 struct ProductionSpeakersView: View {
     var engine: AudioIOEngine
     @ObservedObject var profiles: ProductProfileController
+    /// E38 S25: Simple setup and Full setup, launched as the Dashboard banner does.
+    var setupActions: SystemSetupLaunchActions? = nil
     @State private var actionError: String?
     /// E31 S4 part 2: undo and redo of the arrangement, routing matrix (level, delay, polarity, crossovers) and bass
     /// crossover, behind `e31.signal-path`. The page observes the live value; the cards are unchanged.
@@ -86,6 +88,7 @@ struct ProductionSpeakersView: View {
             VStack(alignment: .leading, spacing: 20) {
                 Text("Your speakers, how they are connected, and who handles bass.")
                     .foregroundStyle(.secondary)
+                if let setupActions { SystemSetupLaunchRow(actions: setupActions) }
                 Label(page.ownerLine, systemImage: page.owner == .routingMatrix ? "square.grid.3x3" : "hifispeaker.2")
                     .font(DesignType.label.font)
                     .padding(DesignSpacing.m.pt)
@@ -143,6 +146,7 @@ struct ProductionSpeakersView: View {
             VStack(alignment: .leading, spacing: 20) {
                 Text("Speaker topology, bass management, crossover design, physical routing, and driver-level processing.")
                     .foregroundStyle(.secondary)
+                if let setupActions { SystemSetupLaunchRow(actions: setupActions) }
                 StoredCrossoverBlockCard(engine: engine, profiles: profiles)
 
                 SystemCapabilityNoteCard(

@@ -13,6 +13,8 @@ struct SystemSetupEntryCard: View {
     /// E38 S22: set when `e12.setup-flow` is on; adds the Simple setup (no microphone, no measurement) beside the full flow.
     var startSimple: (() -> Void)?
     let openHeadphones: () -> Void
+    /// E38 S25: hides the banner for this system; nil shows no dismiss button.
+    var dismiss: (() -> Void)?
     /// E12 S31: the shortcuts a set-up system gets (Measure again, Change the sound, Change speakers).
     var startEntry: ((SystemSetupEntry) -> Void)?
 
@@ -30,6 +32,12 @@ struct SystemSetupEntryCard: View {
                 Button("Full setup", action: start)
             } else {
                 Button("Start", action: start)
+            }
+            if let dismiss {
+                Button(action: dismiss) { Image(systemName: "xmark") }
+                    .buttonStyle(.borderless)
+                    .help("Hide this banner. Simple setup and Full setup stay available on the Speakers page.")
+                    .accessibilityLabel("Dismiss")
             }
         }
     }

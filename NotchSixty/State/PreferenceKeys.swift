@@ -11,6 +11,9 @@ enum PreferenceKeys {
         static let dashboardEventsDismissedThrough = "application.dashboardEventsDismissedThrough"
         /// E30: the output whose full-level warning the user dismissed; another output shows it again.
         static let softwareVolumeWarningDismissedUID = "application.softwareVolumeWarningDismissedUID"
+        /// E38 S25: IDs of the saved systems whose setup finished, and whose setup banner was dismissed.
+        static let setupBannerFinishedSystems = "n60.setupBanner.finishedSystems"
+        static let setupBannerDismissedSystems = "n60.setupBanner.dismissedSystems"
         static let showVolumeInMenuBar = "application.showVolumeInMenuBar"
         static let showVolumePopup = "application.showVolumePopup"
         static let volumePopupPosition = "application.volumePopupPosition"
