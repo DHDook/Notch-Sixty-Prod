@@ -30,6 +30,16 @@ final class ProductControlHost: ControlHost {
         profiles.contentPresets.map { ControlPresetInfo(id: $0.id, name: $0.name) }
     }
 
+    func system(id: UUID) -> ControlSystemInfo? {
+        profiles.systemProfiles.first { $0.id == id }.map {
+            ControlSystemInfo(id: $0.id, name: $0.name, outputUID: $0.state.associatedOutputUID)
+        }
+    }
+
+    func preset(id: UUID) -> ControlPresetInfo? {
+        profiles.contentPresets.first { $0.id == id }.map { ControlPresetInfo(id: $0.id, name: $0.name) }
+    }
+
     var selectedSystemID: UUID? { profiles.selectedSystemProfileID }
     var selectedPresetID: UUID? { profiles.selectedContentPresetID }
     var volumeLevel: Double { engine.masterVolumeConfiguration.level }

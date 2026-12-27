@@ -30,6 +30,9 @@ protocol ControlHost: AnyObject {
     var presets: [ControlPresetInfo] { get }
     var selectedSystemID: UUID? { get }
     var selectedPresetID: UUID? { get }
+    /// One system or preset by id. The state poll asks ten times a second, so a host should not build the whole list.
+    func system(id: UUID) -> ControlSystemInfo?
+    func preset(id: UUID) -> ControlPresetInfo?
     var volumeLevel: Double { get }
     var isMuted: Bool { get }
     var volumeControlMode: String { get }
@@ -49,6 +52,11 @@ protocol ControlHost: AnyObject {
     func selectPreset(_ id: UUID) async throws
     /// What this select did (E38 S31): applied, superseded by a newer switch, unknown, or refused with a plain reason.
     func selectSystem(_ id: UUID) async -> SystemSwitchOutcome
+}
+
+extension ControlHost {
+    func system(id: UUID) -> ControlSystemInfo? { systems.first { $0.id == id } }
+    func preset(id: UUID) -> ControlPresetInfo? { presets.first { $0.id == id } }
 }
 
 /// A clock the snapshot coalescer reads, so tests control time.
@@ -86,10 +94,10 @@ final class ControlService {
             outputName: outputUID.flatMap { host.outputName(forUID: $0) },
             outputUID: outputUID,
             system: host.selectedSystemID.flatMap { id in
-                host.systems.first { $0.id == id }.map { .init(id: $0.id, name: $0.name) }
+                host.system(id: id).map { .init(id: $0.id, name: $0.name) }
             },
             preset: host.selectedPresetID.flatMap { id in
-                host.presets.first { $0.id == id }.map { .init(id: $0.id, name: $0.name) }
+                host.preset(id: id).map { .init(id: $0.id, name: $0.name) }
             },
             quietZoneStatus: host.quietZoneStatus,
             roomTreatmentStatus: host.roomTreatmentStatus)

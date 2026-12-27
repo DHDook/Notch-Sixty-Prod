@@ -959,7 +959,6 @@
 					"$(SRCROOT)/core/include",
 				);
 				SWIFT_OBJC_BRIDGING_HEADER = "NotchSixty/Audio/Realtime/NotchSixty-Bridging-Header.h";
-				SWIFT_VERSION = 5.0;
 			};
 			name = Debug;
 		};
@@ -1004,7 +1003,6 @@
 					"$(SRCROOT)/core/include",
 				);
 				SWIFT_OBJC_BRIDGING_HEADER = "NotchSixty/Audio/Realtime/NotchSixty-Bridging-Header.h";
-				SWIFT_VERSION = 5.0;
 			};
 			name = Release;
 		};
@@ -1021,7 +1019,6 @@
 				INFOPLIST_KEY_NSPrincipalClass = N60TestProcessIsolation;
 				PRODUCT_BUNDLE_IDENTIFIER = com.dhdook.NotchSixtyTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				SWIFT_VERSION = 5.0;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Notch Sixty.app/Contents/MacOS/Notch Sixty";
 			};
 			name = Debug;
@@ -1039,7 +1036,6 @@
 				INFOPLIST_KEY_NSPrincipalClass = N60TestProcessIsolation;
 				PRODUCT_BUNDLE_IDENTIFIER = com.dhdook.NotchSixtyTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				SWIFT_VERSION = 5.0;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Notch Sixty.app/Contents/MacOS/Notch Sixty";
 			};
 			name = Release;
@@ -1054,9 +1050,7 @@
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = macosx;
-				SWIFT_STRICT_CONCURRENCY = complete;
-				SWIFT_UPCOMING_FEATURE_DYNAMIC_ACTOR_ISOLATION = YES;
-				SWIFT_UPCOMING_FEATURE_INFER_SENDABLE_FROM_CAPTURES = YES;
+				SWIFT_VERSION = 6.0;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 			};
@@ -1071,9 +1065,7 @@
 				"OTHER_CPLUSPLUSFLAGS[arch=x86_64]" = "$(inherited) -mfma -mavx2";
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
 				SDKROOT = macosx;
-				SWIFT_STRICT_CONCURRENCY = complete;
-				SWIFT_UPCOMING_FEATURE_DYNAMIC_ACTOR_ISOLATION = YES;
-				SWIFT_UPCOMING_FEATURE_INFER_SENDABLE_FROM_CAPTURES = YES;
+				SWIFT_VERSION = 6.0;
 				SWIFT_COMPILATION_MODE = wholemodule;
 			};
 			name = Release;
@@ -1098,7 +1090,6 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.dhdook.NotchSixty.Widgets;
 				PRODUCT_NAME = NotchSixtyWidgets;
 				SKIP_INSTALL = YES;
-				SWIFT_VERSION = 6.0;
 			};
 			name = Debug;
 		};
@@ -1122,7 +1113,6 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.dhdook.NotchSixty.Widgets;
 				PRODUCT_NAME = NotchSixtyWidgets;
 				SKIP_INSTALL = YES;
-				SWIFT_VERSION = 6.0;
 			};
 			name = Release;
 		};

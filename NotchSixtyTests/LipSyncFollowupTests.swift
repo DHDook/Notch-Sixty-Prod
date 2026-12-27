@@ -143,50 +143,50 @@ final class LipSyncFollowupTests: XCTestCase {
     /// The driver source answers the poll from the off-main reading: one synchronous read on engage, none on later polls
     /// while the reading is fresh, and a synchronous read again once it is stale.
     func testDriverSourcePollsFromTheOffMainReading() async throws {
-        var clock: TimeInterval = 100
-        var syncValue = SignalPathTotals(sampleRate: 48_000, graphFrames: 100, bufferSeconds: nil, deviceSeconds: nil)
-        var offValue = SignalPathTotals(sampleRate: 48_000, graphFrames: 300, bufferSeconds: nil, deviceSeconds: nil)
+        let clock = MainActorBox<TimeInterval>(100)
+        let syncValue = MainActorBox(SignalPathTotals(sampleRate: 48_000, graphFrames: 100, bufferSeconds: nil, deviceSeconds: nil))
+        let offValue = MainActorBox(SignalPathTotals(sampleRate: 48_000, graphFrames: 300, bufferSeconds: nil, deviceSeconds: nil))
         var offCalls = 0
         let cache = LipSyncLatencyCache(
-            totals: { syncValue }, offMain: { offCalls += 1; return offValue }, maxAge: 5, now: { clock })
+            totals: { syncValue.value }, offMain: { offCalls += 1; return offValue.value }, maxAge: 5, now: { clock.value })
         XCTAssertEqual(cache.value()?.addedDelayFrames, 100, "engage reads at once")
         XCTAssertEqual(cache.synchronousReads, 1)
-        clock += 2
+        clock.value += 2
         XCTAssertEqual(cache.value()?.addedDelayFrames, 100, "the poll answers from the last reading")
         await cache.refreshing?.value
         XCTAssertEqual(offCalls, 1)
-        clock += 2
+        clock.value += 2
         XCTAssertEqual(cache.value()?.addedDelayFrames, 300, "and follows the off-main reading one poll later")
         await cache.refreshing?.value
         XCTAssertEqual(cache.synchronousReads, 1, "no property reads on the main actor while polling")
-        offValue = SignalPathTotals(sampleRate: 48_000, graphFrames: 400, bufferSeconds: nil, deviceSeconds: nil)
-        syncValue = SignalPathTotals(sampleRate: 48_000, graphFrames: 500, bufferSeconds: nil, deviceSeconds: nil)
-        clock += 60
+        offValue.value = SignalPathTotals(sampleRate: 48_000, graphFrames: 400, bufferSeconds: nil, deviceSeconds: nil)
+        syncValue.value = SignalPathTotals(sampleRate: 48_000, graphFrames: 500, bufferSeconds: nil, deviceSeconds: nil)
+        clock.value += 60
         XCTAssertEqual(cache.value()?.addedDelayFrames, 500, "a stale reading is replaced at once")
         XCTAssertEqual(cache.synchronousReads, 2)
     }
 
     /// A refresh that started before a newer synchronous read never overwrites it when it finishes late.
     func testLateRefreshNeverOverwritesANewerReading() async throws {
-        var clock: TimeInterval = 100
-        var syncValue = SignalPathTotals(sampleRate: 48_000, graphFrames: 100, bufferSeconds: nil, deviceSeconds: nil)
+        let clock = MainActorBox<TimeInterval>(100)
+        let syncValue = MainActorBox(SignalPathTotals(sampleRate: 48_000, graphFrames: 100, bufferSeconds: nil, deviceSeconds: nil))
         let (gate, open) = AsyncStream<Void>.makeStream()
         let cache = LipSyncLatencyCache(
-            totals: { syncValue },
+            totals: { syncValue.value },
             offMain: {
                 for await _ in gate { break }
                 return SignalPathTotals(sampleRate: 48_000, graphFrames: 200, bufferSeconds: nil, deviceSeconds: nil)
             },
-            maxAge: 5, now: { clock })
+            maxAge: 5, now: { clock.value })
         XCTAssertEqual(cache.value()?.addedDelayFrames, 100)
-        clock += 2
+        clock.value += 2
         _ = cache.value()  // starts the slow refresh (its read starts at 102)
-        clock += 60
-        syncValue = SignalPathTotals(sampleRate: 48_000, graphFrames: 700, bufferSeconds: nil, deviceSeconds: nil)
+        clock.value += 60
+        syncValue.value = SignalPathTotals(sampleRate: 48_000, graphFrames: 700, bufferSeconds: nil, deviceSeconds: nil)
         XCTAssertEqual(cache.value()?.addedDelayFrames, 700, "stale: a synchronous read at 162")
         open.yield()
         await cache.refreshing?.value
-        clock += 1
+        clock.value += 1
         XCTAssertEqual(cache.value()?.addedDelayFrames, 700, "the late refresh from 102 was dropped")
     }
 

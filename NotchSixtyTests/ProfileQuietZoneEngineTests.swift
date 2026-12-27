@@ -301,10 +301,12 @@ final class ProfileQuietZoneEngineTests: XCTestCase {
         let (engine, session) = try makeEngine(rate: 48_000, hosted: true)
         defer { engine.removeTestingNChannelSession() }
         let group = DispatchGroup()
+        // Unchecked on purpose: the test calls from many threads, and the session's publish lock serialises these calls.
+        nonisolated(unsafe) let shared = session
         for i in 0..<40 {
             group.enter()
             DispatchQueue.global().async {
-                try? session.setQuietZoneInjectAuthorised(i % 2 == 0)
+                try? shared.setQuietZoneInjectAuthorised(i % 2 == 0)
                 group.leave()
             }
         }
