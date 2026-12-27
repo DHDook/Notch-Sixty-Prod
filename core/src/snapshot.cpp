@@ -76,6 +76,7 @@ struct PeqSec {
     float seen[4];       // parameters the live/incoming design was made from
     uint32_t xfLeft;     // frames left in the crossfade (0 = none)
     uint32_t form;       // type 9 only: the partner's form slot (type 10 slot 3) the design was made with
+    uint32_t warmLeft;   // prepared pair only (E33 G125): frames the incoming design still runs unheard before the crossfade
 };
 
 struct MeterLane {
@@ -1388,6 +1389,17 @@ void runMSDecode(float *a, float *b, uint32_t frames) {
     }
 }
 
+// E33 G125: a changed prepared pair's incoming design starts from zero state and runs unheard on the programme until its
+// start-up error has decayed by e^-6 (under 2 % even for a double pole), then crossfades. The time constant is that of its
+// slowest pole. Bounded to one second, so a very high target Q at a very low corner cannot hold edits back for longer.
+uint32_t peqWarmFrames(const double *c, double rate) N60_RT_NONBLOCKING {
+    const double a1 = c[3], a2 = c[4], disc = a1 * a1 - 4.0 * a2;
+    const double radius = disc < 0.0 ? std::sqrt(a2) : 0.5 * (std::fabs(a1) + std::sqrt(disc));
+    if (!(radius > 0.0)) return 0;
+    if (!(radius < 1.0)) return static_cast<uint32_t>(rate);
+    return static_cast<uint32_t>(std::min(-6.0 / std::log(radius), rate));
+}
+
 // E20 R3 critical path: PEQ lane pairs are independent, so a stage with enough work runs them as jobs (mode kPeqMode).
 // peqPrepare starts the coefficient crossfades (control order, calling thread), peqPairRun renders lanes (2p, 2p+1), and
 // peqFinish advances the crossfade counters. runPeq is the three in a row.
@@ -1399,6 +1411,7 @@ void peqPrepare(SnapHeader *h, const StageRec &r) {
     // A changed section is rendered twice: old coefficients, and new coefficients with state
     // continued from the old section. The two outputs are crossfaded over the ramp window and the
     // old one is dropped. An edit that lands during a crossfade starts the next one afterwards.
+    // A prepared pair differs (E33 G125): see peqWarmFrames and peqPairRun.
     for (uint32_t s = 0; s < sections; ++s) {
         const float *p = params + 4 * s;
         PeqSec &q = sec[s];
@@ -1417,12 +1430,10 @@ void peqPrepare(SnapHeader *h, const StageRec &r) {
                 }
                 q.form = pairForm;
                 q.xfLeft = d.xfLeft = ramp;
+                q.warmLeft = d.warmLeft = peqWarmFrames(d.nxt, h->sampleRate);
                 for (uint32_t l = 0; l < r.laneCount; ++l) {
                     PeqLane &st = *reinterpret_cast<PeqLane *>(laneState(h, r, l));
-                    for (uint32_t k = s; k < s + 2; ++k) {
-                        st.zn[k][0] = st.z[k][0];
-                        st.zn[k][1] = st.z[k][1];
-                    }
+                    for (uint32_t k = s; k < s + 2; ++k) st.zn[k][0] = st.zn[k][1] = 0.0;
                 }
             }
             ++s;
@@ -1461,7 +1472,7 @@ void peqPairRun(SnapHeader *h, const StageRec &r, float *const *lanes, uint32_t 
         float *bufA = lanes[r.laneFirst + l];
         float *bufB = two ? lanes[r.laneFirst + l + 1] : bufA;
         f64x2 z0[N60_PEQ_MAX_SECTIONS], z1[N60_PEQ_MAX_SECTIONS], n0[N60_PEQ_MAX_SECTIONS], n1[N60_PEQ_MAX_SECTIONS];
-        uint32_t xf[N60_PEQ_MAX_SECTIONS];
+        uint32_t xf[N60_PEQ_MAX_SECTIONS], warm[N60_PEQ_MAX_SECTIONS];
         const double *live[N60_PEQ_MAX_SECTIONS];
         for (uint32_t s = 0; s < sections; ++s) {
             z0[s] = simd::pair(sa.z[s][0], sb.z[s][0]);
@@ -1469,11 +1480,42 @@ void peqPairRun(SnapHeader *h, const StageRec &r, float *const *lanes, uint32_t 
             n0[s] = simd::pair(sa.zn[s][0], sb.zn[s][0]);
             n1[s] = simd::pair(sa.zn[s][1], sb.zn[s][1]);
             xf[s] = sec[s].xfLeft;
+            warm[s] = sec[s].warmLeft;
             live[s] = sec[s].cur;
         }
+        const auto tick = [](const double *c, f64x2 &s0, f64x2 &s1, f64x2 in) {  // transposed direct form II
+            const f64x2 out = simd::fma(simd::splat2(c[0]), in, s0);
+            s0 = simd::fma(simd::splat2(-c[3]), out, simd::fma(simd::splat2(c[1]), in, s1));
+            s1 = simd::fma(simd::splat2(-c[4]), out, simd::mul(simd::splat2(c[2]), in));
+            return out;
+        };
         for (uint32_t i = 0; i < frames; ++i) {
             f64x2 x = simd::toDouble(bufA[i], bufB[i]);
             for (uint32_t s = 0; s < sections; ++s) {  // transposed direct form II
+                // E33 G125: a changing prepared pair is one filter. Old numerator feeds old denominator and new feeds new,
+                // and only the pair's output is mixed: a denominator never hears the other design's numerator.
+                if (xf[s] != 0 && (r.preparedMask >> s & 1u) != 0) {
+                    const uint32_t d = s + 1;
+                    f64x2 y = tick(live[d], z0[d], z1[d], tick(live[s], z0[s], z1[s], x));
+                    const f64x2 yn = tick(sec[d].nxt, n0[d], n1[d], tick(sec[s].nxt, n0[s], n1[s], x));
+                    if (warm[s] != 0) {
+                        --warm[s];
+                    } else {
+                        const double w = static_cast<double>(ramp - xf[s] + 1) / static_cast<double>(ramp);
+                        y = simd::fma(simd::splat2(w), simd::sub(yn, y), y);
+                        if (--xf[s] == 0) {
+                            for (uint32_t k = s; k <= d; ++k) {
+                                z0[k] = n0[k];
+                                z1[k] = n1[k];
+                                live[k] = sec[k].nxt;
+                                xf[k] = 0;
+                            }
+                        }
+                    }
+                    x = y;
+                    s = d;
+                    continue;
+                }
                 const double *c = live[s];
                 const f64x2 b0 = simd::splat2(c[0]), b1 = simd::splat2(c[1]), b2 = simd::splat2(c[2]);
                 const f64x2 na1 = simd::splat2(-c[3]), na2 = simd::splat2(-c[4]);
@@ -1520,11 +1562,13 @@ void peqFinish(SnapHeader *h, const StageRec &r, uint32_t frames) N60_RT_NONBLOC
     for (uint32_t s = 0; s < sections; ++s) {
         PeqSec &q = sec[s];
         if (q.xfLeft == 0) continue;
-        if (q.xfLeft <= frames) {
+        const uint32_t warmed = std::min(q.warmLeft, frames);
+        q.warmLeft -= warmed;
+        if (q.xfLeft <= frames - warmed) {
             std::memcpy(q.cur, q.nxt, sizeof q.cur);
             q.xfLeft = 0;
         } else {
-            q.xfLeft -= frames;
+            q.xfLeft -= frames - warmed;
         }
     }
 }

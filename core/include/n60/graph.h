@@ -859,6 +859,10 @@ typedef int (*n60_external_process_fn)(void *context, const float *const *in, fl
  * of a pair change together; post both in one batch, with a stage's
  * records next to each other. An unstable denominator is accepted by the call but never played:
  * the old design stays.
+ * A live change of a pair is heard late (E33 G125): the new biquad first runs unheard on the programme for six time
+ * constants of its slowest pole (at most 1 s; about 0.14 s for a 10 Hz pole at Q 0.707), then the two pair outputs
+ * crossfade over the ramp window. Edits posted meanwhile wait, and the newest values are applied next. This keeps a large
+ * retune from overshooting either response; the settled output is that of a freshly built graph.
  * Types 8 to 10 add no latency, reset like the other types and, for 9 and 10, ignore the sample rate: the prepared
  * coefficients belong to the rate they were designed at, so the caller re-prepares them on a rate change. A caller needing more than N60_PEQ_MAX_SECTIONS sections chains several PEQ stages. */
 #define N60_PEQ_MAX_SECTIONS 16u
