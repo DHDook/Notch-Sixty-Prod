@@ -21,6 +21,9 @@ final class MasterVolumeState {
     /// Devices a group covered that have not taken its level onto their own controls yet, with the level and Mute owed.
     /// For this run of the app.
     @ObservationIgnored private(set) var owedGroupVolume: [String: MasterVolumeConfiguration] = [:]
+    /// What each owed device attenuated by at the first try to hand it the level, so a retry never takes it off twice.
+    @ObservationIgnored private(set) var handoverBaselineDB: [String: Double] = [:]
+    func setHandoverBaselineDB(_ value: Double, for uid: String) { handoverBaselineDB[uid] = value }
     /// Devices whose own mute the app's Mute stands for, taken off again on unmute.
     @ObservationIgnored private(set) var groupMutedUIDs: Set<String> = []
     /// E30 S4: the seat level calibration per output and the device volume it is combined with.
@@ -37,10 +40,18 @@ final class MasterVolumeState {
     }
     func setSynchronizedOutputUID(_ uid: String?) { synchronizedOutputUID = uid }
     func setGroupVolumeUIDs(_ uids: Set<String>?) {
+        // A member that drops out of a group that stays one is owed too.
+        if let old = groupVolumeUIDs, let uids {
+            for uid in old.subtracting(uids) { owedGroupVolume[uid] = configuration }
+        }
         if groupVolumeUIDs != uids { groupVolumeUIDs = uids }
-        if let uids { for uid in uids { owedGroupVolume[uid] = nil } } else { groupMutedUIDs = [] }
+        guard let uids else { groupMutedUIDs = []; return }
+        for uid in uids { setOwedGroupVolume(nil, for: uid) }
     }
-    func setOwedGroupVolume(_ value: MasterVolumeConfiguration?, for uid: String) { owedGroupVolume[uid] = value }
+    func setOwedGroupVolume(_ value: MasterVolumeConfiguration?, for uid: String) {
+        owedGroupVolume[uid] = value
+        if value == nil { handoverBaselineDB[uid] = nil }
+    }
     /// The group is gone: every member it covered now owes `value`.
     func endGroupVolume(owing value: MasterVolumeConfiguration) {
         for uid in groupVolumeUIDs ?? [] { owedGroupVolume[uid] = value }

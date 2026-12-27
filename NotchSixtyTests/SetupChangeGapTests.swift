@@ -146,7 +146,7 @@ final class SetupChangeGapTests: XCTestCase {
         let monitor = Monitor(), volume = hardware ?? Volume()
         let engine = AudioIOEngine(
             deviceCatalog: catalog, initialRouteConfiguration: AudioRouteConfiguration(selectedOutputUID: devices[0]),
-            eventMonitor: monitor, masterVolumeController: volume)
+            eventMonitor: monitor, masterVolumeController: volume, masterVolumeStore: volumeStore)
         engines.append(engine)
         if recordsMutes {
             engine.recovery.muteRecords = SetupMuteRecordStore(url: muteRecords)
@@ -222,6 +222,15 @@ final class SetupChangeGapTests: XCTestCase {
         var state = SpeakerSetupState()
         build(&state)
         return state
+    }
+
+    /// Set where a test needs the app's own level to outlive the process, as it does in the product.
+    private var volumeStore: UserDefaultsMasterVolumeStore?
+
+    private func storedVolumes() throws -> UserDefaultsMasterVolumeStore {
+        let suite = "SetupChangeGapTests-\(UUID().uuidString)"
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        return UserDefaultsMasterVolumeStore(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
     }
 
     private static let toGroup = change { $0.group = .captured(group(["dac", "other"])) }
@@ -1657,6 +1666,7 @@ final class SetupChangeGapTests: XCTestCase {
             flags.setEnabled(grouped, for: .multiDAC)
             for (chosen, onDevice) in [(0.2, 0.2), (0.9, 0.4)] {
                 let expected = grouped ? 0.4 : onDevice
+                volumeStore = grouped ? try storedVolumes() : nil
                 let hardware = try await crash(hasMute: hasMute) { app in
                     var volume = app.engine.masterVolumeConfiguration
                     volume.level = chosen
@@ -1672,6 +1682,7 @@ final class SetupChangeGapTests: XCTestCase {
         }
         for grouped in [false, true] {
             flags.setEnabled(grouped, for: .multiDAC)
+            volumeStore = grouped ? try storedVolumes() : nil
             let hardware = try await crash { app in
                 var volume = app.engine.masterVolumeConfiguration
                 volume.muted = true

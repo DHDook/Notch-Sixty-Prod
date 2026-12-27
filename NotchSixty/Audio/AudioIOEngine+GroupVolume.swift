@@ -104,11 +104,13 @@ extension AudioIOEngine {
         guard snapshot.capabilities.controlMode == .device, volume.level < 1 else { return latest }
         // Only a device that says what it does in dB can be shown to end up as quiet: one without, one whose channels
         // differ, or one whose range ends above the level keeps app volume.
-        guard let level = latest.level, let deviceDB = latest.levelDB,
+        guard let level = latest.level, let readingDB = latest.levelDB,
               (latest.loudestLevel ?? level) - level <= VolumeSafetyState.deviceTolerance,
               let appDB = MasterVolumeConfiguration.softwareTaperDB(forLevel: volume.level),
+              case let deviceDB = max(readingDB, masterVolume.handoverBaselineDB[output.uid] ?? readingDB),
               let target = masterVolumeController.volumeLevel(forDecibels: deviceDB + appDB, deviceID: output.deviceID),
               target.isFinite else { return refusedHandover(output) }
+        masterVolume.setHandoverBaselineDB(deviceDB, for: output.uid)
         let goal = min(max(target, 0), level)
         latest = bringingDown(latest, to: goal, output: output)
         guard (latest.loudestLevel ?? latest.level ?? 1) <= goal + VolumeSafetyState.deviceTolerance,

@@ -36,6 +36,8 @@ final class E39GroupVolumeTests: XCTestCase {
             var refuses = false
             /// The bottom of its range in dB; nil: it reports no decibels.
             var rangeDB: Double? = 60
+            /// It moves no lower than this.
+            var floor = 0.0
         }
         var onExternalChange: (() -> Void)?
         var devices: [AudioDeviceID: Device] = [:]
@@ -57,7 +59,7 @@ final class E39GroupVolumeTests: XCTestCase {
         }
         func setVolume(_ level: Double, deviceID: AudioDeviceID) throws {
             levelWrites.append((deviceID, level, gain()))
-            if devices[deviceID]?.refuses != true { devices[deviceID, default: Device()].level = level }
+            if devices[deviceID]?.refuses != true { devices[deviceID, default: Device()].level = max(level, devices[deviceID]?.floor ?? 0) }
         }
         func setMuted(_ muted: Bool, deviceID: AudioDeviceID) throws {
             muteWrites.append((deviceID, muted))
@@ -147,9 +149,12 @@ final class E39GroupVolumeTests: XCTestCase {
             crossoverHz: [2_000])!
     }
 
-    private static let group = OutputGroup(
-        members: ["main", "sat"].map { OutputGroupMember(deviceUID: $0, detectedChannelCount: 4, channelsInUse: 4) },
-        leaderUID: "main")
+    private static let group = group(["main", "sat"])
+    private static func group(_ uids: [String]) -> OutputGroup {
+        OutputGroup(
+            members: uids.map { OutputGroupMember(deviceUID: $0, detectedChannelCount: 4, channelsInUse: 4) },
+            leaderUID: "main")
+    }
 
     /// "main" at 0.7 and "sat" at 0.5 on their own volumes, "main" selected and not yet in a group.
     private func makeRig(rate: Double = 48_000, stored: Double? = nil) async throws -> Rig {
@@ -330,8 +335,13 @@ final class E39GroupVolumeTests: XCTestCase {
         let deadline = Date().addingTimeInterval(3)
         while rig.sessions.built.count < 2, Date() < deadline { try? await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(rig.sessions.built.count, 2)
-        XCTAssertEqual(rig.sessions.built.last?.gain, 1)
-        XCTAssertEqual(rig.sessions.built.last!.leaderLevel, Self.handedOver(0.7, app: 0.5), accuracy: 1e-9)
+        // The device is muted for the crossover while the session is built: it is built at the app's level, and the device
+        // is turned down before that level is let go.
+        XCTAssertEqual(rig.sessions.built.last?.gain, Self.taper(0.5))
+        while rig.gain < 1, Date() < deadline { try? await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(rig.gain, 1)
+        XCTAssertEqual(rig.level, Self.handedOver(0.7, app: 0.5), accuracy: 1e-9)
+        XCTAssertTrue(rig.volume.levelWrites.filter { $0.0 == Self.main }.allSatisfy { $0.2 <= Self.taper(0.5) })
         XCTAssertFalse(rig.engine.usesAppVolumeForGroup)
     }
 
@@ -382,6 +392,29 @@ final class E39GroupVolumeTests: XCTestCase {
         XCTAssertEqual(rig.engine.lastErrorDescription?.contains("could not turn main itself down"), true)
         try setMuted(false, rig.engine)
         XCTAssertEqual(rig.volume.devices[Self.main]?.muted, false)
+    }
+
+    func testAMemberDroppedFromAGroupThatStaysOneIsOwedTheLevel() async throws {
+        let rig = try await makeRig()
+        rig.engine.setOutputGroup(Self.group(["main", "sat", "other"]))
+        try rig.engine.setMasterVolumeLevel(0.5)
+        rig.engine.setOutputGroup(Self.group)
+        try rig.engine.setMasterVolumeLevel(0.9)
+        rig.engine.setOutputGroup(nil)
+        try rig.engine.selectOutput(uid: "other")
+        XCTAssertEqual(rig.volume.devices[Self.other]!.level, Self.handedOver(0.3, app: 0.5), accuracy: 1e-9)
+    }
+
+    func testARetryNeverTakesTheLevelOffTwice() async throws {
+        let rig = try await makeRig()
+        rig.engine.setOutputGroup(Self.group)
+        try rig.engine.setMasterVolumeLevel(0.5)
+        rig.volume.devices[Self.main]?.floor = 0.6
+        rig.engine.setOutputGroup(nil)
+        XCTAssertEqual(rig.engine.masterVolumeCapabilities.controlMode, .softwareDSP)
+        rig.volume.devices[Self.main]?.floor = 0
+        rig.engine.handleMasterVolumeDeviceChange()
+        XCTAssertEqual(rig.level, Self.handedOver(0.7, app: 0.5), accuracy: 1e-9)
     }
 
     // MARK: E30 volume safety on a group
