@@ -302,6 +302,7 @@ uint32_t rankOf(uint32_t kind) {
     if (kind == N60_STAGE_ANALYSER_TAP_EQ) return 95;   // ABI v21: after FIR, before the compressor
     if (kind == N60_STAGE_ANALYSER_TAP_DYN) return 115; // ABI v21: after the expander, before METER_OUT
     if (kind == N60_STAGE_MIMO) return 135;             // ABI v33: after BASS_MGMT (130), before ROOM_FIR (140)
+    if (kind == N60_STAGE_SOURCE_DELAY || kind == N60_STAGE_SOURCE_FRAC_DELAY) return 234;  // ABI v73: before ROUTE (235)
     if (kind == N60_STAGE_ROUTE) return 235;
     if (kind == N60_STAGE_DITHER) return 305;           // ABI v52: after FINAL_SANITISE (300), before FINAL_METER (310)
     if (kind == N60_STAGE_THERMAL_LIMIT) return 265;   // ABI v49: after ANC_INJECT (260), before PROTECTION (270)
@@ -315,7 +316,9 @@ uint32_t rankOf(uint32_t kind) {
 // rank (position in the chain) differs.
 uint32_t canonKind(uint32_t kind) {
     switch (kind) {
-        case N60_STAGE_LANE_DELAY: return N60_STAGE_DELAY;
+        case N60_STAGE_LANE_DELAY:
+        case N60_STAGE_SOURCE_DELAY: return N60_STAGE_DELAY;
+        case N60_STAGE_SOURCE_FRAC_DELAY: return N60_STAGE_FRAC_DELAY;
         case N60_STAGE_PROBE_FEED: return N60_STAGE_GENERATOR;  // ABI v51: runs as the generator; rank comes from the next stage
         case N60_STAGE_ROOM_FIR:
         case N60_STAGE_SPEAKER_IR:
@@ -892,6 +895,28 @@ uint32_t stageAddedLatency(const SnapHeader *snap, const StageRec &r) N60_RT_NON
 namespace {
 void applyStageLatency(const SnapHeader *snap, const StageRec &r, uint32_t *perLane) N60_RT_NONBLOCKING {
     const uint32_t frames = stageAddedLatency(snap, r);
+    if (r.kind == N60_STAGE_ROUTE) {  // ABI v73: an output carries the worst latency of the sources summed into it
+        const float *p = reinterpret_cast<const float *>(bytes(snap) + r.paramsOff);
+        uint32_t before[N60_GRAPH_MAX_CHANNELS];  // a destination may also be a source
+        for (uint32_t l = 0; l < N60_GRAPH_MAX_CHANNELS; ++l) before[l] = perLane[l];
+        uint64_t sources = 0;
+        for (uint32_t d = 0; d < r.laneCount; ++d) {
+            uint32_t worstSrc = 0;
+            for (uint32_t e = 0; e < N60_ROUTE_MAX_ENTRIES; ++e) {
+                const float source = p[N60_ROUTE_PARAMS_PER_DEST * d + 2 * e];
+                if (source < 0.0f) continue;
+                const uint32_t lane = static_cast<uint32_t>(source);
+                sources |= uint64_t{1} << lane;
+                worstSrc = std::max(worstSrc, before[lane]);
+            }
+            perLane[laneOf(r, d)] = worstSrc + frames;
+        }
+        for (uint32_t d = 0; d < r.laneCount; ++d) sources &= ~(uint64_t{1} << laneOf(r, d));
+        for (uint32_t l = 0; l < N60_GRAPH_MAX_CHANNELS; ++l) {
+            if ((sources >> l) & 1u) perLane[l] = 0;  // a source-only lane is cleared by the stage
+        }
+        return;
+    }
     if (isMatrixKind(r.kind)) {
         uint32_t worstSrc = 0;
         for (uint32_t l = 0; l < r.laneCount; ++l) worstSrc = std::max(worstSrc, perLane[laneOf(r, l)]);

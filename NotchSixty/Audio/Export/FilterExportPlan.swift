@@ -165,6 +165,8 @@ struct FilterExportPlan: Equatable, Sendable {
         case s(N60_STAGE_LANE_DELAY): return ("Lane delay", .exported)
         case s(N60_STAGE_DELAY): return ("Delay", .exported)
         case s(N60_STAGE_FRAC_DELAY): return ("Fractional delay", .exported)
+        case s(N60_STAGE_SOURCE_DELAY): return ("Delay", .exported)
+        case s(N60_STAGE_SOURCE_FRAC_DELAY): return ("Fractional delay", .exported)
 
         case s(N60_STAGE_CROSSFEED): return ("Crossfeed", .staticOnly)
         case s(N60_STAGE_HEADPHONE): return ("Headphone crossfeed and correction", .staticOnly)
