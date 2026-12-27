@@ -123,6 +123,34 @@ final class QuietZoneLatencyPathTests: XCTestCase {
         XCTAssertNil(reloaded.latency(for: otherBuffer))
     }
 
+    /// E39 S8 (G160): a figure measured on one device says nothing about a group that has it as its leader, and a
+    /// stored record from before groups is still read for that one device.
+    func testAGroupsLatencyRecordNamesEveryDevice() throws {
+        let suite = testSuiteName("QuietZoneLatencyPathTests.\(UUID().uuidString)")
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func key(_ members: [String]) -> QuietZoneLatencyKey {
+            QuietZoneLatencyKey(outputDeviceUID: "leader", microphoneDeviceUID: "mic", sampleRate: 48_000,
+                                bufferFrames: 32, groupDeviceUIDs: members)
+        }
+        let stored = Data(#"[{"key":{"outputDeviceUID":"leader","microphoneDeviceUID":"mic","sampleRate":48000,"#.utf8)
+            + Data(#""bufferFrames":32},"roundTripSeconds":0.004,"upperBoundSeconds":0.005,"measuredAt":0}]"#.utf8)
+        defaults.set(stored, forKey: PreferenceKeys.quietZoneMeasuredLatency)
+        let store = QuietZoneMeasuredLatencyStore(defaults: defaults)
+
+        XCTAssertNotNil(store.latency(for: key([])))
+        XCTAssertNotNil(store.latency(for: key(["leader"])), "one device is not a group")
+        XCTAssertNil(store.latency(for: key(["leader", "sub"])))
+        XCTAssertEqual(ANCSupportedHardware.latency(for: key(["leader", "sub"]), store: store), .notYetMeasured)
+
+        store.record(entry(key(["sub", "leader"]), ms: 6))
+        let reloaded = QuietZoneMeasuredLatencyStore(defaults: defaults)
+        XCTAssertNotNil(reloaded.latency(for: key(["leader", "sub"])), "the order does not matter")
+        XCTAssertNil(reloaded.latency(for: key(["leader", "sub", "third"])))
+        XCTAssertNil(reloaded.latency(for: key(["leader", "other"])))
+        XCTAssertEqual(try XCTUnwrap(reloaded.latency(for: key([]))).roundTripSeconds, 0.004, accuracy: 1e-12)
+    }
+
     func testSupportedHardwareLookupFallsBackToNotYetMeasured() throws {
         let suite = testSuiteName("QuietZoneLatencyPathTests.\(UUID().uuidString)")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

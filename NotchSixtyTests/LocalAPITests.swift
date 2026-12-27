@@ -17,6 +17,22 @@ final class LocalAPITests: XCTestCase {
         LocalAPIHTTPParser.parse(Data(text.replacingOccurrences(of: "\n", with: "\r\n").utf8))
     }
 
+    // MARK: Connections
+
+    /// Adding the same object again models a new connection at a freed connection's address.
+    func testALateCallbackForAnOldConnectionDoesNotRemoveANewerOne() {
+        final class Member {}
+        let member = Member()
+        var registry = LocalAPIConnectionRegistry<Member>()
+        let old = registry.add(member)
+        registry.remove(old)  // close()
+        let newer = registry.add(member)
+        registry.remove(old)  // the old connection's .cancelled, arriving late
+        XCTAssertNotEqual(old, newer)
+        XCTAssertNotNil(registry.members[newer])
+        XCTAssertEqual(registry.members.count, 1)
+    }
+
     // MARK: Parser
 
     func testParserTable() {

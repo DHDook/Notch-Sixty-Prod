@@ -662,9 +662,13 @@ final class ExclusiveOutputAccessTests: XCTestCase {
     func testRefusalFromAnotherBuildDeviceNamesItsHolder() throws {
         let satellite = AudioOutputDevice(
             deviceID: 51, uid: "sat-dac", name: "Satellite DAC", nominalSampleRate: 96_000,
-            availableSampleRateRanges: [], outputChannelCount: 2)
+            availableSampleRateRanges: [AudioSampleRateRange(minimum: 96_000, maximum: 96_000)], outputChannelCount: 2)
         let (engine, monitor, catalog) = makeEngine(owner: -1)
-        catalog.devices = [dac, satellite]
+        // A group needs a common rate, so both list theirs.
+        let main = AudioOutputDevice(
+            deviceID: dac.deviceID, uid: dac.uid, name: dac.name, nominalSampleRate: 96_000,
+            availableSampleRateRanges: satellite.availableSampleRateRanges, outputChannelCount: 2)
+        catalog.devices = [main, satellite]
         _ = try engine.refreshOutputDevices()
         let ep = { (uid: String, i: UInt32) in PhysicalOutputEndpoint(deviceUID: uid, channelIndex: i) }
         let routing = SpeakerRoutingTemplate.twoWay.build(

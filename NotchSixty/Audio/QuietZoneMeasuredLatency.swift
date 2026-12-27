@@ -2,19 +2,27 @@ import Foundation
 
 /// E4 S7: where a Quiet Zone round trip was measured. Latency depends on all
 /// four: the output interface, the microphone interface, the rate and the
-/// output buffer size.
+/// output buffer size. E39 S8 (G160): the devices of an output group add delay
+/// of their own, so a figure for a group names every one of them.
 struct QuietZoneLatencyKey: Codable, Hashable, Sendable {
     var outputDeviceUID: String
     var microphoneDeviceUID: String
     /// Nominal rate, rounded to the nearest hertz.
     var sampleRate: Int
     var bufferFrames: UInt32
+    /// Every device of the output group, sorted; nil for one device, as in every record stored before E39.
+    var groupDeviceUIDs: [String]?
 
-    init(outputDeviceUID: String, microphoneDeviceUID: String, sampleRate: Double, bufferFrames: UInt32) {
+    init(
+        outputDeviceUID: String, microphoneDeviceUID: String, sampleRate: Double, bufferFrames: UInt32,
+        groupDeviceUIDs: [String] = []
+    ) {
         self.outputDeviceUID = outputDeviceUID
         self.microphoneDeviceUID = microphoneDeviceUID
         self.sampleRate = Int(sampleRate.rounded())
         self.bufferFrames = bufferFrames
+        let members = Set(groupDeviceUIDs)
+        self.groupDeviceUIDs = members.count > 1 ? members.sorted() : nil
     }
 }
 
@@ -45,30 +53,6 @@ final class QuietZoneMeasuredLatencyStore {
 
     func latency(for key: QuietZoneLatencyKey) -> QuietZoneMeasuredLatency? {
         entries[key]
-    }
-
-    /// Records a physical latency report measured at `bufferFrames`. The
-    /// newest measurement for a key replaces the older one.
-    @discardableResult
-    func record(
-        _ report: QuietZonePhysicalLatencyReport,
-        bufferFrames: UInt32
-    ) -> QuietZoneMeasuredLatency? {
-        guard let first = report.stageEvidence.first,
-              report.nominalPathSeconds.isFinite, report.nominalPathSeconds > 0 else { return nil }
-        let entry = QuietZoneMeasuredLatency(
-            key: QuietZoneLatencyKey(
-                outputDeviceUID: first.outputDeviceID,
-                microphoneDeviceUID: first.microphoneDeviceID,
-                sampleRate: first.sampleRate,
-                bufferFrames: bufferFrames
-            ),
-            roundTripSeconds: report.nominalPathSeconds,
-            upperBoundSeconds: report.upperBoundPathSeconds,
-            measuredAt: report.stageEvidence.map(\.capturedAt).max() ?? first.capturedAt
-        )
-        record(entry)
-        return entry
     }
 
     func record(_ entry: QuietZoneMeasuredLatency) {

@@ -24,6 +24,12 @@ enum OutputGroupTransportError: Error, Equatable, LocalizedError {
     }
 }
 
+/// E39 G14: the member rates a group build needs set first.
+struct OutputGroupRateWrites: Equatable, Sendable {
+    let rate: Double
+    let deviceIDs: [AudioDeviceID]
+}
+
 /// Which group the transport plays. Pure.
 enum OutputGroupTransportPlanner {
     /// The published group when it covers every device the routing writes to, otherwise the routing's own group (its
@@ -128,6 +134,10 @@ extension AudioIOEngine {
                 throw OutputGroupTransportError.refused(.deviceUnavailable(member.deviceUID))
             }
             if device.nominalSampleRate != rate {
+                // G14: a member that refused off the main actor is not asked (and waited for) a second time here.
+                if let refused = recovery.groupRateRefusals.removeValue(forKey: device.deviceID), refused.rate == rate {
+                    throw OutputGroupTransportError.rateNotApplied(device: device.name, rate: rate, reason: refused.reason)
+                }
                 do { try recovery.groupRateController.setNominalRate(rate, deviceID: device.deviceID) } catch {
                     throw OutputGroupTransportError.rateNotApplied(
                         device: device.name, rate: rate, reason: error.localizedDescription)
@@ -149,6 +159,86 @@ extension AudioIOEngine {
         }
         recovery.followerBufferNotes = notes
         return running.first ?? output
+    }
+
+    // MARK: G14: member rates off the main actor
+
+    /// The members the next group build would have to set to the common rate, or nil when there is none (no group, every
+    /// member there already, a resolver refusal the build reports, or an output another app holds: never fought, E23 S8).
+    func pendingOutputGroupRates() -> OutputGroupRateWrites? {
+        guard let group = activeOutputGroup, !recovery.userRateChangeInFlight,
+              case .success(let rate) = OutputGroupRateResolver.resolve(group: group, devices: outputDevices) else { return nil }
+        let members = group.orderedForTransport.compactMap { member in outputDevices.first { $0.uid == member.deviceUID } }
+        let differing = members.filter { $0.nominalSampleRate != rate }
+        guard !differing.isEmpty, !members.contains(where: { exclusiveHolder(of: $0) != nil }) else { return nil }
+        return OutputGroupRateWrites(rate: rate, deviceIDs: differing.map(\.deviceID))
+    }
+
+    /// Sets the rates off the main actor (each device can take 3 s), one device after the other on the rate queue, so two
+    /// starts never write at once and the synchronous build that follows finds them set. `stillWanted` is asked before
+    /// every write: a Stop, Quit or newer build ends the step. A refusal is kept for the build to report. The crossover
+    /// gap, if one is active, holds through the wait.
+    func setOutputGroupRates(_ writes: OutputGroupRateWrites, stillWanted: @MainActor () -> Bool) async {
+        // A measurement or test signal that has the devices keeps them; the build then does as it did before.
+        guard let use = try? OutputDeviceUse.shared.beginRateChange(writes.deviceIDs) else { return }
+        recovery.groupRateWritesInFlight += 1
+        defer {
+            recovery.groupRateWritesInFlight -= 1
+            use.release()
+        }
+        // A refusal an earlier start has not read yet stays for a device that is written again (G14).
+        recovery.groupRateRefusals = recovery.groupRateRefusals.filter { writes.deviceIDs.contains($0.key) }
+        let controller = recovery.groupRateController
+        let rate = writes.rate
+        for deviceID in writes.deviceIDs {
+            guard stillWanted() else { return }
+            let refusal: String? = await withCheckedContinuation { done in
+                Self.userRateChangeQueue.async {
+                    guard (try? controller.nominalRate(deviceID: deviceID)) != rate else { return done.resume(returning: nil) }
+                    do {
+                        try controller.setNominalRate(rate, deviceID: deviceID)
+                        done.resume(returning: nil)
+                    } catch {
+                        done.resume(returning: error.localizedDescription)
+                    }
+                }
+            }
+            if refusal == nil { recovery.groupRateRefusals[deviceID] = nil }
+            if let refusal, stillWanted() {
+                recovery.groupRateRefusals[deviceID] = (rate, refusal)
+                return
+            }
+        }
+    }
+
+    /// Before a start from idle or `failed` (`ProductController`). Returns false when a Stop, Quit, a task that took the
+    /// device or a start that got there first overtook the wait: the caller then starts nothing. A silent processing-off
+    /// start that got there first is not such a start: the caller goes on and resumes it.
+    func prepareOutputGroupRatesForNextStartOffMain() async -> Bool {
+        guard lifecycle.state == .idle || lifecycle.state == .failed, activeOutputGroup != nil else { return true }
+        _ = try? refreshOutputDevices()
+        guard let writes = pendingOutputGroupRates() else { return true }
+        let stops = transport.userStops
+        let takes = transport.processingOffTakeGeneration
+        let generation = recoveryGeneration
+        let startedFrom = lifecycle.state
+        let notOvertaken: @MainActor () -> Bool = {
+            self.transport.userStops == stops && self.transport.processingOffTakeGeneration == takes
+                && self.recoveryGeneration == generation && !Task.isCancelled
+        }
+        let stillWanted: @MainActor () -> Bool = { self.lifecycle.state == startedFrom && notOvertaken() }
+        await setOutputGroupRates(writes, stillWanted: stillWanted)
+        guard stillWanted() || (notOvertaken() && processingOffHoldBuilt) else { return false }
+        _ = try? refreshOutputDevices()
+        return true
+    }
+
+    /// Clears a `failed` engine inside a start. A member's refused rate, noted by the step above for this same start,
+    /// survives it, so the build reports it without writing to the device again on the main actor (G14).
+    func stopFailedBeforeStart() {
+        let refusals = recovery.groupRateRefusals
+        stop(cause: .stop)
+        recovery.groupRateRefusals = refusals
     }
 
     /// After `monitorSampleRate` on the leader: a rate change on any other member rebuilds the group too.

@@ -6,6 +6,8 @@ import SwiftUI
 /// the written authorisation path, and nothing here arms by default.
 struct ProductionMIMOTreatmentSection: View {
     @ObservedObject var controller: MIMOTreatmentController
+    /// Names the drivers that "Measure drivers" refuses without a type.
+    let profiles: ProductProfileController
 
     var body: some View {
         VStack(alignment: .leading, spacing: DesignSpacing.l.pt) {
@@ -71,6 +73,8 @@ struct ProductionMIMOTreatmentSection: View {
                         .accessibilityLabel("Measure the listed drivers at the included seats")
                 }
             }
+            ProductionMeasurementDriverTypeCard(
+                profiles: profiles, measuring: controller.isMeasuringWays, includesOneDevice: true)
             if let status = controller.wayMeasureStatus {
                 Text(status).font(DesignType.caption.font).foregroundStyle(.secondary)
             }

@@ -306,6 +306,7 @@ final class SetupCommitTests: XCTestCase {
     // MARK: The table, whole
 
     func testEveryChangeEndsInTheNewSetupPlayingAndSavedOnce() async throws {
+        try requireGraduated(.multiDAC)
         for row in Self.rows {
             let (app, starts) = try await playing(row)
             var steps: [String] = []
@@ -603,6 +604,7 @@ final class SetupCommitTests: XCTestCase {
     }
 
     func testASecondChangeOrSwitchDuringTheRestartIsRefusedAndAStopIsFinal() async throws {
+        try requireGraduated(.multiDAC)
         let (app, _) = try await playing(Self.rows[0])
         let system = try XCTUnwrap(app.profiles.selectedSystemProfileID)
         app.engine.transport.setupChangeStart = { [weak engine = app.engine, weak profiles = app.profiles] stops in
@@ -674,6 +676,7 @@ final class SetupCommitTests: XCTestCase {
     // MARK: Launch and switch (G35, G41)
 
     func testAGroupOfPlainStereoComesBackAtRelaunchOnItsLeader() async throws {
+        try requireGraduated(.multiDAC)
         let app = try launch()
         let result = await app.profiles.commit(Self.change { $0.group = .captured(Self.group(["dac", "other"], leader: "other")) })
         XCTAssertEqual(result.outcome, .committed)
@@ -688,6 +691,7 @@ final class SetupCommitTests: XCTestCase {
     }
 
     func testASystemSwitchThatChangesOnlyTheGroupStopsFirst() async throws {
+        try requireGraduated(.multiDAC)
         let (app, _) = try await playing(Self.rows[0])
         app.engine.stop()
         let one = try XCTUnwrap(app.profiles.selectedSystemProfileID)
@@ -729,6 +733,7 @@ final class SetupCommitTests: XCTestCase {
     }
 
     func testEachSystemsVolumeSurvivesACommitARollbackAndARestore() async throws {
+        try requireGraduated(.multiDAC)
         let (app, _) = try await playing(Self.rows[0])
         let (first, second) = try rememberingVolumes(app)
         let service = snapshots(app)

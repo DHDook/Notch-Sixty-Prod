@@ -10,6 +10,7 @@ extension AudioIOEngine {
     /// E39 S6f (G70): counted, so a restart after a setup change that is still preparing gives way to it.
     func stop() {
         transport.noteUserStop()
+        recovery.groupRateRefusals = [:]  // E39 G14: also when idle, so the next start tries the device again
         stop(cause: .stop)
     }
 

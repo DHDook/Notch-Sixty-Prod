@@ -85,15 +85,27 @@ final class E31UndoHostedTests: XCTestCase {
             XCTAssertNotEqual(limited, trimmed, "\(rate)")
             XCTAssertEqual(page.window.undoManager?.undoActionName, "Speaker Protection")
 
-            undo(page)
+            // With groups an undo is one setup change (E39 S6h), which finishes after the menu action returns.
+            func committed(_ send: () -> Void) async {
+                let revision = profiles.setupChangeStatus.revision
+                send()
+                guard FeatureFlags().isEnabled(.multiDAC) else { return }
+                for _ in 0..<500 where profiles.setupChangeStatus.revision == revision {
+                    try? await Task.sleep(for: .milliseconds(10))
+                }
+                XCTAssertNil(profiles.setupChangeStatus.failure, "\(rate)")
+                page.settle()
+            }
+
+            await committed { undo(page) }
             XCTAssertTrue(graph.waitForDeferredBuilds())
             XCTAssertEqual(graph.currentSpec, trimmed, "\(rate)")
-            undo(page)
+            await committed { undo(page) }
             XCTAssertTrue(graph.waitForDeferredBuilds())
             XCTAssertEqual(graph.currentSpec, start, "\(rate)")
             XCTAssertEqual(page.window.undoManager?.canUndo, false)
-            redo(page)
-            redo(page)
+            await committed { redo(page) }
+            await committed { redo(page) }
             XCTAssertTrue(graph.waitForDeferredBuilds())
             XCTAssertEqual(graph.currentSpec, limited, "\(rate)")
         }

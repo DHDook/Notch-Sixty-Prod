@@ -142,6 +142,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
     // MARK: G21, G22: the Speaker Lab
 
     func testTheLabSweepsATweeterOnTheSecondDeviceInItsBandAndNoLouderThanAgreedAtEveryRate() async throws {
+        try requireGraduated(.multiDAC)
         for rate in Self.rates {
             let (rig, left) = try activeGroupRig(rate: rate)
             defer { rig.tearDown() }
@@ -168,6 +169,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
     }
 
     func testTheLabRefusesAFullSweepOfAnActiveSpeakerAndNamesIt() throws {
+        try requireGraduated(.multiDAC)
         let (rig, left) = try activeGroupRig(rate: 48_000)
         defer { rig.tearDown() }
         let log = PlayLog(), lab = lab(rig, log)
@@ -246,6 +248,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
     // MARK: G21, G22: a driver's pass in the setup, the optimizer and the Quiet Zone survey
 
     func testTheDriverPassRunsOnTheGroupAndRefusesBeforeItStopsPlayback() throws {
+        try requireGraduated(.multiDAC)
         for rate in Self.rates {
             let (rig, left) = try activeGroupRig(rate: rate)
             defer { rig.tearDown() }
@@ -256,6 +259,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
     }
 
     func testTheOptimizerMeasuresAGroupsSpeakersAndRefusesAnActiveOne() async throws {
+        try requireGraduated(.multiDAC)
         for rate in Self.rates {
             let rig = try setupRig(rate: rate)
             defer { rig.tearDown() }
@@ -459,6 +463,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
     }
 
     func testAFiveOneGroupIsSweptOnTheSpeakerAskedForAtEveryRate() throws {
+        try requireGraduated(.multiDAC)
         for rate in Self.rates {
             for managed in [true, false] {
                 let label = "\(rate) Hz, managed \(managed)"
@@ -570,6 +575,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
 
     /// A configuration snapshot saved with the older numbers plays every speaker on its own output.
     func testAnOlderSnapshotOfAWideGroupIsRestoredInTodaysNumbers() throws {
+        try requireGraduated(.multiDAC)
         let arrangement = fiveOne(managed: true)
         let compiled = try SystemArrangementCompiler.compile(arrangement, allowsOutputGroups: true).get()
         let routing = try XCTUnwrap(compiled.speakerRouting)
@@ -627,6 +633,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
     // MARK: G24: the EQ a speaker keeps
 
     func testAKeptShelfIsInWhatTheCorrectionIsDesignedFromAndNotInTheSweepAtEveryRate() async throws {
+        try requireGraduated(.multiDAC)
         let shelf = RoutingEQSection(type: 1, frequencyHz: 200, gainDB: 6, q: 0.7)
         let calibrationBand = RoutingEQSection(type: 0, frequencyHz: 1_000, gainDB: -6, q: 1)
         for rate in Self.rates {
@@ -656,6 +663,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
     }
 
     func testOneDeviceAddsNoKeptEQ() throws {
+        try requireGraduated(.multiDAC)
         let rig = try setupRig(rate: 48_000)
         defer { rig.tearDown() }
         walkToMeasure(rig)
@@ -777,6 +785,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
     }
 
     func testTheCalibrationSummaryIsStoredWithTheGroupShownAndDroppedWhenItNoLongerFits() throws {
+        try requireGraduated(.multiDAC)
         let rig = try setupRig(rate: 48_000)
         defer { rig.tearDown() }
         walkToMeasure(rig)
@@ -821,6 +830,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
     // MARK: G26: a leader with no speaker
 
     func testALeaderThatDrivesNoSpeakerGivesTheClockAndTheSweepReachesTheOtherDevice() throws {
+        try requireGraduated(.multiDAC)
         for rate in Self.rates {
             let rig = try setupRig(rate: rate)
             defer { rig.tearDown() }
@@ -894,6 +904,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
     }
 
     func testAnOffsetIsKeptWithoutAProfileAndSurvivesApplyingTheSpeakersAndARelaunch() throws {
+        try requireGraduated(.multiDAC)
         let suite = testSuiteName("E39S6c-\(UUID().uuidString)")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -1050,6 +1061,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
     }
 
     func testARoomCorrectionTakeEndsWithTheNameOfTheDeviceThatWentAway() throws {
+        try requireGraduated(.multiDAC)
         let suite = testSuiteName("E39S6c-\(UUID().uuidString)")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -1116,6 +1128,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
     }
 
     func testTheLabAndTheOptimizerEndATakeWithTheNameOfTheDeviceThatWentAway() async throws {
+        try requireGraduated(.multiDAC)
         func stuckLab(_ rig: OfflineSetupRig, _ transport: StuckTransport) throws -> SpeakerMeasurementLabController {
             let lab = SpeakerMeasurementLabController(
                 engine: rig.engine, profiles: rig.profiles, microphone: rig.microphone,
@@ -1460,6 +1473,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
 
     /// G153: the headphone pass plans its own route on the selected output, so a group leader's drivers are asked there.
     func testTheBRIRHeadphonePassAsksTheDriverRuleWithAGroupToo() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try setupRig(rate: 48_000)
         defer { rig.tearDown() }
         walkToMeasure(rig)
@@ -1511,6 +1525,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
     // MARK: G124: Full setup's Measure step
 
     func testFullSetupShowsTheDriverTypesAndCanMeasureOnceTheyAreNamed() throws {
+        try requireGraduated(.multiDAC)
         let rig = try setupRig(rate: 48_000)
         defer { rig.tearDown() }
         walkToMeasure(rig)
@@ -1535,6 +1550,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
     // MARK: G121: what cannot be tuned on a group is said before anything is measured
 
     func testTheTuningPagesSayWhatAGroupCannotDoAndOneDeviceSeesNothingNew() throws {
+        try requireGraduated(.multiDAC)
         for grouped in [true, false] {
             let rig = grouped ? try setupRig(rate: 48_000) : try OfflineSetupRig(rate: 48_000, seats: 1)
             defer { rig.tearDown() }
@@ -1563,6 +1579,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
     // MARK: G51: naming the driver beside the measurement
 
     func testNamingADriverBesideTheMeasurementLetsItBeMeasured() throws {
+        try requireGraduated(.multiDAC)
         let rig = try setupRig(rate: 48_000)
         defer { rig.tearDown() }
         walkToMeasure(rig)
