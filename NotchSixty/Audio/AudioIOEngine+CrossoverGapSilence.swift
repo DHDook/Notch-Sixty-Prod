@@ -131,8 +131,19 @@ extension AudioIOEngine {
         let names = outputDevices.filter { recovery.crossoverGap.exposed.contains($0.uid) }.map(\.name)
         recovery.crossoverGap.exposed = []
         guard !names.isEmpty else { return nil }
-        return "\(names.formatted(.list(type: .and))) could not be muted while the audio path was rebuilt, so other apps"
+        let note = "\(names.formatted(.list(type: .and))) could not be muted while the audio path was rebuilt, so other apps"
             + " may have played there without the crossover. Turn the amplifier down or pause them before the next change."
+        recovery.crossoverGap.shownNote = note
+        return note
+    }
+
+    /// E39 G94: a failure's reason never hides that a device could not be muted, whether that is still to be said or the
+    /// teardown of the failed build has just said it.
+    func setFailureError(_ message: String) {
+        let note = takeUnmutedGapNote() ?? recovery.crossoverGap.carriedNote
+            ?? recovery.crossoverGap.shownNote.flatMap { lastErrorDescription?.contains($0) == true ? $0 : nil }
+        recovery.crossoverGap.carriedNote = note
+        setLastError([message, note].compactMap { $0 }.joined(separator: " "))
     }
 
     /// `endCrossoverGap()` for a restart that finishes later: it leaves a gap another change has begun since.

@@ -35,6 +35,9 @@ extension AudioIOEngine {
         try refreshOutputDevices()
         try selectOutput(uid: uid)
         try prepare()
-        if wasActive && resume { try start() }
+        if wasActive && resume {
+            extendCrossoverGap()  // E39 G94: the followed output, when it feeds drivers
+            try start()
+        }
     }
 }

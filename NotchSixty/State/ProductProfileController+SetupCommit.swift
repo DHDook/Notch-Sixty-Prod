@@ -515,6 +515,7 @@ extension ProductProfileController {
         guard !startsAgain else { return nil }
         engine.transport.setupChangeRunning = false
         if write.wasHeldSilent, write.stopped, !write.mustStayStopped, let restart = engine.transport.processingOffRestart {
+            engine.extendCrossoverGap()  // G94: the silent session starts later; the restart ends the gap
             restart()
         } else if write.stopped {  // a gap this change did not begin belongs to a restart that still loads
             engine.endCrossoverGap()

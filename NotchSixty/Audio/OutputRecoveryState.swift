@@ -189,4 +189,8 @@ struct CrossoverGap {
     var built: Set<String> = []
     /// G94: devices of this gap that refused to go silent, to say so when it ends.
     var exposed: Set<String> = []
+    /// G94: the last note about them that was shown, so a failure right after it keeps it.
+    var shownNote: String?
+    /// G94: the note a failure carried, which the next start that succeeds says again instead of erasing it.
+    var carriedNote: String?
 }

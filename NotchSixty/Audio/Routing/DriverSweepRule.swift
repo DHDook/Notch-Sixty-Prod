@@ -1,5 +1,5 @@
 /// G125, G143 and G153: with one device, a sweep that plays the full range straight to the outputs never reaches one whose
-/// routed driver nobody named, nor one named as a tweeter or midrange. A group's route plan asks this itself.
+/// routed driver nobody named, nor one named as a tweeter or midrange. A group's route plan refuses such speakers too.
 enum DriverSweepRule {
     static func refusal(behind outputs: [PhysicalOutputEndpoint], routing: SpeakerRoutingConfiguration?) -> (any Error)? {
         guard let routing, routing.enabled else { return nil }
@@ -42,9 +42,9 @@ extension DriverSweepRule {
 
 extension AudioIOEngine {
     /// G153 (owner, 27 Dec 2026): every one-device tool that sends a sweep or test noise past the crossover asks this
-    /// first, about the channels it is going to drive. A group's route plan asks the rule itself.
+    /// first, about the channels it is going to drive. With a group as well: a tool that plans its own route on the
+    /// selected output does not go through the group's plan.
     func requireSweepableDrivers(_ channels: [UInt32], of plan: LiveNChannelOutputRoutePlan) throws {
-        guard activeOutputGroup == nil else { return }
         let endpoints = channels.compactMap { DriverSweepRule.endpoint(ofChannel: $0, in: plan, outputs: outputDevices) }
         if let refusal = DriverSweepRule.refusal(behind: endpoints, routing: speakerRoutingConfiguration) { throw refusal }
     }

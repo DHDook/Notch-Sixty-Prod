@@ -63,16 +63,16 @@ final class BRIRLiveCaptureEnvironment: BRIRCaptureEnvironment {
             throw BRIRLiveCaptureError.headphoneOutputRequired
         }
         guard abs(output.nominalSampleRate - plan.sampleRate) < 0.5 else { throw BRIRLiveCaptureError.sampleRateChanged }
-        _ = try MeasurementPlaybackPolicy.stopPlaybackIfRunning(calibration.engine)
-        let settings = calibration.microphone.sweepSettings(
-            sampleRate: output.nominalSampleRate, levelDBFS: Self.headphoneSweepLevelDBFS)
-        let program = try RoomCorrectionSweepGenerator().makeProgram(settings: settings)
         let route = LiveNChannelOutputRoutePlan(
             programLayout: .stereo, orderedDeviceUIDs: [output.uid], referenceDeviceUID: output.uid,
             physicalChannelCount: output.outputChannelCount, programPhysicalChannels: [0, 1],
             subwooferPhysicalChannels: [], subwooferCount: 0, bassManagementEnabled: false,
             speakerCalibrations: [:], subwooferCalibrations: [])
-        try calibration.engine.requireSweepableDrivers([UInt32(channel)], of: route)  // E39 S8 (G153)
+        try calibration.engine.requireSweepableDrivers([UInt32(channel)], of: route)  // E39 S8 (G153), before playback stops
+        _ = try MeasurementPlaybackPolicy.stopPlaybackIfRunning(calibration.engine)
+        let settings = calibration.microphone.sweepSettings(
+            sampleRate: output.nominalSampleRate, levelDBFS: Self.headphoneSweepLevelDBFS)
+        let program = try RoomCorrectionSweepGenerator().makeProgram(settings: settings)
         return try await run(
             plan: plan, program: program, sampleRate: output.nominalSampleRate,
             factory: transport(route, [output], program, UInt32(channel)))

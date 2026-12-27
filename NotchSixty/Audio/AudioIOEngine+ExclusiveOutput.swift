@@ -281,7 +281,8 @@ extension AudioIOEngine {
     /// The message after a successful build: nil normally, or why a pending restore still has not happened.
     func exclusiveRestoreMessageAfterRebuild() -> String? {
         // E39 G94: the caller replaces the error line with what is returned, so the gap's note goes in it.
-        let unmuted = takeUnmutedGapNote()
+        let unmuted = takeUnmutedGapNote() ?? recovery.crossoverGap.carriedNote
+        recovery.crossoverGap.carriedNote = nil
         endCrossoverGap()  // E39 S6f (G61): the new session keeps other apps off the device now
         recovery.crossoverGap.built = crossoverFedDeviceUIDs  // E39 G94: what the next teardown must still mute
         defer { recovery.leftMutedUID = nil }  // G98

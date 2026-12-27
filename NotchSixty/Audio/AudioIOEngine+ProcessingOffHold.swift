@@ -123,7 +123,9 @@ extension AudioIOEngine {
     /// feeds drivers through a crossover is muted meanwhile (E39 G61).
     func rebuildingProcessingOffHold<T>(_ body: () throws -> T) rethrows -> T {
         stopForSetupChange(cause: .reconfiguration)
-        defer { if let restart = transport.processingOffRestart { restart() } else { endCrossoverGap() } }
+        defer {
+            if let restart = transport.processingOffRestart { extendCrossoverGap(); restart() } else { endCrossoverGap() }  // G94
+        }
         return try body()
     }
 
