@@ -93,6 +93,30 @@ uint32_t estimate(const Streams &s, double rate, uint32_t block, n60_clock_offse
                                      static_cast<uint32_t>(s.member.size()), rate, latL, latM, block / rate, r);
 }
 
+void testJudge() {
+    n60_clock_offset_judgement j;
+    // Member 3 ms behind the leader in its device, 1 ms satellite path: 4.5 ms measured leaves 0.5 ms unexplained.
+    CHECK(n60_clock_offset_judge(0.0045, 0.001, 0.004, 0.001, 0, 99.0, &j) == N60_CLOCK_OFFSET_JUDGE_NO_BASELINE, "no baseline");
+    CHECK(std::fabs(j.unexplainedSeconds - 0.0005) < 1e-12 && j.movedSeconds == 0.0, "unexplained %.9f", j.unexplainedSeconds);
+    const struct {
+        double moved;
+        uint32_t verdict;
+    } cases[] = {{0.0, N60_CLOCK_OFFSET_JUDGE_OK},       {0.00009, N60_CLOCK_OFFSET_JUDGE_OK},
+                 {0.00011, N60_CLOCK_OFFSET_JUDGE_WARN}, {0.00099, N60_CLOCK_OFFSET_JUDGE_WARN},
+                 {0.00101, N60_CLOCK_OFFSET_JUDGE_STOP}};
+    for (const auto &c : cases) {
+        for (const double sign : {1.0, -1.0}) {
+            n60_clock_offset_judge(0.0005 + sign * c.moved, 0.0, 0.0, 0.0, 1, 0.0005, &j);
+            CHECK(j.verdict == c.verdict && std::fabs(j.movedSeconds - c.moved) < 1e-12, "moved %.6f: verdict %u", sign * c.moved,
+                  j.verdict);
+        }
+    }
+    CHECK(n60_clock_offset_judge(std::nan(""), 0, 0, 0, 0, 0, &j) == N60_CLOCK_OFFSET_JUDGE_BAD_ARGUMENT, "NaN estimate");
+    CHECK(n60_clock_offset_judge(0, 0, 0, 0, 1, std::nan(""), &j) == N60_CLOCK_OFFSET_JUDGE_BAD_ARGUMENT, "NaN baseline");
+    CHECK(n60_clock_offset_judge(0, 0, 0, 0, 0, std::nan(""), &j) == N60_CLOCK_OFFSET_JUDGE_NO_BASELINE, "baseline unread");
+    CHECK(n60_clock_offset_judge(0, 0, 0, 0, 0, 0, nullptr) == N60_CLOCK_OFFSET_JUDGE_BAD_ARGUMENT, "null out");
+}
+
 void testSynthetic() {
     CHECK(n60_clock_abi_version() == N60_CLOCK_ABI_VERSION, "clock version");
     const uint32_t blocks[] = {32, 256, 1024, 4096};
@@ -165,6 +189,17 @@ void testGuards() {
     CHECK(n60_clock_offset_estimate(nullptr, 0, nullptr, 0, rate, 0, 0, 0.005, &rf) == N60_CLOCK_OFFSET_BAD_ARGUMENT, "null stamps");
     CHECK(n60_clock_offset_estimate(s.leader.data(), 20, s.member.data(), 20, 0.0, 0, 0, 0.005, &rf) == N60_CLOCK_OFFSET_BAD_ARGUMENT,
           "zero rate");
+    // The block form gates at one leader block, the same as passing its seconds.
+    n60_clock_offset_result rb;
+    CHECK(n60_clock_offset_estimate_blocks(s.leader.data(), static_cast<uint32_t>(s.leader.size()), s.member.data(),
+                                           static_cast<uint32_t>(s.member.size()), rate, 0.0, 0.0, 256, &rb)
+                  == N60_CLOCK_OFFSET_OK
+              && std::memcmp(&base, &rb, sizeof base) == 0,
+          "block form");
+    CHECK(n60_clock_offset_estimate_blocks(s.leader.data(), 20, s.member.data(), 20, rate, 0, 0, 0, &rb)
+              == N60_CLOCK_OFFSET_BAD_ARGUMENT,
+          "zero block");
+    testJudge();
     // Reported latencies add to the offset: a member 2 ms slower in the device than the leader.
     n60_clock_offset_result rl;
     estimate(s, rate, 256, &rl, 0.001, 0.003);

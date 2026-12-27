@@ -211,10 +211,10 @@ extension AudioIOEngine {
                 ) {
                     recovery.finishRecovery()
                     forceFailedState(error)
-                    if let named = exclusiveSourceRefusalMessage(error, output: output) { setLastError(named) }  // G74
+                    if let named = exclusiveSourceRefusalMessage(error, output: output) { setFailureError(named) }  // G74
                     return
                 }
-                setLastError(exclusiveSourceRefusalMessage(error, output: output)
+                setFailureError(exclusiveSourceRefusalMessage(error, output: output)
                     ?? "Selected output is present but not ready yet: \(error.localizedDescription)")
                 scheduleRecoveryAttempt(
                     generation: generation,
@@ -225,7 +225,7 @@ extension AudioIOEngine {
                 return
             }
         } catch {
-            setLastError(error.localizedDescription)
+            setFailureError(error.localizedDescription)
         }
 
         scheduleRecoveryAttempt(

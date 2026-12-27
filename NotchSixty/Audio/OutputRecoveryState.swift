@@ -25,6 +25,8 @@ final class OutputRecoveryState {
     private(set) var outputBufferPreference: OutputBufferPreference = .auto
     private(set) var outputBufferAppliedFrames: UInt32?
     private(set) var outputBufferNote: String?
+    /// E39 S8 (G13): each follower of an output group, by name, with the size it took or why it took another.
+    var followerBufferNotes: [String] = []
     private(set) var recoveryAttempts: UInt64 = 0
     private(set) var recoverySuccesses: UInt64 = 0
     private(set) var recoveryFailures: UInt64 = 0
@@ -33,7 +35,7 @@ final class OutputRecoveryState {
     @ObservationIgnored private(set) var exclusiveHoldRestores: [String: ExclusiveOutputAccess.ProtectionRestore] = [:]
     /// E39 S6f (G61): devices are muted between two sessions (`AudioIOEngine+CrossoverGapSilence.swift`). `owned`: a change
     /// will start the session again or end the gap itself.
-    @ObservationIgnored var crossoverGap = (active: false, owned: false, generation: UInt64(0))
+    @ObservationIgnored var crossoverGap = CrossoverGap()
     /// E39 S6i (G112): recovery waits for a lost group member with these devices muted (or tried); nil when it does not.
     @ObservationIgnored var groupWait: (treated: Set<AudioDeviceID>, message: String?)?
     /// E39 S8 (G117): each group member's name as last built, for the message once it is gone.
@@ -175,4 +177,20 @@ extension AudioIOEngine {
     var recoverySuccesses: UInt64 { recovery.recoverySuccesses }
     var recoveryFailures: UInt64 { recovery.recoveryFailures }
     var sampleRateChangesHandled: UInt64 { recovery.sampleRateChangesHandled }
+}
+
+/// E39 S6f: the muted gap between two sessions on speakers that need a crossover.
+struct CrossoverGap {
+    var active = false
+    /// A change holds the gap and ends it itself.
+    var owned = false
+    var generation = UInt64(0)
+    /// G94: the crossover-fed devices of the running session, which a change that is already written no longer names.
+    var built: Set<String> = []
+    /// G94: devices of this gap that refused to go silent, to say so when it ends.
+    var exposed: Set<String> = []
+    /// G94: the last note about them that was shown, so a failure right after it keeps it.
+    var shownNote: String?
+    /// G94: the note a failure carried, which the next start that succeeds says again instead of erasing it.
+    var carriedNote: String?
 }

@@ -38,11 +38,12 @@
 extern "C" {
 #endif
 
-#define N60_CLOCK_ABI_VERSION 5u /* v2 (E37 S2): n60_clock_ring_sizing and the n60_satellite object. v3 (E37 S2b): program mode
+#define N60_CLOCK_ABI_VERSION 6u /* v2 (E37 S2): n60_clock_ring_sizing and the n60_satellite object. v3 (E37 S2b): program mode
                                   * (N60_CLOCK_FOLLOW_PROGRAM), satellite status fillFrames and hostTimeInvalidBlocks, ring cap 2^20.
                                   * v4 (E37 S4a): anchored satellite delay (N60_CLOCK_SATELLITE_ANCHORED, two appended config
                                   * fields) and the offset probe player (section 6).
-                                  * v5 (E39 S6a): satellite stamp windows and the presentation-offset estimate (section 7) */
+                                  * v5 (E39 S6a): satellite stamp windows and the presentation-offset estimate (section 7)
+                                  * v6 (E39 S8): the estimate with the leader's block in frames, and the offset judgement */
 
 #define N60_CLOCK_MAX_CHANNELS 40u
 #define N60_CLOCK_DEFAULT_TAPS 96u
@@ -386,6 +387,36 @@ typedef struct n60_clock_offset_result {
 uint32_t n60_clock_offset_estimate(const n60_clock_stamp *leader, uint32_t leaderCount, const n60_clock_stamp *member,
                                    uint32_t memberCount, double nominalRate, double leaderLatencySeconds,
                                    double memberLatencySeconds, double maxStepSeconds, n60_clock_offset_result *out);
+
+/* v6. The same with the scatter gate worked out here: one leader block of `leaderBlockFrames` at `nominalRate`. */
+uint32_t n60_clock_offset_estimate_blocks(const n60_clock_stamp *leader, uint32_t leaderCount, const n60_clock_stamp *member,
+                                          uint32_t memberCount, double nominalRate, double leaderLatencySeconds,
+                                          double memberLatencySeconds, uint32_t leaderBlockFrames,
+                                          n60_clock_offset_result *out);
+
+/* v6 (E39 S8, G17). The judgement of an estimate at a group start. What the reported latencies explain (member minus
+ * leader, plus the satellite path's own) is subtracted; the rest is compared with the baseline stored for the pair.
+ * Off-thread, pure, no allocation. */
+#define N60_CLOCK_OFFSET_WARN_SECONDS 0.0001 /* a move above this warns (Q11) */
+#define N60_CLOCK_OFFSET_STOP_SECONDS 0.001  /* a move above this stops the group (Q11) */
+
+#define N60_CLOCK_OFFSET_JUDGE_OK 0u
+#define N60_CLOCK_OFFSET_JUDGE_WARN 1u
+#define N60_CLOCK_OFFSET_JUDGE_STOP 2u
+#define N60_CLOCK_OFFSET_JUDGE_NO_BASELINE 3u  /* nothing stored: `unexplainedSeconds` is the baseline to store */
+#define N60_CLOCK_OFFSET_JUDGE_BAD_ARGUMENT 4u /* a value is not finite: nothing is judged */
+
+typedef struct n60_clock_offset_judgement {
+    uint32_t structSize; /* sizeof */
+    uint32_t verdict;    /* N60_CLOCK_OFFSET_JUDGE_* */
+    double unexplainedSeconds;
+    double movedSeconds; /* distance from the baseline, 0 without one */
+} n60_clock_offset_judgement;
+
+/* `baselineSeconds` is read only when `hasBaseline` is not 0. Returns the verdict. */
+uint32_t n60_clock_offset_judge(double estimateSeconds, double leaderLatencySeconds, double memberLatencySeconds,
+                                double addedLatencySeconds, uint32_t hasBaseline, double baselineSeconds,
+                                n60_clock_offset_judgement *out);
 /* Any thread. Clears both windows and starts recording (armed != 0), or stops recording (0). Each side notices at its next
  * block. */
 void n60_satellite_stamps_arm(n60_satellite *s, uint32_t armed);

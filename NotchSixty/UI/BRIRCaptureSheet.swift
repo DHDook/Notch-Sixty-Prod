@@ -4,6 +4,7 @@ import SwiftUI
 struct BRIRCaptureSheet: View {
     @ObservedObject var flow: BRIRCaptureFlow
     @ObservedObject var microphone: RoomCorrectionCalibrationController
+    @ObservedObject var profiles: ProductProfileController
     let onSaved: (BinauralProfileReference) -> Void
     let onClose: () -> Void
 
@@ -22,6 +23,8 @@ struct BRIRCaptureSheet: View {
                 Spacer()
                 Text(flow.step.title).foregroundStyle(.secondary)
             }
+            ProductionMeasurementDriverTypeCard(
+                profiles: profiles, measuring: flow.isCapturing, includesOneDevice: true)  // E39 S8 (G153)
             content
             if let problem = flow.problem {
                 Label(problem, systemImage: "exclamationmark.triangle.fill")

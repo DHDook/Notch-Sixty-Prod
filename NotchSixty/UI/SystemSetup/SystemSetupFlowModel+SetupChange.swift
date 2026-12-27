@@ -130,7 +130,7 @@ extension SystemSetupFlowModel {
             throw SpeakerSetupRefusal.highPassLowered(question)
         }
         var confirmed = confirmed
-        if case .crossover = confirmed?.kind {
+        if confirmed?.kind.isCrossover == true {
             if change.droppedCrossover == nil { confirmed = nil }  // nothing is left behind any more
         } else if let confirmed {
             // The answer is for the drop that was shown; another one by now is asked again.
@@ -154,7 +154,7 @@ extension SystemSetupFlowModel {
         }
         let write: SpeakerSetupWrite
         // The crossover answer says nothing about a high-pass or a low-pass: those are still refused.
-        let lowers = confirmed.map { if case .crossover = $0.kind { false } else { true } } ?? false
+        let lowers = confirmed.map { !$0.kind.isCrossover } ?? false
         do { write = try profiles.writeSetup(change.target, lowersHighPass: lowers) } catch {
             earlierSetup = earlier
             flow.choices.confirmedLowering = answered
@@ -237,6 +237,8 @@ extension SystemSetupFlowModel {
             }
         }
         // E38 S53: and the drivers of a group or an active crossover, for the same reason.
+        // G140: a crossover left behind in an earlier run. Only the flag's setup moves the wiring between devices.
+        let forgotten = outputGroupsEnabled ? speakers.earlierCrossover : nil
         if let routing = target.routing.value ?? nil,
            let trimmed = puttingBackByEarRoutingTrims(routing, layout: speakers.arrangement.layout) {
             target.routing = .captured(trimmed)
@@ -248,7 +250,7 @@ extension SystemSetupFlowModel {
         guard !before.isEmpty || !after.isEmpty else {
             return SpeakersChange(
                 target: target, arrangement: speakers.arrangement, endsTrial: false, keepsCorrection: true,
-                droppedCrossover: speakers.droppedCrossover)
+                droppedCrossover: speakers.droppedCrossover ?? forgotten)
         }
         // E39 S6b: a correction stays when it was made for the same devices and lanes, without the bass step's grids.
         let fits = roomOnlyInstall.map { room in
@@ -267,7 +269,7 @@ extension SystemSetupFlowModel {
         }
         return SpeakersChange(
             target: target, arrangement: speakers.arrangement, endsTrial: true, keepsCorrection: keeps,
-            droppedCrossover: speakers.droppedCrossover)
+            droppedCrossover: speakers.droppedCrossover ?? forgotten)
     }
 
     /// Ends a setup change: at once, or after playback has started again.

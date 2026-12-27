@@ -476,6 +476,7 @@ extension ProductProfileController {
             engine.endCrossoverGap()  // a start has ended it already; a change that stays stopped ends it here (G61)
             engine.transport.setupChangeEnded?()
         }
+        if write.failure == nil { engine.extendCrossoverGap() }  // G94: the outputs only the new setup feeds
         do {
             try await startAfterSetup(write)
             return result(of: write)
@@ -514,6 +515,7 @@ extension ProductProfileController {
         guard !startsAgain else { return nil }
         engine.transport.setupChangeRunning = false
         if write.wasHeldSilent, write.stopped, !write.mustStayStopped, let restart = engine.transport.processingOffRestart {
+            engine.extendCrossoverGap()  // G94: the silent session starts later; the restart ends the gap
             restart()
         } else if write.stopped {  // a gap this change did not begin belongs to a restart that still loads
             engine.endCrossoverGap()

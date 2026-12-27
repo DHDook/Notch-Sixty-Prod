@@ -528,6 +528,16 @@ final class SatelliteOutputController {
         return (running, locked)
     }
 
+    /// E39 S8 (G19): how long to wait for `stamps` per side. A stamp takes at least one block, so long buffers need longer
+    /// than the usual 8 s; a quarter more covers a late first block.
+    func offsetStampWaitSeconds(for stamps: UInt32) -> Double {
+        lock.lock()
+        defer { lock.unlock() }
+        let block = entries.filter { $0.state == .running }.map { Double($0.bufferFrames) / max($0.rate, 1) }
+            .reduce(Double(masterBufferFrames) / max(masterRate, 1), max)
+        return max(8, 1.25 * Double(stamps) * block)
+    }
+
     /// True when every running satellite's two windows hold at least `minimum` stamps.
     func offsetStampsHold(_ minimum: UInt32) -> Bool {
         lock.lock()
@@ -548,7 +558,6 @@ final class SatelliteOutputController {
         lock.lock()
         defer { lock.unlock() }
         let leaderLatency = masterTiming?.latencySeconds ?? 0
-        let block = Double(masterBufferFrames) / max(masterRate, 1)
         var out: [SatelliteOffsetEstimate] = []
         for entry in entries where entry.state == .running {
             guard let slot = N60SatelliteTeeSlot(tee, entry.slotIndex), let sat = slot.pointee.satellite else { continue }
@@ -558,8 +567,9 @@ final class SatelliteOutputController {
             var nLeader: UInt32 = 0, nMember: UInt32 = 0
             _ = n60_satellite_stamps_read(sat, &leader, UInt32(capacity), &nLeader, &member, UInt32(capacity), &nMember)
             var result = n60_clock_offset_result()
-            let status = n60_clock_offset_estimate(
-                leader, nLeader, member, nMember, masterRate, leaderLatency, entry.halLatencySeconds ?? 0, block, &result)
+            let status = n60_clock_offset_estimate_blocks(
+                leader, nLeader, member, nMember, masterRate, leaderLatency, entry.halLatencySeconds ?? 0,
+                masterBufferFrames, &result)
             let mapped: SatelliteOffsetEstimate.Status
             switch status {
             case UInt32(N60_CLOCK_OFFSET_OK): mapped = .ok

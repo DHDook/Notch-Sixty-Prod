@@ -58,7 +58,8 @@ extension AudioIOEngine {
             // 2. Record about a second of stamps (more with a long buffer: at least 32 per side).
             let armedUnder = output.armOffsetStamps()
             waited = 0
-            while !Task.isCancelled, !output.offsetStampsHold(32), waited < 8 {
+            let limit = output.offsetStampWaitSeconds(for: 32)
+            while !Task.isCancelled, !output.offsetStampsHold(32), waited < limit {
                 try? await Task.sleep(for: .milliseconds(250))
                 waited += 0.25
             }
@@ -88,7 +89,8 @@ extension AudioIOEngine {
         let members = snapshot.satellites.map { sat in
             OutputGroupOffsetPolicy.Member(
                 uid: sat.uid, name: names[sat.uid] ?? sat.uid, rate: sat.rate, estimate: byUID[sat.uid],
-                expectedSeconds: (sat.halLatencySeconds ?? 0) - (master.halLatencySeconds ?? 0) + sat.addedLatencySeconds)
+                latencySeconds: sat.halLatencySeconds ?? 0, leaderLatencySeconds: master.halLatencySeconds ?? 0,
+                addedLatencySeconds: sat.addedLatencySeconds)
         }
         let table = storedDeviceOffsets
         let evaluation = OutputGroupOffsetPolicy.evaluate(leaderUID: master.uid, leaderRate: master.rate, members: members, table: table)

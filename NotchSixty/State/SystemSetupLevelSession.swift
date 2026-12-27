@@ -83,6 +83,12 @@ final class EngineLevelSessionEnvironment: LevelSessionEnvironment {
                 roleIndex: index, name: role.displayName, physicalChannel: plan.programPhysicalChannels[index],
                 isLFE: role == .lowFrequencyEffects))
         }
+        // E39 S8 (G153): the noise goes straight to these outputs, past the crossover.
+        do { try engine.requireSweepableDrivers(lanes.map(\.physicalChannel), of: plan) }
+        catch OutputGroupMeasurementIssue.activeSpeaker(let name) {
+            throw MeasurementLevelSessionError.routeUnavailable(
+                "\(name) has separate driver outputs, which this noise would reach without the crossover. Start playback, then play it through the crossover.")
+        }
         return LevelSessionRequest(
             routePlan: plan, outputs: engine.outputDevices, input: input,
             inputChannel: microphone.selectedInputChannelIndex, sampleRate: output.nominalSampleRate, lanes: lanes)

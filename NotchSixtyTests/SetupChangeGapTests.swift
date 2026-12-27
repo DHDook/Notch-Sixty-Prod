@@ -265,6 +265,102 @@ final class SetupChangeGapTests: XCTestCase {
         try JSONSerialization.data(withJSONObject: archive).write(to: store)
     }
 
+    // MARK: G94, restarts that begin later
+
+    /// The old settings feed no crossover, so nothing is muted at the teardown; what the new ones feed is muted before the
+    /// restart is asked for.
+    func testARestartMutesWhatOnlyTheNewSettingsFeed() throws {
+        flags.setEnabled(false, for: .multiDAC)
+        let passive = try XCTUnwrap(SpeakerRoutingTemplate.mainsPlusSub.build(
+            mains: [.init(lane: 0, name: "Left", endpoints: [Self.ep("dac", 0)]),
+                    .init(lane: 1, name: "Right", endpoints: [Self.ep("dac", 1)])],
+            crossoverHz: []))
+        XCTAssertTrue(ActiveSpeakerFailsafe.crossoverDeviceUIDs(passive).isEmpty)
+
+        // A system switch.
+        let app = try playingActive(passive)
+        let one = try XCTUnwrap(app.profiles.selectedSystemProfileID)
+        app.engine.stop()
+        _ = app.profiles.saveCurrentSystemProfile(named: "Active")
+        let other = try XCTUnwrap(app.profiles.selectedSystemProfileID)
+        try app.profiles.replaceSelectedSystemSpeakerRouting(Self.active)
+        XCTAssertEqual(app.profiles.selectSystemProfile(one), .applied)
+        try app.engine.start()
+        XCTAssertFalse(app.volume.isSilent(70))
+        var silent: [Bool] = []
+        app.engine.transport.setupChangeRestart = { silent.append(app.volume.isSilent(70)) }
+        XCTAssertEqual(app.profiles.selectSystemProfile(other), .applied)
+        XCTAssertEqual(silent, [true], "system switch")
+        try app.engine.start()
+        XCTAssertFalse(app.volume.isSilent(70))
+        app.engine.transport.setupChangeRestart = nil
+
+        // The silent rebuild of a processing-off hold.
+        let held = try playingActive(passive)
+        silent = []
+        held.engine.transport.processingOffRestart = { silent.append(held.volume.isSilent(70)) }
+        held.engine.rebuildingProcessingOffHold { held.engine.restoreSpeakerRoutingConfiguration(Self.active) }
+        XCTAssertEqual(silent, [true], "processing off")
+        held.engine.endCrossoverGap()
+        held.engine.transport.processingOffRestart = nil
+
+        // A change made while held silent, which has nothing to start but the silent session.
+        let changed = try playingActive(passive)
+        silent = []
+        changed.engine.transport.setProcessingOffHold(true)
+        changed.engine.transport.processingOffRestart = { silent.append(changed.volume.isSilent(70)) }
+        let write = try changed.profiles.writeSetup(Self.change { $0.routing = .captured(Self.active) })
+        XCTAssertNotNil(changed.profiles.finishSetupIfNothingToStart(write))
+        XCTAssertEqual(silent, [true], "setup change while held")
+        changed.engine.endCrossoverGap()
+        changed.engine.transport.setProcessingOffHold(false)
+        changed.engine.transport.processingOffRestart = nil
+
+        // A followed output that feeds drivers.
+        let followed = try playingActive(passive)
+        silent = []
+        followed.engine.transport.buildTransportInterceptorForTesting = { _ in silent.append(followed.volume.isSilent(71)) }
+        try followed.engine.switchFollowedOutput(to: "other", resume: true) {
+            followed.engine.restoreSpeakerRoutingConfiguration(Self.twoWay(on: "other"))
+        }
+        XCTAssertEqual(silent.first, true, "follow output")
+        XCTAssertFalse(followed.volume.isSilent(71))
+    }
+
+    /// G94: the reason a start failed does not replace the note that a device could not be muted.
+    func testAFailedStartKeepsTheNoteThatADeviceCouldNotBeMuted() throws {
+        for noteShownByTheTeardown in [false, true] {
+            let volume = Volume()
+            if !noteShownByTheTeardown {
+                volume.hasMute = false
+                volume.loudest = [70: 0.9]
+            }
+            let app = try playingActive(on: volume)
+            app.engine.stop(cause: .reconfiguration)
+            // With a mute control the gap is open, so the failed start's teardown ends it and says the note itself.
+            if noteShownByTheTeardown { app.engine.recovery.crossoverGap.exposed = ["dac"] }
+            let build = app.engine.transport.buildTransportInterceptorForTesting
+            app.engine.transport.buildTransportInterceptorForTesting = { _ in throw Injected() }
+            XCTAssertThrowsError(try app.engine.start())
+            var message = app.engine.lastErrorDescription ?? "no message"
+            XCTAssertTrue(message.contains("dac could not be muted"), message)
+            XCTAssertTrue(message.contains(Injected().localizedDescription), message)
+            // The next start succeeds: the note is still said, and only that once.
+            app.engine.transport.buildTransportInterceptorForTesting = build
+            app.engine.stop()  // out of the failed state, as Start does
+            try app.engine.start()
+            XCTAssertEqual(app.engine.lifecycleState, .running)
+            message = app.engine.lastErrorDescription ?? "no message"
+            XCTAssertTrue(message.contains("dac could not be muted"), message)
+            XCTAssertFalse(message.contains(Injected().localizedDescription), message)
+            app.engine.stop()
+            app.volume.hasMute = true
+            app.volume.loudest = [:]
+            try app.engine.start()
+            XCTAssertNil(app.engine.lastErrorDescription)
+        }
+    }
+
     // MARK: G61, the gap between two sessions
 
     func testADeviceFedByACrossoverIsMutedFromTheOldSessionToTheNextOne() async throws {
@@ -288,6 +384,20 @@ final class SetupChangeGapTests: XCTestCase {
             XCTAssertEqual(app.volume.levels[70], 0.4)
             XCTAssertTrue(app.engine.recovery.exclusiveHoldRestores.isEmpty)
         }
+    }
+
+    /// G94: a device that cannot be muted stays as it is, and the end of the gap says so.
+    func testADeviceThatCannotBeMutedIsNamedAfterTheGap() async throws {
+        let volume = Volume()
+        volume.hasMute = false
+        volume.loudest = [70: 0.9]  // different channel levels: the level is left alone as well
+        let app = try playingActive(on: volume)
+        installStart(app)
+        let result = await app.profiles.commit(Self.toGroup)
+        XCTAssertEqual(result.outcome, .committed)
+        XCTAssertTrue(app.engine.lastErrorDescription?.contains("dac could not be muted") == true,
+                      app.engine.lastErrorDescription ?? "no message")
+        XCTAssertTrue(volume.levelsWritten.isEmpty)
     }
 
     func testTheGapEndsWhenTheChangeGivesUpOrTheUserStops() async throws {
@@ -381,6 +491,20 @@ final class SetupChangeGapTests: XCTestCase {
         // No crossover, no mute.
         app.engine.transport.setSpeakerRoutingConfiguration(nil)
         XCTAssertNil(app.engine.crossoverGapMute(cause: .reconfiguration))
+    }
+
+    /// G94: every successful build notes what it feeds through a crossover, so a later change still mutes that device
+    /// when the new settings no longer name it.
+    func testARebuildNotesTheCrossoverDevicesForTheNextTeardownAtEveryRate() throws {
+        let app = try playingActive()
+        for rate in [44_100.0, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000] {
+            app.engine.recovery.crossoverGap.built = []
+            XCTAssertNil(app.engine.exclusiveRestoreMessageAfterRebuild(), "\(rate)")
+            XCTAssertEqual(app.engine.recovery.crossoverGap.built, ["dac"], "\(rate)")
+        }
+        app.engine.transport.setSpeakerRoutingConfiguration(nil)
+        app.engine.tearDownTransport(fadeOut: true, cause: .reconfiguration)
+        XCTAssertTrue(app.volume.isSilent(70), "the device the old session fed is muted still")
     }
 
     func testTheUsersOwnMuteAndVolumeSurviveTheGap() async throws {
@@ -493,6 +617,25 @@ final class SetupChangeGapTests: XCTestCase {
             XCTAssertFalse(app.volume.muted.contains(70), "mute control: \(hasMute)")
             XCTAssertEqual(app.volume.levels[70], 0.4)
             XCTAssertTrue(app.engine.recovery.exclusiveHoldRestores.isEmpty)
+        }
+    }
+
+    /// E39 S8 (G99): a hold's mute or lowered volume that the device shows only later is still recorded and put back.
+    func testAHoldRecordsAMuteThatTheDeviceShowsLate() {
+        for hasMute in [true, false] {
+            let volume = Volume()
+            volume.hasMute = hasMute
+            volume.levels[70] = 0.4
+            volume.late = true
+            let (outcome, restore) = ExclusiveOutputAccess.protect(
+                deviceID: 70, uid: "dac", controller: volume, keepsLateWrites: true)
+            XCTAssertEqual(outcome, .refused, "nothing shows yet")
+            volume.land()
+            XCTAssertTrue(volume.isSilent(70), "mute control: \(hasMute)")
+            guard let restore else { XCTFail("no record, mute control: \(hasMute)"); continue }
+            XCTAssertTrue(ExclusiveOutputAccess.restore(restore, deviceID: 70, controller: volume))
+            XCTAssertFalse(volume.muted.contains(70), "mute control: \(hasMute)")
+            XCTAssertEqual(volume.levels[70], 0.4, "mute control: \(hasMute)")
         }
     }
 

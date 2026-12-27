@@ -111,7 +111,10 @@ extension AudioIOEngine {
         if processingOffHoldBuilt { return try rebuildingProcessingOffHold(body) }
         transport.noteUserStop()
         stopForSetupChange(cause: .stop)
-        defer { if let restart = transport.setupChangeRestart { restart() } else { endCrossoverGap() } }
+        defer {
+            // E39 G94: the restart starts later, so what only the new setup feeds is muted now.
+            if let restart = transport.setupChangeRestart { extendCrossoverGap(); restart() } else { endCrossoverGap() }
+        }
         return try body()
     }
 }

@@ -45,6 +45,8 @@ struct SystemSetupLevelsByEarStep: View {
             Text("Levels by ear (optional)").font(DesignType.sectionTitle.font)
             Text("Play a quiet tone on each speaker and nudge a speaker's trim until they sound equally loud from your seat. The tone stays between \(Int(SystemSetupLevelPlan.byEarFloorDB)) and \(Int(SystemSetupLevelPlan.ceilingDB)) \(SystemSetupTerm.dBFS.technicalName). Skip this if you would rather not.")
                 .font(DesignType.label.font).foregroundStyle(.secondary)
+            ProductionMeasurementDriverTypeCard(  // E39 S8 (G153): with playback idle the tone refuses a driver nobody named
+                profiles: model.profiles, measuring: model.noiseIsPlaying, includesOneDevice: true)
             if let reference = trims.first {
                 Text("Compare each speaker with \(reference.role.displayName). Trims turn a speaker down: when one sounds quieter, lower the louder ones to match it.")
                     .font(DesignType.label.font).foregroundStyle(.secondary)

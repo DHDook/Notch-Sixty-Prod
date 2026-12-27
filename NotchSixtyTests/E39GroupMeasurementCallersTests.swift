@@ -1341,6 +1341,146 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
         }
     }
 
+    /// G153: the level noise and multichannel calibration go straight to the outputs too, so they ask the same rule.
+    func testTheOtherOneDeviceToolsRefuseAnUnnamedOrTweeterDriver() throws {
+        for flag in [true, false] {
+            flags.setEnabled(flag, for: .multiDAC)
+            let rig = try OfflineSetupRig(rate: 48_000, seats: 1)
+            defer { rig.tearDown() }
+            rig.model.outputGroupsEnabled = flag
+            rig.chooseTwoPointOneThroughWizard()
+            var left = try speaker(.twoWay, .left, [ep(Self.first, 0), ep(Self.first, 3)])
+            left.ways[0].roleInferred = true
+            let right = try speaker(.fullRange, .right, [ep(Self.first, 1)])
+            try rig.profiles.replaceSelectedSystemSpeakerRouting(SpeakerRoutingConfiguration(speakers: [
+                left, right, speaker(.subwoofer, .sub, [ep(Self.first, 2)]),
+            ]))
+            let microphone = RoomCorrectionCalibrationController(
+                engine: rig.engine,
+                inputCatalog: Inputs([AudioInputDevice(
+                    deviceID: 3, uid: "mic", name: "UMIK", nominalSampleRate: 48_000,
+                    availableSampleRateRanges: [.init(minimum: 44_100, maximum: 384_000)])]),
+                permissionClient: OfflinePermission(status: .authorized))
+            microphone.prepareForUse()
+            _ = try microphone.refreshInputDevices()
+            microphone.selectInput(uid: "mic")
+            let level = EngineLevelSessionEnvironment(engine: rig.engine, profiles: rig.profiles, microphone: microphone)
+            XCTAssertThrowsError(try level.makeRequest(), "flag \(flag)") {
+                XCTAssertTrue($0.localizedDescription.contains("The driver type of \(left.name)"), "\($0)")
+            }
+            try rig.profiles.nameDriver(try XCTUnwrap(rig.profiles.labUnnamedDrivers.first), as: .woofer)
+            XCTAssertNoThrow(try level.makeRequest(), "flag \(flag): named woofers and full-range speakers take the noise")
+            let named = try XCTUnwrap(rig.engine.speakerRoutingConfiguration)
+            var tweeter = named
+            tweeter.speakers[0].ways[0].role = .tweeter
+            rig.engine.restoreSpeakerRoutingConfiguration(tweeter)
+            XCTAssertThrowsError(try level.makeRequest(), "flag \(flag)") {
+                XCTAssertTrue($0.localizedDescription.contains("through the crossover"), "\($0)")
+            }
+        }
+    }
+
+    private final class Swept { var channels: [UInt32] = [] }
+
+    private func brir(_ rig: OfflineSetupRig, _ swept: Swept) -> BRIRLiveCaptureEnvironment {
+        BRIRLiveCaptureEnvironment(
+            calibration: rig.calibration,
+            store: BinauralProfileAssetStore(rootURL: rig.root.appendingPathComponent("brir")),
+            transport: { _, _, _, channel in
+                swept.channels.append(channel)
+                return Self.noPass()
+            })
+    }
+
+    private nonisolated static func noPass() -> sending MultiMicTransportFactory {
+        { _, _ in throw CocoaError(.featureUnsupported) }
+    }
+
+    private func brirPlan(rate: Double) -> BRIRCapturePlan {
+        let ear = AudioInputDevice(
+            deviceID: 3, uid: OfflineSetupRig.inputUID, name: "Ears", nominalSampleRate: rate,
+            availableSampleRateRanges: [.init(minimum: 44_100, maximum: 384_000)])
+        return BRIRCapturePlan(
+            speakers: [.frontLeft, .frontRight], sampleRate: rate, tapCount: 4_096,
+            leftEar: MeasurementSeat(device: ear, channelIndex: 0), rightEar: MeasurementSeat(device: ear, channelIndex: 1))
+    }
+
+    /// G153: every tool that sweeps a speaker, refused on one device before anything plays.
+    func testEveryOneDeviceSweepToolRefusesAnUnnamedDriver() async throws {
+        flags.setEnabled(false, for: .multiDAC)
+        let rig = try OfflineSetupRig(rate: 48_000, seats: 1)
+        defer { rig.tearDown() }
+        rig.model.outputGroupsEnabled = false
+        rig.chooseTwoPointOneThroughWizard()
+        var left = try speaker(.twoWay, .left, [ep(Self.first, 0), ep(Self.first, 3)])
+        left.ways[0].roleInferred = true
+        let right = try speaker(.fullRange, .right, [ep(Self.first, 1)])
+        try rig.profiles.replaceSelectedSystemSpeakerRouting(SpeakerRoutingConfiguration(speakers: [
+            left, right, speaker(.subwoofer, .sub, [ep(Self.first, 2)]),
+        ]))
+        let wanted = "The driver type of \(left.name)"
+        func refused(_ label: String, _ body: () throws -> Void) {
+            XCTAssertThrowsError(try body(), label) {
+                XCTAssertTrue($0.localizedDescription.contains(wanted), "\(label): \($0)")
+            }
+        }
+
+        refused("multichannel") { _ = try rig.calibration.prepareSeatPass(for: .speaker(.frontLeft)) }
+        refused("way measurer") { _ = try rig.calibration.prepareWayPass(wayID: left.ways[0].id) }
+
+        let swept = Swept(), environment = brir(rig, swept), plan = brirPlan(rate: 48_000)
+        do {
+            _ = try await environment.speakerPass(plan: plan, step: BRIRCaptureStep(role: .frontLeft, headYawDegrees: 0))
+            XCTFail("BRIR speaker pass")
+        } catch { XCTAssertTrue(error.localizedDescription.contains(wanted), "BRIR speaker: \(error)") }
+        do {
+            _ = try await environment.headphonePass(plan: plan, channel: 0)
+            XCTFail("BRIR headphone pass")
+        } catch { XCTAssertTrue(error.localizedDescription.contains(wanted), "BRIR headphone: \(error)") }
+        XCTAssertTrue(swept.channels.isEmpty, "nothing was played")
+
+        var played: [UInt32] = []
+        let optimizer = SpeakerOptimizerMeasurementController(
+            engine: rig.engine, profiles: rig.profiles, microphone: rig.microphone,
+            store: SpeakerOptimizerMeasurementSetStore(rootDirectory: rig.root.appendingPathComponent("optimizer")),
+            transportFactory: { _, _, _, _, _, channel in
+                MainActor.assumeIsolated { played.append(channel) }
+                throw CocoaError(.featureUnsupported)
+            })
+        try optimizer.startOrResumeBaselineSession(positions: [MultichannelCalibrationSeat(name: "Seat")])
+        refused("optimizer") { try optimizer.beginNextMeasurement() }
+        XCTAssertTrue(played.isEmpty, "\(played)")
+
+        let log = PassLog(), (survey, _) = try survey(rig, log: log, latency: nil)
+        survey.measureSubPath()
+        XCTAssertTrue(survey.message.contains(wanted), survey.message)
+        XCTAssertEqual(survey.activity, .idle)
+        XCTAssertTrue(log.passes.isEmpty)
+    }
+
+    /// G153: the headphone pass plans its own route on the selected output, so a group leader's drivers are asked there.
+    func testTheBRIRHeadphonePassAsksTheDriverRuleWithAGroupToo() async throws {
+        let rig = try setupRig(rate: 48_000)
+        defer { rig.tearDown() }
+        walkToMeasure(rig)
+        var routing = try XCTUnwrap(rig.engine.speakerRoutingConfiguration)
+        routing.speakers[0].ways[0].role = .tweeter
+        rig.engine.restoreSpeakerRoutingConfiguration(routing)
+        XCTAssertNotNil(rig.engine.activeOutputGroup)
+        let swept = Swept(), environment = brir(rig, swept), plan = brirPlan(rate: 48_000)
+        do {
+            _ = try await environment.headphonePass(plan: plan, channel: 0)
+            XCTFail("a named tweeter on the leader")
+        } catch {
+            XCTAssertEqual(
+                error.localizedDescription,
+                OutputGroupMeasurementIssue.activeSpeaker(routing.speakers[0].name).localizedDescription)
+        }
+        XCTAssertTrue(swept.channels.isEmpty)
+        _ = try? await environment.headphonePass(plan: plan, channel: 1)
+        XCTAssertEqual(swept.channels, [1], "the other output drives a full-range speaker")
+    }
+
     /// The rule itself: only the outputs swept, never a driver named as a tweeter or midrange.
     func testTheSweepRuleLooksOnlyAtTheOutputsSwept() throws {
         var left = try speaker(.twoWay, .left, [ep(Self.first, 0), ep(Self.first, 3)])

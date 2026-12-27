@@ -146,6 +146,7 @@ extension AudioIOEngine {
         // A device the app volume is already playing on owes what plays now, another one what the group left.
         let owed = members == nil ? masterVolume.owedGroupVolume[output.uid] : nil
         let carried = owed.map { masterVolumeSynchronizedOutputUID == output.uid ? masterVolumeConfiguration : $0 }
+        let joining = owedByJoiningMembers(members)  // G150, read before the group takes the members over
         var keepsAppVolume = false
         if carried != nil, let carried, device.capabilities.controlMode == .device || device.capabilities.usesDeviceMute {
             if let taken = handingVolumeToDevice(carried, device: device, output: output) {
@@ -217,13 +218,22 @@ extension AudioIOEngine {
             updated.level = ceiling
             lowered = true  // stored too: the volume goes back under it, so a relaunch must not start higher
         }
+        if let joining, updated.level > joining.level || (joining.muted && !updated.muted) {
+            updated.level = min(updated.level, joining.level)
+            updated.muted = updated.muted || joining.muted
+            lowered = true
+        }
 
         let oldGain = masterVolumeConfiguration.softwareGain(for: previousCapabilities)
         let newGain = updated.softwareGain(for: snapshot.capabilities)
-        if let session = transportSession, abs(oldGain - newGain) > 0.000_001 {
-            try publishStereoGraph(to: session, masterGainLinear: newGain)
-        }
         let rises = newGain > oldGain
+        if let session = transportSession, abs(oldGain - newGain) > 0.000_001 {
+            do { try publishStereoGraph(to: session, masterGainLinear: newGain) } catch {
+                // A lower level is kept for the next build: what the joining members were owed is already taken over.
+                if !rises { masterVolume.setConfiguration(updated) }
+                throw error
+            }
+        }
         if !rises { setWideOutputGain(newGain, from: oldGain) }
         masterVolume.setConfiguration(updated)
         if rises, transportSession == nil {

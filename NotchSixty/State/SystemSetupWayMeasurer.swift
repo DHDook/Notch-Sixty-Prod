@@ -42,7 +42,7 @@ extension MultichannelCalibrationController {
             wayID: wayID, routing: routing,
             environment: SpeakerMeasurementLabRoutedWayEnvironment(
                 availableOutputs: engine.outputDevices, sampleRate: output.nominalSampleRate, selectedOutputUID: referenceUID,
-                isOutputGroup: measuresOutputGroup),
+                isOutputGroup: measuresOutputGroup, requiresNamedDrivers: true),  // E39 S8 (G153)
             sweep: settings)
         // Last: a driver that must not be swept is refused while playback still runs.
         setPlaybackNotice(try MeasurementPlaybackPolicy.stopPlaybackIfRunning(engine))

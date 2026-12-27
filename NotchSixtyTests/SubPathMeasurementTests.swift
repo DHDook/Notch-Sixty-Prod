@@ -35,6 +35,18 @@ final class SubPathMeasurementTests: XCTestCase {
         XCTAssertFalse(classA(layout: .fiveOne, channels: 6).isTwoMainsOneSub, "5.1 is not v1")
     }
 
+    /// E39 S8 (G120): the sub may be on another device of the group; every member's channels count.
+    func testShapeCountsTheChannelsOfEveryDeviceOfAGroup() {
+        var arrangement = classA()
+        let member = { (uid: String, channels: Int) in
+            OutputGroupMember(deviceUID: uid, detectedChannelCount: 2, channelsInUse: channels)
+        }
+        arrangement.outputs.group = OutputGroup(members: [member("out", 2), member("sub", 1)], leaderUID: "out")
+        XCTAssertTrue(arrangement.isTwoMainsOneSub)
+        arrangement.outputs.group = OutputGroup(members: [member("out", 2)], leaderUID: "out")
+        XCTAssertFalse(arrangement.isTwoMainsOneSub, "no output is left for the sub")
+    }
+
     func testClassARefusalIsUnchangedWithTheFlagOffAndLiftedForTheV1ShapeOnly() {
         let a = classA()
         guard case .refused(let off) = TwoChannelAncEligibility.evaluate(

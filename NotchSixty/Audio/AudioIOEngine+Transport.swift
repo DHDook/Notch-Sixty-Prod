@@ -41,7 +41,7 @@ extension AudioIOEngine {
                 if holdIfExclusiveAccessRefused(error, output: output) { return }
             }
             forceFailedState(error)
-            if let named = exclusiveSourceRefusalMessage(error, output: output) { setLastError(named) }  // G74
+            if let named = exclusiveSourceRefusalMessage(error, output: output) { setFailureError(named) }  // G74
             throw error
         }
     }
@@ -726,7 +726,7 @@ extension AudioIOEngine {
     }
 
     func forceFailedState(_ error: Error) {
-        setLastError(error.localizedDescription)
+        setFailureError(error.localizedDescription)
         if AudioLifecycleStateMachine.canTransition(from: lifecycle.state, to: .failed) {
             try? setLifecycle(.failed)  // runs the G73 restore when leaving the exclusive hold
         }

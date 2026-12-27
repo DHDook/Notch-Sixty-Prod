@@ -26,6 +26,8 @@ struct SystemSetupMicrophoneStep: View {
                 onSelect: { model.selectMicrophone(uid: $0) })
             calibrationFile
             Divider()
+            ProductionMeasurementDriverTypeCard(  // E39 S8 (G153): the noise refuses a driver nobody named
+                profiles: model.profiles, measuring: model.noiseIsPlaying, includesOneDevice: true)
             Text("Set the level").font(DesignType.sectionTitle.font)
             Text("Set each channel on its own, then use All channels as a combined check (the bass-only channel is left out unless you choose the including mode). The test noise starts very quietly at \(Int(SystemSetupLevelPlan.startLevelDB)) \(SystemSetupTerm.dBFS.technicalName). \(Self.levelInstruction(calibrated: model.levelReadsLoudness)) It never goes above \(Int(SystemSetupLevelPlan.ceilingDB)) \(SystemSetupTerm.dBFS.technicalName).")
                 .font(DesignType.label.font).foregroundStyle(.secondary)

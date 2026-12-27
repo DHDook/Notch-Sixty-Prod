@@ -475,3 +475,36 @@ extern "C" uint32_t n60_clock_offset_estimate(const n60_clock_stamp *leader, uin
     out->status = N60_CLOCK_OFFSET_OK;
     return out->status;
 }
+
+extern "C" uint32_t n60_clock_offset_estimate_blocks(const n60_clock_stamp *leader, uint32_t leaderCount,
+                                                     const n60_clock_stamp *member, uint32_t memberCount, double nominalRate,
+                                                     double leaderLatencySeconds, double memberLatencySeconds,
+                                                     uint32_t leaderBlockFrames, n60_clock_offset_result *out) {
+    // A zero block or rate gives a gate the estimate refuses as a bad argument.
+    const double step = finitePositive(nominalRate) ? leaderBlockFrames / nominalRate : 0.0;
+    return n60_clock_offset_estimate(leader, leaderCount, member, memberCount, nominalRate, leaderLatencySeconds,
+                                     memberLatencySeconds, step, out);
+}
+
+extern "C" uint32_t n60_clock_offset_judge(double estimateSeconds, double leaderLatencySeconds, double memberLatencySeconds,
+                                           double addedLatencySeconds, uint32_t hasBaseline, double baselineSeconds,
+                                           n60_clock_offset_judgement *out) {
+    if (out == nullptr) return N60_CLOCK_OFFSET_JUDGE_BAD_ARGUMENT;
+    *out = n60_clock_offset_judgement{};
+    out->structSize = sizeof(n60_clock_offset_judgement);
+    const double unexplained = estimateSeconds - (memberLatencySeconds - leaderLatencySeconds + addedLatencySeconds);
+    if (!std::isfinite(unexplained) || (hasBaseline != 0u && !std::isfinite(baselineSeconds))) {
+        out->verdict = N60_CLOCK_OFFSET_JUDGE_BAD_ARGUMENT;
+        return out->verdict;
+    }
+    out->unexplainedSeconds = unexplained;
+    if (hasBaseline == 0u) {
+        out->verdict = N60_CLOCK_OFFSET_JUDGE_NO_BASELINE;
+        return out->verdict;
+    }
+    out->movedSeconds = std::fabs(unexplained - baselineSeconds);
+    out->verdict = out->movedSeconds > N60_CLOCK_OFFSET_STOP_SECONDS   ? N60_CLOCK_OFFSET_JUDGE_STOP
+                   : out->movedSeconds > N60_CLOCK_OFFSET_WARN_SECONDS ? N60_CLOCK_OFFSET_JUDGE_WARN
+                                                                       : N60_CLOCK_OFFSET_JUDGE_OK;
+    return out->verdict;
+}

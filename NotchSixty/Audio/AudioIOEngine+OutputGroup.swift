@@ -134,10 +134,18 @@ extension AudioIOEngine {
             running.append(device.runningAt(rate))
             recovery.groupMemberNames[device.uid] = device.name
         }
+        var notes: [String] = []
         for follower in running.dropFirst() {
             applyLowLatencyOutputProfile(to: follower)
             applyUserOutputBuffer(to: follower)
+            // G13: each follower's applied size, and why it differs, is shown under the leader's.
+            if let note = recovery.outputBufferNote {
+                notes.append("\(follower.name): \(note)")
+            } else if let frames = recovery.outputBufferAppliedFrames {
+                notes.append("\(follower.name) uses \(frames) frames.")
+            }
         }
+        recovery.followerBufferNotes = notes
         return running.first ?? output
     }
 
