@@ -18,10 +18,12 @@ enum SpeakerSetupTargets {
     /// output, everything else they play with (`PlayedLevels`). `earlier` is the setup from before a Full setup run.
     /// `chosenOutput` is the one device to play on when there is no group; without it a page's edit of a single device keeps
     /// the selected output and its routing as they are. `played`: what the run played before, newest first.
+    /// `followsSpeakers` (G170): a moved speaker keeps its delay and polarity, when the new setup still plays on a device
+    /// that plays now. The Dashboard's choice of another output passes false.
     static func speakers(
         _ arrangement: SystemArrangement, base: PlaybackSystemState, topologyPreset: SystemSetupTopologyPreset,
         chosenOutput: String?, earlier: SpeakerSetupState? = nil, played: [SpeakerSetupState] = [],
-        engine: AudioIOEngine, profiles: ProductProfileController
+        followsSpeakers: Bool = true, engine: AudioIOEngine, profiles: ProductProfileController
     ) throws -> Speakers {
         var arrangement = arrangement
         let group: OutputGroup? = arrangement.outputs.group.isSingleDevice ? nil : arrangement.outputs.group
@@ -31,7 +33,11 @@ enum SpeakerSetupTargets {
         let staysPut = group == nil && !leavesGroup && chosenOutput == nil
         let device = group?.leaderUID ?? chosenOutput ?? (staysPut ? selected : arrangement.outputs.deviceUID)
         let names = Dictionary(engine.outputDevices.map { ($0.uid, $0.name) }, uniquingKeysWith: { first, _ in first })
-        let levels = PlayedLevels(now: live, before: earlier, played: played, deviceNames: names)
+        let playing = (live.group.value ?? nil)?.deviceUIDs ?? [selected].compactMap { $0 }
+        let sharesADevice = !Set(group?.deviceUIDs ?? [device].compactMap { $0 }).isDisjoint(with: playing)
+        let levels = PlayedLevels(
+            now: live, before: earlier, played: played, deviceNames: names,
+            followsSpeakers: followsSpeakers && sharesADevice)
         let layout = arrangement.layout
         let liveRouting = live.routing.value ?? nil
 

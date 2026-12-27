@@ -8,7 +8,8 @@ import Foundation
 /// - A speaker that stays on its output keeps everything it plays with.
 /// - One that goes back to its output from before the run has its earlier values, but not a higher trim than now.
 /// - Any other gets the lowest trim of the speaker and of the output, and never a boost. One of the two that does not play
-///   now counts with its trim from before the run.
+///   now counts with its trim from before the run. In a stored arrangement (`followsSpeakers`, G170) it keeps the
+///   speaker's own delay and polarity, never those of another speaker's output.
 ///
 /// The limiter and the power limit that protect a driver go the same way, the strictest one winning (E39 S6h, G110). A
 /// speaker with one output that stays where it is keeps that whole way: its filters, EQ and FIR as well. One that moves
@@ -61,12 +62,14 @@ struct PlayedLevels {
     private let now: [Output]
     private let before: [Output]
     private let deviceNames: [String: String]
+    private let followsSpeakers: Bool
 
     /// `played`: what this run played before, newest first. A speaker that was aligned in the run and switched off since
-    /// counts with its aligned level, not with the one from before the run (G110).
+    /// counts with its aligned level, not with the one from before the run (G110). `followsSpeakers`: the speakers are
+    /// compiled from an arrangement on a device that plays now, so a moved one is the same physical speaker.
     init(
         now: SpeakerSetupState, before: SpeakerSetupState?, played: [SpeakerSetupState] = [],
-        deviceNames: [String: String] = [:]
+        deviceNames: [String: String] = [:], followsSpeakers: Bool = false
     ) {
         self.now = Self.outputs(of: now)
         var earlier: [Output] = []
@@ -78,6 +81,7 @@ struct PlayedLevels {
         }
         self.before = earlier
         self.deviceNames = deviceNames
+        self.followsSpeakers = followsSpeakers
     }
 
     /// The speaker each lane of a routing plays: its own layout's, or an enabled profile's, as the graph numbers them (S6c,
@@ -137,7 +141,37 @@ struct PlayedLevels {
         return before.filter { (!speakerPlays && $0.source == source) || (!outputPlays && $0.endpoint == endpoint) }
     }
 
-    private func kept(_ source: Source, at endpoint: PhysicalOutputEndpoint, compiled: Level) -> Kept {
+    /// The delay and polarity a speaker takes to another output: those of its way `index` of `count`, as it plays now or,
+    /// when it is off, played last. nil when it is new, or has other ways. `compiled`: every source of the new setup.
+    /// Subwoofers are numbered by their place in the list, so when the new setup has fewer, a number says nothing about
+    /// which one it is and only the output does.
+    private func carried(
+        _ source: Source, to endpoint: PhysicalOutputEndpoint, index: Int, count: Int, compiled: [Source]
+    ) -> Level? {
+        guard followsSpeakers else { return nil }
+        var own = now.filter { $0.source == source }
+        if case .sub = source {
+            let playing = now.contains { Self.subNumber($0.source) != nil } ? now : before
+            let subs = playing.filter { Self.subNumber($0.source) != nil }
+            if Set(compiled.compactMap(Self.subNumber)).count < Set(subs.compactMap { Self.subNumber($0.source) }).count {
+                return subs.first { $0.endpoint == endpoint }?.level
+            }
+            own = subs.filter { $0.source == source }
+        } else if own.isEmpty {
+            own = before.filter { $0.source == source }
+        }
+        own.sort { $0.index < $1.index }
+        return own.count == count ? own[index].level : nil
+    }
+
+    private static func subNumber(_ source: Source) -> Int? {
+        if case .sub(let number) = source { return number }
+        return nil
+    }
+
+    private func kept(
+        _ source: Source, at endpoint: PhysicalOutputEndpoint, compiled: Level, carried: Level?
+    ) -> Kept {
         if let same = now.first(where: { $0.source == source && $0.endpoint == endpoint }) { return Kept(level: same.level) }
         let playing = now.filter { $0.source == source || $0.endpoint == endpoint }.map(\.level.trimDB)
         if let same = before.first(where: { $0.source == source && $0.endpoint == endpoint }) {
@@ -146,6 +180,10 @@ struct PlayedLevels {
             return Kept(level: level, idle: same)
         }
         var level = compiled
+        if let carried {
+            level.delayMilliseconds = carried.delayMilliseconds
+            level.polarityInverted = carried.polarityInverted
+        }
         let quietest = idle(source, endpoint).min { $0.level.trimDB < $1.level.trimDB }
         if let lowest = (playing + [quietest?.level.trimDB].compactMap { $0 }).min() {
             level.trimDB = min(compiled.trimDB, lowest, 0)
@@ -214,6 +252,7 @@ struct PlayedLevels {
     func keeping(in compiled: SpeakerRoutingConfiguration?, _ layout: OutputProgramLayout) throws -> SpeakerRoutingConfiguration? {
         guard var routing = compiled, routing.enabled else { return compiled }
         let roles = (routing.programLayout ?? layout).roles
+        let sources = routing.speakers.map { Source($0.source, roles) }
         for s in routing.speakers.indices {
             let source = Source(routing.speakers[s].source, roles)
             if routing.speakers[s].ways.count == 1, let same = now.first(where: {
@@ -229,7 +268,9 @@ struct PlayedLevels {
             for w in routing.speakers[s].ways.indices {
                 var way = routing.speakers[s].ways[w]
                 let level = kept(source, at: way.endpoint, compiled: Level(
-                    trimDB: way.trimDB, delayMilliseconds: way.delayMilliseconds, polarityInverted: way.polarityInverted)).level
+                    trimDB: way.trimDB, delayMilliseconds: way.delayMilliseconds, polarityInverted: way.polarityInverted),
+                    carried: carried(
+                        source, to: way.endpoint, index: w, count: routing.speakers[s].ways.count, compiled: sources)).level
                 way.trimDB = level.trimDB
                 way.delayMilliseconds = level.delayMilliseconds
                 way.polarityInverted = level.polarityInverted
@@ -245,12 +286,15 @@ struct PlayedLevels {
 
     func keeping(in compiled: OutputDeviceProfileConfiguration?) throws -> OutputDeviceProfileConfiguration? {
         guard var profile = compiled, profile.enabled else { return compiled }
+        let sources = profile.speakerAssignments.map { Source.speaker($0.role) }
+            + profile.subwooferAssignments.map { .sub(Int($0.index)) }
         for i in profile.speakerAssignments.indices {
             let main = profile.speakerAssignments[i]
             var own = main.calibration ?? SemanticSpeakerCalibration()
             let level = try fitting(
                 kept(.speaker(main.role), at: main.destination, compiled: Level(
-                    trimDB: own.trimDB, delayMilliseconds: own.delayMilliseconds, polarityInverted: own.polarityInverted)),
+                    trimDB: own.trimDB, delayMilliseconds: own.delayMilliseconds, polarityInverted: own.polarityInverted),
+                    carried: carried(.speaker(main.role), to: main.destination, index: 0, count: 1, compiled: sources)),
                 SemanticSpeakerCalibration.trimRangeDB, SemanticSpeakerCalibration.delayRangeMilliseconds, main.role.displayName,
                 .speaker(main.role), main.destination)
             own.trimDB = level.trimDB
@@ -263,7 +307,8 @@ struct PlayedLevels {
             var own = sub.calibration ?? PhysicalSubwooferCalibration()
             let level = try fitting(
                 kept(.sub(Int(sub.index)), at: sub.destination, compiled: Level(
-                    trimDB: own.gainDB, delayMilliseconds: own.delayMilliseconds, polarityInverted: own.polarityInverted)),
+                    trimDB: own.gainDB, delayMilliseconds: own.delayMilliseconds, polarityInverted: own.polarityInverted),
+                    carried: carried(.sub(Int(sub.index)), to: sub.destination, index: 0, count: 1, compiled: sources)),
                 PhysicalSubwooferCalibration.gainRangeDB, PhysicalSubwooferCalibration.delayRangeMilliseconds,
                 "Subwoofer \(sub.index + 1)", .sub(Int(sub.index)), sub.destination)
             own.gainDB = level.trimDB
@@ -280,7 +325,10 @@ struct PlayedLevels {
             let endpoint = PhysicalOutputEndpoint(deviceUID: uid, channelIndex: channel)
             let level = try fitting(
                 kept(.speaker(role), at: endpoint, compiled: Level(
-                    trimDB: own.trimDB, delayMilliseconds: own.delayMs, polarityInverted: own.polarityInverted)),
+                    trimDB: own.trimDB, delayMilliseconds: own.delayMs, polarityInverted: own.polarityInverted),
+                    carried: carried(
+                        .speaker(role), to: endpoint, index: 0, count: 1,
+                        compiled: [.speaker(.frontLeft), .speaker(.frontRight)])),
                 SpeakerFeedCalibration.trimRangeDB, SpeakerFeedCalibration.delayRangeMs, role.displayName, .speaker(role),
                 endpoint)
             return SpeakerFeedCalibration(

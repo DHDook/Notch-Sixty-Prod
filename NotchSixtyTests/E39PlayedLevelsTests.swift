@@ -94,6 +94,56 @@ final class E39PlayedLevelsTests: XCTestCase {
         XCTAssertNil(try PlayedLevels(now: flat, before: nil).keeping(in: nil, on: "a"), "nothing to store")
     }
 
+    // MARK: Delay and polarity follow the speaker (G170)
+
+    private func followed(
+        _ now: SpeakerSetupState, _ speakers: [RoutedSpeaker], follows: Bool = true
+    ) throws -> [[Double]] {
+        let levels = PlayedLevels(now: now, before: nil, followsSpeakers: follows)
+        return try XCTUnwrap(try levels.keeping(in: routing(speakers), .stereo)).speakers
+            .flatMap(\.ways).map { [$0.trimDB, $0.delayMilliseconds, $0.polarityInverted ? 1 : 0] }
+    }
+
+    private func inverted(_ speaker: RoutedSpeaker) -> RoutedSpeaker {
+        var speaker = speaker
+        speaker.ways[0].polarityInverted = true
+        return speaker
+    }
+
+    func testAMovedOrSwappedSpeakerKeepsItsOwnDelayAndPolarity() throws {
+        let now = setup([
+            inverted(speaker(.program, 0, [(ep("a", 0), -2, 1)])), speaker(.program, 1, [(ep("a", 1), -5, 3)]),
+            inverted(speaker(.sub, 0, [(ep("a", 2), -9, 4)]))])
+        let moved = [
+            speaker(.program, 0, [(ep("a", 0), 0, 0)]), speaker(.program, 1, [(ep("a", 1), 0, 0)]),
+            speaker(.sub, 0, [(ep("b", 0), 0, 0)])]
+        XCTAssertEqual(try followed(now, moved), [[-2, 1, 1], [-5, 3, 0], [-9, 4, 1]])
+        XCTAssertEqual(try followed(now, moved, follows: false)[2], [-9, 0, 0], "another output device takes neither")
+        let swapped = [speaker(.program, 0, [(ep("a", 1), 0, 0)]), speaker(.program, 1, [(ep("a", 0), 0, 0)])]
+        XCTAssertEqual(try followed(now, swapped), [[-5, 1, 1], [-5, 3, 0]], "the trim is still the lowest")
+        let added = [speaker(.sub, 1, [(ep("a", 1), 0, 0)])]
+        XCTAssertEqual(try followed(now, added), [[-5, 0, 0]], "a new speaker takes nothing from the output's old one")
+    }
+
+    func testSubwoofersSwapWithTheirValuesAndARenumberedOneStaysWithItsOutput() throws {
+        let now = setup([inverted(speaker(.sub, 0, [(ep("a", 2), -9, 1)])), speaker(.sub, 1, [(ep("b", 0), 0, 2)])])
+        XCTAssertEqual(
+            try followed(now, [speaker(.sub, 0, [(ep("b", 0), 0, 0)]), speaker(.sub, 1, [(ep("a", 2), 0, 0)])]),
+            [[-9, 1, 1], [-9, 2, 0]])
+        // The first one removed: what is left is number 1 now, but it is the second subwoofer, which did not move.
+        XCTAssertEqual(try followed(now, [speaker(.sub, 0, [(ep("b", 0), 0, 0)])]), [[-9, 2, 0]])
+    }
+
+    func testRemovingOneOfThreeSubwoofersGivesNoOutputTheRemovedOnesValues() throws {
+        let now = setup([
+            inverted(speaker(.sub, 0, [(ep("a", 2), 0, 1)])), speaker(.sub, 1, [(ep("a", 3), 0, 2)]),
+            speaker(.sub, 2, [(ep("b", 0), 0, 3)])])
+        XCTAssertEqual(
+            try followed(now, [speaker(.sub, 0, [(ep("a", 3), 0, 0)]), speaker(.sub, 1, [(ep("b", 0), 0, 0)])]),
+            [[0, 2, 0], [0, 3, 0]])
+        XCTAssertEqual(try followed(now, [speaker(.sub, 0, [(ep("b", 1), 0, 0)])]), [[0, 0, 0]], "which one moved is unknown")
+    }
+
     // MARK: Idle speakers and outputs (S6h)
 
     /// A setup in the stereo form's place: nothing but the way each output plays.

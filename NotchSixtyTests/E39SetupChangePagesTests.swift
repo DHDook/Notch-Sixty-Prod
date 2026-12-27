@@ -350,6 +350,13 @@ final class E39SetupChangePagesTests: XCTestCase {
         let app = try await app(.arrangedGroup)
         installStart(app)
         let model = page(app)
+        var aligned = try XCTUnwrap(app.engine.speakerRoutingConfiguration)
+        for s in aligned.speakers.indices {
+            aligned.speakers[s].ways[0].delayMilliseconds = [1, 2, 3][s]
+            aligned.speakers[s].ways[0].polarityInverted = s != 1
+        }
+        try app.profiles.replaceSelectedSystemSpeakerRouting(aligned)
+        await finished(app)
         let ways = try XCTUnwrap(model.document?.routing?.speakers.flatMap(\.ways))
         XCTAssertEqual(ways.map(\.endpoint), [Self.ep("dac", 0), Self.ep("dac", 1), Self.ep("other", 0)])
         model.setWayChannel(ways[0].id, channelIndex: 1)  // left and right swapped
@@ -368,6 +375,10 @@ final class E39SetupChangePagesTests: XCTestCase {
         XCTAssertEqual(stored.subOutputs, [Self.ep("other", 4)])
         XCTAssertEqual(app.wiring, [Self.ep("dac", 1), Self.ep("dac", 0), Self.ep("other", 4)])
         XCTAssertTrue(app.playing)
+        // G170: swapped or moved, each speaker keeps its own delay and polarity.
+        let played = try XCTUnwrap(app.engine.speakerRoutingConfiguration).speakers.map { $0.ways[0] }
+        XCTAssertEqual(played.map(\.delayMilliseconds), [1, 2, 3])
+        XCTAssertEqual(played.map(\.polarityInverted), [true, false, true])
         // Levels stay with their speaker or get quieter; a move never makes one louder.
         let trims = try XCTUnwrap(app.engine.speakerRoutingConfiguration?.speakers.map { $0.ways[0].trimDB })
         for (now, before) in zip(trims, [-3, -5, -8]) { XCTAssertLessThanOrEqual(now, Double(before) + 0.001) }

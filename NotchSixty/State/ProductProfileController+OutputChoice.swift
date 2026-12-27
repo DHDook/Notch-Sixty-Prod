@@ -68,7 +68,7 @@ extension ProductProfileController {
             choices: SystemSetupArrangementPlanner.choices(from: stored), keeping: stored)
         try changeSetup(try SpeakerSetupTargets.speakers(
             arrangement, base: base, topologyPreset: SystemSetupTopologyPreset.current(from: base), chosenOutput: uid,
-            engine: engine, profiles: self).target)
+            followsSpeakers: false, engine: engine, profiles: self).target)
     }
 
     /// A system whose group is only in its routing has no arrangement to move: the new device plays a stereo pair, with the
