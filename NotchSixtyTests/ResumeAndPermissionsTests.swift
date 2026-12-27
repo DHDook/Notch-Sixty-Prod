@@ -20,12 +20,12 @@ private final class FakeResumeTarget: ResumeTarget {
 
 @MainActor
 final class ResumeAndPermissionsTests: XCTestCase {
-    private var suiteName = ""
+    private var suiteName = testSuiteName("")
     private var defaults: UserDefaults!
     typealias K = PreferenceKeys.Application
 
     override func setUp() async throws {
-        suiteName = "ResumeAndPermissionsTests.\(UUID().uuidString)"
+        suiteName = testSuiteName("ResumeAndPermissionsTests.\(UUID().uuidString)")
         defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
     }
 

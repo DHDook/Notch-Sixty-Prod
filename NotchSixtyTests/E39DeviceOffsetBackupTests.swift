@@ -35,7 +35,7 @@ final class E39DeviceOffsetBackupTests: XCTestCase {
     }
 
     private func mac() throws -> Mac {
-        let suite = "E39Backup-\(UUID().uuidString)"
+        let suite = testSuiteName("E39Backup-\(UUID().uuidString)")
         suites.append(suite)
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let engine = AudioIOEngine(deviceCatalog: Devices(), masterVolumeStore: UserDefaultsMasterVolumeStore(defaults: defaults))

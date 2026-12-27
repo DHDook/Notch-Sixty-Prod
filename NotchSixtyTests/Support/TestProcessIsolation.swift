@@ -7,8 +7,9 @@ import XCTest
 /// order parallel testing hands it the classes.
 ///
 /// Two kinds of state leaked between tests before:
-/// - Feature-flag overrides. They now live in a per-process suite (`FeatureFlags.overrideDefaults`), not in the app's
-///   `.standard` domain that every parallel worker shares; this observer empties that suite after each test.
+/// - Preferences, feature-flag overrides among them. They live in a per-process suite
+///   (`ProductProcessEnvironment.preferences`, E40 G16), not in the app's `.standard` domain that the installed app and
+///   every parallel worker share; this observer empties that suite after each test and removes its file at the end.
 /// - The process-wide graph policies the app copies from the flags once at launch (`UnifiedGraphFIRScheme`,
 ///   `UnifiedGraphOutputProtection`, `ParallelRenderPolicy`, `IdleRenderPolicy`, `UnifiedGraphLiveHeadphoneTuning`). A test
 ///   that switched one off and "restored" it to off (for example output protection) left later tests in the same worker
@@ -26,15 +27,17 @@ final class TestProcessIsolation: NSObject, XCTestObservation {
     }
 
     func testBundleDidFinish(_ testBundle: Bundle) {
-        let process = ProcessInfo.processInfo
-        if let name = FeatureFlags.overrideSuiteName(environment: process.environment, processIdentifier: process.processIdentifier) {
-            FeatureFlags.overrideDefaults.removePersistentDomain(forName: name)
-        }
+        let name = ProductProcessEnvironment.testPreferencesSuiteName(
+            processIdentifier: ProcessInfo.processInfo.processIdentifier)
+        ProductProcessEnvironment.preferences.removePersistentDomain(forName: name)
+        CFPreferencesAppSynchronize(name as CFString)
+        try? FileManager.default.removeItem(atPath: name + ".plist")
+        TestSuiteNames.removeAll()
     }
 
-    /// Clears every stored flag override of this process and re-reads the launch-time graph policies from the flags.
+    /// Clears every stored preference of this process and re-reads the launch-time graph policies from the flags.
     @MainActor static func restoreLaunchState() {
-        clearFlagOverrides()
+        clearPreferences()
         UnifiedGraphFIRScheme.refresh()
         UnifiedGraphOutputProtection.refresh(settings: OutputProtectionSettings())
         ParallelRenderPolicy.refresh()
@@ -42,10 +45,12 @@ final class TestProcessIsolation: NSObject, XCTestObservation {
         UnifiedGraphLiveHeadphoneTuning.refresh()
     }
 
-    /// Removes every `feature.` key from this process's override store (never `.standard` while hosting tests).
-    static func clearFlagOverrides() {
-        let store = FeatureFlags.overrideDefaults
-        for key in store.dictionaryRepresentation().keys where key.hasPrefix(PreferenceKeys.featureFlagPrefix) {
+    /// Removes every key this process stored in its own suite (never `.standard`).
+    static func clearPreferences() {
+        let store = ProductProcessEnvironment.preferences
+        let name = ProductProcessEnvironment.testPreferencesSuiteName(
+            processIdentifier: ProcessInfo.processInfo.processIdentifier)
+        for key in (store.persistentDomain(forName: name) ?? [:]).keys {
             store.removeObject(forKey: key)
         }
     }

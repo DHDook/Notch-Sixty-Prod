@@ -46,7 +46,7 @@ final class FollowNotificationTests: XCTestCase {
     private var active = true
 
     private func make() -> (FollowNotificationController, FakeNotifier, Clock, UserDefaults) {
-        let suite = "e15.s3b.\(UUID().uuidString)"
+        let suite = testSuiteName("e15.s3b.\(UUID().uuidString)")
         suites.append(suite)
         let defaults = UserDefaults(suiteName: suite)!
         let notifier = FakeNotifier()
@@ -196,7 +196,7 @@ final class FollowNotificationTests: XCTestCase {
         let n = FakeNotifier()
         n.status = .authorized
         let clock = Clock()
-        let defaults = UserDefaults(suiteName: "e15.s3b.coord.\(UUID().uuidString)")!
+        let defaults = UserDefaults(suiteName: testSuiteName("e15.s3b.coord.\(UUID().uuidString)"))!
         let coordinator = OutputFollowCoordinator(
             engine: StubEngine(), profiles: StubProfiles(), treatments: StubDisarmer(), source: StubSource(),
             defaults: defaults, flagEnabled: { true })

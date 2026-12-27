@@ -140,7 +140,7 @@ final class HotkeyController: ObservableObject {
 
     init(
         registrar: GlobalHotkeyRegistering,
-        defaults: UserDefaults = .standard,
+        defaults: UserDefaults = ProductProcessEnvironment.preferences,
         service: @escaping @MainActor () -> ControlService?,
         volumeStep: @escaping @MainActor () -> MasterVolumeKeyStep,
         isEnabled: @escaping @MainActor () -> Bool

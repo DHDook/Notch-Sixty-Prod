@@ -97,7 +97,7 @@ final class SubShipWiringTests: XCTestCase {
             engine: engine, profiles: profiles, microphone: calibration, projects: projects)
         let quietZone = ActiveQuietZoneController(engine: engine, profiles: profiles, ambient: ambient)
         quietZone.subAwareAncEnabled = true
-        let suite = UserDefaults(suiteName: "SubShipWiringTests-\(UUID().uuidString)")!
+        let suite = UserDefaults(suiteName: testSuiteName("SubShipWiringTests-\(UUID().uuidString)"))!
         let analysis = twin(rate: rate)
         let survey = QuietZoneFeedForwardSurveyController(
             quietZone: quietZone, calibration: calibration, defaults: suite,

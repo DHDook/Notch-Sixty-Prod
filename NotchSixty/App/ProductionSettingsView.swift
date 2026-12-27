@@ -12,7 +12,7 @@ struct ProductionSettingsView: View {
     @State private var selectedTab: SettingsTab = .general
     @State private var displayResetMessage: String?
     @StateObject private var permissionStatus = PermissionStatusModel()
-    @AppStorage(PreferenceKeys.Application.resumeProcessingOnOpen)
+    @AppStorage(PreferenceKeys.Application.resumeProcessingOnOpen, store: ProductProcessEnvironment.preferences)
     private var resumeProcessingOnOpen = false
 
     init(
@@ -33,10 +33,10 @@ struct ProductionSettingsView: View {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
     }
 
-    @AppStorage(ProductionProfileToolbarPolicy.abComparisonEnabledKey)
+    @AppStorage(ProductionProfileToolbarPolicy.abComparisonEnabledKey, store: ProductProcessEnvironment.preferences)
     private var abComparisonEnabled = false
 
-    @AppStorage(PreferenceKeys.Application.showDeveloperTools)
+    @AppStorage(PreferenceKeys.Application.showDeveloperTools, store: ProductProcessEnvironment.preferences)
     private var showDeveloperTools = false
 
     private var diagnosticsReport: String {

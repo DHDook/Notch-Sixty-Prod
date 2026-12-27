@@ -12,7 +12,7 @@ final class MIMOSelfQualificationFlowTests: XCTestCase {
 
     private func flags() -> FeatureFlags {
         FeatureFlags(
-            defaults: UserDefaults(suiteName: "MIMOSelfQualificationFlowTests.\(UUID().uuidString)") ?? .standard,
+            defaults: UserDefaults(suiteName: testSuiteName("MIMOSelfQualificationFlowTests.\(UUID().uuidString)")) ?? .standard,
             policy: .launchArgumentOnly,
             arguments: [FeatureFlags.launchArgument, "\(FeatureFlag.mimoTreatment.id),\(FeatureFlag.selfQualification.id)"])
     }
@@ -139,7 +139,7 @@ final class MIMOSelfQualificationFlowTests: XCTestCase {
     }
 
     func testTheStoreRoundTripsAndClears() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "PermitStore.\(UUID().uuidString)"))
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: testSuiteName("PermitStore.\(UUID().uuidString)")))
         let store = UserDefaultsMIMOTreatmentPermitStore(defaults: defaults)
         XCTAssertNil(store.load())
         let record = MIMOTreatmentPersistedPermit(fingerprint: "f", evidenceDigest: "d", issuedAt: Date(timeIntervalSince1970: 100))

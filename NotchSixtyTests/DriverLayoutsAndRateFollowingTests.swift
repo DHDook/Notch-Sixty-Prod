@@ -137,7 +137,7 @@ final class DriverLayoutsAndRateFollowingTests: XCTestCase {
     }
 
     func testFollowingIsOffByDefaultAndStoreDefaultsOff() {
-        let suite = UserDefaults(suiteName: "n60.e36.rate.\(UUID().uuidString)")!
+        let suite = UserDefaults(suiteName: testSuiteName("n60.e36.rate.\(UUID().uuidString)"))!
         XCTAssertFalse(UserDefaultsRateFollowingStore(defaults: suite).isEnabled)
         let world = World()
         let follower = DriverRateFollower(store: MemoryStore(), ports: world.ports)

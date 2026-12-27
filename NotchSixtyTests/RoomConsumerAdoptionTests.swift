@@ -14,7 +14,7 @@ final class RoomConsumerAdoptionTests: XCTestCase {
 
     override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("adopt-\(UUID().uuidString)", isDirectory: true)
-        defaults = UserDefaults(suiteName: "adopt-\(UUID().uuidString)")
+        defaults = UserDefaults(suiteName: testSuiteName("adopt-\(UUID().uuidString)"))
     }
 
     override func tearDown() async throws { try? FileManager.default.removeItem(at: root) }

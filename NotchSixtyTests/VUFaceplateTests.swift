@@ -108,7 +108,7 @@ final class VUFaceplateTests: XCTestCase {
     }
 
     func testLeverIsBoundToTheMetersPreference() {
-        let suite = "e38vu-\(UUID().uuidString)"
+        let suite = testSuiteName("e38vu-\(UUID().uuidString)")
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(true, forKey: PreferenceKeys.vuMetersEnabled)

@@ -659,14 +659,14 @@ final class LocalAPITests: XCTestCase {
 
     private func flags(localAPI: Bool) -> FeatureFlags {
         FeatureFlags(
-            defaults: UserDefaults(suiteName: "LocalAPITests-\(UUID().uuidString)")!, policy: .launchArgumentOnly,
+            defaults: UserDefaults(suiteName: testSuiteName("LocalAPITests-\(UUID().uuidString)"))!, policy: .launchArgumentOnly,
             arguments: ["-NotchSixtyFeatures", localAPI ? "e16.local-api" : "-e16.local-api"], environment: [:])
     }
 
     private static let quitName = Notification.Name("LocalAPITests.quit")
 
     private func controller(_ rig: Rig, localAPI: Bool = true, enabled: Bool = false) -> LocalAPIController {
-        let defaults = UserDefaults(suiteName: "LocalAPITests-\(UUID().uuidString)")!
+        let defaults = UserDefaults(suiteName: testSuiteName("LocalAPITests-\(UUID().uuidString)"))!
         defaults.set(enabled, forKey: LocalAPIController.enabledKey)
         let flagSet = flags(localAPI: localAPI)
         return LocalAPIController(

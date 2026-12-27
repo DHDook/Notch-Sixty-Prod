@@ -129,7 +129,7 @@ struct AcousticsResultHistoryStore {
     }
 
     private let defaults: UserDefaults
-    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+    init(defaults: UserDefaults = ProductProcessEnvironment.preferences) { self.defaults = defaults }
 
     func load() -> AcousticsResultHistory {
         guard let data = defaults.data(forKey: PreferenceKeys.acousticsResultHistory),

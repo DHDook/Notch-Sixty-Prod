@@ -41,7 +41,7 @@ final class EarnedCapStore {
     private let defaults: UserDefaults
     private(set) var records: [EarnedCapRecord]
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = ProductProcessEnvironment.preferences) {
         self.defaults = defaults
         let data = defaults.data(forKey: PreferenceKeys.quietZoneEarnedCaps)
         records = data.flatMap { try? JSONDecoder().decode([EarnedCapRecord].self, from: $0) } ?? []

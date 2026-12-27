@@ -285,7 +285,7 @@ final class ProcessingOffSilenceCoordinator {
     /// `nonisolated(unsafe)`: written once on the main actor and read by `deinit`, when nobody else holds the object.
     @ObservationIgnored nonisolated(unsafe) private var defaultsObserver: NSObjectProtocol?
 
-    init(flagEnabled: Bool, defaults: UserDefaults = .standard) {
+    init(flagEnabled: Bool, defaults: UserDefaults = ProductProcessEnvironment.preferences) {
         self.flagEnabled = flagEnabled
         self.defaults = defaults
         self.settingOn = Self.storedSetting(defaults)

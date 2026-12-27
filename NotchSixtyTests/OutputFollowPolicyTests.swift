@@ -151,7 +151,7 @@ final class OutputFollowPolicyTests: XCTestCase {
     }
 
     func testModePersistsAndDefaultsToFixed() {
-        let suite = "OutputFollowPolicyTests"
+        let suite = testSuiteName("OutputFollowPolicyTests")
         let defaults = UserDefaults(suiteName: suite)!
         defaults.removePersistentDomain(forName: suite)
         XCTAssertEqual(OutputSelectionMode.stored(in: defaults), .fixed)

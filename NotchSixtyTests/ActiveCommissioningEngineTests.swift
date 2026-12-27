@@ -37,7 +37,7 @@ final class ActiveCommissioningEngineTests: XCTestCase {
     }
 
     private func isolatedStore() throws -> SpeakerCommissioningConfirmationStore {
-        let suite = try XCTUnwrap(UserDefaults(suiteName: "E8S16P5-\(UUID().uuidString)"))
+        let suite = try XCTUnwrap(UserDefaults(suiteName: testSuiteName("E8S16P5-\(UUID().uuidString)")))
         return SpeakerCommissioningConfirmationStore(defaults: suite, key: "k")
     }
 
@@ -360,7 +360,7 @@ final class ActiveCommissioningEngineTests: XCTestCase {
     func testFlagIsGraduatedAvailableAndSwitchableOffInRelease() {
         XCTAssertTrue(FeatureFlag.all.contains(.activeCommissioning))
         XCTAssertTrue(FeatureFlag.activeCommissioning.graduated)
-        let suite = UserDefaults(suiteName: "E8S16P6-\(UUID().uuidString)")!
+        let suite = UserDefaults(suiteName: testSuiteName("E8S16P6-\(UUID().uuidString)"))!
         func release(_ arguments: [String]) -> FeatureFlags {
             FeatureFlags(known: FeatureFlag.all, defaults: suite, policy: .launchArgumentOnly, arguments: arguments, environment: [:])
         }

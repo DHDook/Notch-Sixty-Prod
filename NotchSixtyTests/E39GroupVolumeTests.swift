@@ -183,7 +183,7 @@ final class E39GroupVolumeTests: XCTestCase {
         })
         let volume = Volume()
         volume.devices = [Self.main: .init(level: main), Self.sat: .init(level: sat), Self.other: .init(level: 0.3)]
-        let suite = defaults ?? "E39GroupVolumeTests.\(UUID().uuidString)"
+        let suite = defaults ?? testSuiteName("E39GroupVolumeTests.\(UUID().uuidString)")
         suites.append(suite)
         let store = UserDefaultsMasterVolumeStore(defaults: UserDefaults(suiteName: suite)!)
         if let stored { store.storeSoftwareVolume(MasterVolumeConfiguration(level: stored, muted: false), forOutputUID: "main") }

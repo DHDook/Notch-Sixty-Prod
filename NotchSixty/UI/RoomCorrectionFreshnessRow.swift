@@ -5,7 +5,9 @@ import SwiftUI
 struct RoomCorrectionFreshnessRow: View {
     let summary: RoomCorrectionCalibrationSummary
     @ObservedObject var profiles: ProductProfileController
-    @AppStorage(CorrectionFreshnessSettings.defaultsKey) private var months = 0
+    @AppStorage(CorrectionFreshnessSettings.defaultsKey,
+        store: ProductProcessEnvironment.preferences)
+    private var months = 0
 
     var body: some View {
         let report = CorrectionFreshness.report(

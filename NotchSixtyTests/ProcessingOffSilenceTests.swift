@@ -33,17 +33,17 @@ final class ProcessingOffSilenceTests: XCTestCase {
     }
 
     private var defaults: UserDefaults!
-    private var suiteName = ""
+    private var suiteName = testSuiteName("")
 
     override func setUp() async throws {
-        suiteName = "ProcessingOffSilenceTests.\(UUID().uuidString)"
+        suiteName = testSuiteName("ProcessingOffSilenceTests.\(UUID().uuidString)")
         defaults = UserDefaults(suiteName: suiteName)
         defaults.set(true, forKey: PreferenceKeys.Application.systemAudioHasRun)
     }
 
     override func tearDown() async throws {
         defaults.removePersistentDomain(forName: suiteName)
-        UserDefaults.standard.removeObject(forKey: FeatureFlags.key(for: .silenceWhenOff))
+        ProductProcessEnvironment.preferences.removeObject(forKey: FeatureFlags.key(for: .silenceWhenOff))
     }
 
     // MARK: Fixture
@@ -1023,7 +1023,7 @@ final class ProcessingOffSilenceTests: XCTestCase {
     /// once the user confirms, within the page width at both standard sizes.
     func testCrossoverWarningEndToEndThroughProductionWiring() throws {
         try requireGraduated(.silenceWhenOff)
-        UserDefaults.standard.removeObject(forKey: FeatureFlags.key(for: .silenceWhenOff))
+        ProductProcessEnvironment.preferences.removeObject(forKey: FeatureFlags.key(for: .silenceWhenOff))
         XCTAssertTrue(FeatureFlag.all.contains(.silenceWhenOff))
         XCTAssertTrue(FeatureFlag.silenceWhenOff.graduated)
         XCTAssertTrue(FeatureFlags().isEnabled(.silenceWhenOff), "graduated: on with no override")

@@ -49,7 +49,7 @@ final class MeterBarDesignTests: XCTestCase {
     func testScaleChoicesAndDefault() {
         XCTAssertEqual(MeterScaleChoice.allCases.map(\.floorDB), [-60, -96, -120])
         XCTAssertEqual(MeterScaleChoice.default, .minus60)
-        let defaults = UserDefaults(suiteName: "MeterBarDesignTests.\(UUID().uuidString)")!
+        let defaults = UserDefaults(suiteName: testSuiteName("MeterBarDesignTests.\(UUID().uuidString)"))!
         XCTAssertEqual(MeterScaleChoice.stored(defaults), .minus60)
         MeterScaleChoice.minus120.store(defaults)
         XCTAssertEqual(MeterScaleChoice.stored(defaults), .minus120)

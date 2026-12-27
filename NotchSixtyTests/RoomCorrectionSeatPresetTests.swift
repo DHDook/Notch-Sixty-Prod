@@ -1366,7 +1366,7 @@ final class RoomCorrectionSeatPresetTests: XCTestCase {
         XCTAssertTrue(FeatureFlag.all.contains(.seatPresets))
         XCTAssertTrue(FeatureFlag.seatPresets.graduated)
         func on(_ arguments: [String]) throws -> Bool {
-            let defaults = try XCTUnwrap(UserDefaults(suiteName: "E10S11-\(UUID().uuidString)"))
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: testSuiteName("E10S11-\(UUID().uuidString)")))
             return FeatureFlags(defaults: defaults, policy: .launchArgumentOnly, arguments: arguments, environment: [:]).isEnabled(.seatPresets)
         }
         XCTAssertTrue(try on([]))

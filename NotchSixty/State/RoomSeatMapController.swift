@@ -107,7 +107,7 @@ final class RoomSeatMapController {
     init(
         projectStore: RoomCorrectionProjectStore, unit: RoomSeatMapUnit = .forLocale(),
         impulseResponseLoader: @escaping (UUID) -> [Float]? = RoomSeatMapController.libraryLoader,
-        seatMusicFeed: SeatMusicFeed? = nil, defaults: UserDefaults = .standard
+        seatMusicFeed: SeatMusicFeed? = nil, defaults: UserDefaults = ProductProcessEnvironment.preferences
     ) {
         self.seatMusicFeed = seatMusicFeed
         self.defaults = defaults

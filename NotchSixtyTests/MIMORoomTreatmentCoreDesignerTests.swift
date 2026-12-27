@@ -54,7 +54,7 @@ final class MIMORoomTreatmentCoreDesignerTests: XCTestCase {
     }
 
     private func flags(on: Bool) -> FeatureFlags {
-        let suite = "MIMOCoreDesignerTests.\(UUID().uuidString)"
+        let suite = testSuiteName("MIMOCoreDesignerTests.\(UUID().uuidString)")
         return FeatureFlags(
             defaults: UserDefaults(suiteName: suite) ?? .standard,
             policy: .launchArgumentOnly,

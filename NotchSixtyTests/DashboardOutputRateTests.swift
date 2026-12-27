@@ -535,7 +535,7 @@ final class DashboardOutputRateTests: XCTestCase {
 
     /// E30 S5: the maximum level still holds after the rebuild.
     func testTheMaximumLevelHoldsAcrossAPlayingChange() async throws {
-        let suite = "DashboardOutputRateTests.\(UUID().uuidString)"
+        let suite = testSuiteName("DashboardOutputRateTests.\(UUID().uuidString)")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let rig = try makeRig(48_000, store: UserDefaultsMasterVolumeStore(defaults: defaults))

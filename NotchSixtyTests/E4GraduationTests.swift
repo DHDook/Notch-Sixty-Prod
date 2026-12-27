@@ -13,11 +13,11 @@ final class E4GraduationTests: XCTestCase {
     /// Nothing stays dark in E4 after G16.
     private static let dark: [FeatureFlag] = []
 
-    private var suiteName = ""
+    private var suiteName = testSuiteName("")
     private var defaults: UserDefaults!
 
     override func setUp() async throws {
-        suiteName = "E4GraduationTests.\(UUID().uuidString)"
+        suiteName = testSuiteName("E4GraduationTests.\(UUID().uuidString)")
         defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
     }
 

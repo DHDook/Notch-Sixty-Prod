@@ -671,7 +671,7 @@ final class ApplicationPreferences: ObservableObject {
     private var appearanceObservation: NSKeyValueObservation?
     private var didApplyInitialPreferences = false
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = ProductProcessEnvironment.preferences) {
         self.defaults = defaults
         appearance = ApplicationAppearanceMode(
             rawValue: defaults.string(forKey: Key.appearance) ?? ""

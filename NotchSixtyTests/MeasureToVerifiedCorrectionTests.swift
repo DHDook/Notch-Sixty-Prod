@@ -142,7 +142,7 @@ final class SystemPagesGraduationTests: XCTestCase {
     }
 
     func testReleaseDefaultsOnAndLaunchArgumentSwitchesItOff() throws {
-        let store = try XCTUnwrap(UserDefaults(suiteName: "sp-grad-\(UUID().uuidString)"))
+        let store = try XCTUnwrap(UserDefaults(suiteName: testSuiteName("sp-grad-\(UUID().uuidString)")))
         let on = FeatureFlags(known: FeatureFlag.all, defaults: store, policy: .launchArgumentOnly, arguments: [], environment: [:])
         XCTAssertTrue(on.isEnabled(.systemPages))
         let off = FeatureFlags(known: FeatureFlag.all, defaults: store, policy: .launchArgumentOnly,

@@ -495,7 +495,7 @@ final class ClassAEndToEndTests: XCTestCase {
             let quality = RoomCorrectionMeasurementQuality(clipped: false, estimatedSNRDB: 45, sweepComplete: true)
             let channel = RoomCorrectionChannelMeasurement(
                 capturedAt: Date(), rawCapture: [0], impulseResponse: ir, transferFunction: nil, quality: quality)
-            let suite = UserDefaults(suiteName: "ClassAMultibus-\(UUID().uuidString)")!
+            let suite = UserDefaults(suiteName: testSuiteName("ClassAMultibus-\(UUID().uuidString)"))!
             let survey = QuietZoneFeedForwardSurveyController(
                 quietZone: quietZone, calibration: parts.calibration, defaults: suite,
                 multibusTransportFactory: { _, _, _, _, _, primary, _, lanes in

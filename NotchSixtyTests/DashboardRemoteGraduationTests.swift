@@ -39,7 +39,7 @@ final class DashboardRemoteGraduationTests: XCTestCase {
         XCTAssertTrue(FeatureFlag.all.contains(.dashboardRemote))
         XCTAssertTrue(FeatureFlag.dashboardRemote.graduated)
         let flags = FeatureFlags(
-            known: FeatureFlag.all, defaults: UserDefaults(suiteName: "e12.s14.\(UUID().uuidString)")!,
+            known: FeatureFlag.all, defaults: UserDefaults(suiteName: testSuiteName("e12.s14.\(UUID().uuidString)"))!,
             policy: .launchArgumentOnly, arguments: [], environment: [:])
         XCTAssertTrue(flags.isEnabled(.dashboardRemote))
         XCTAssertEqual(RemoteHost.resolve(flagOn: flags.isEnabled(.dashboardRemote), trayInserted: true), .menuBar)

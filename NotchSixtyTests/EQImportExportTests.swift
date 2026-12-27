@@ -221,7 +221,7 @@ final class EQImportExportTests: XCTestCase {
     }
 
     func testGestureHintShowsUntilMarkedShown() {
-        let suite = UserDefaults(suiteName: "EQImportExportTests.\(UUID().uuidString)")!
+        let suite = UserDefaults(suiteName: testSuiteName("EQImportExportTests.\(UUID().uuidString)"))!
         XCTAssertTrue(EQHandleAccessibility.shouldShowHint(defaults: suite))
         EQHandleAccessibility.markHintShown(defaults: suite)
         XCTAssertFalse(EQHandleAccessibility.shouldShowHint(defaults: suite))

@@ -143,7 +143,7 @@ final class ProductController: @MainActor ObservableObject {
         defer { AppSignposts.signposter.endInterval("launchServices", launchSignpost) }
         let audioEngine = AudioIOEngine(
             initialRouteConfiguration: AudioRouteConfiguration(
-                selectedOutputUID: UserDefaults.standard.string(
+                selectedOutputUID: ProductProcessEnvironment.preferences.string(
                     forKey: Self.selectedOutputDefaultsKey
                 )
             ),
@@ -301,9 +301,9 @@ final class ProductController: @MainActor ObservableObject {
             value: { audioEngine.routeConfiguration.selectedOutputUID },
             onChange: { uid in
                 if let uid {
-                    UserDefaults.standard.set(uid, forKey: Self.selectedOutputDefaultsKey)
+                    ProductProcessEnvironment.preferences.set(uid, forKey: Self.selectedOutputDefaultsKey)
                 } else {
-                    UserDefaults.standard.removeObject(forKey: Self.selectedOutputDefaultsKey)
+                    ProductProcessEnvironment.preferences.removeObject(forKey: Self.selectedOutputDefaultsKey)
                 }
             }
         )
@@ -494,7 +494,7 @@ final class ProductController: @MainActor ObservableObject {
     /// E15 S5: the source-rate probe (design note 14). Flag off or developer tools hidden builds nothing.
     private func installSourceRateProbe() {
         let shown = DeveloperToolsPolicy.isShown(
-            stored: UserDefaults.standard.bool(forKey: PreferenceKeys.Application.showDeveloperTools),
+            stored: ProductProcessEnvironment.preferences.bool(forKey: PreferenceKeys.Application.showDeveloperTools),
             settingsPageEnabled: true, policy: FeatureFlags.buildPolicy, arguments: ProcessInfo.processInfo.arguments)
         guard let built = SourceRateProbeWiring.make(
             engine: audioEngine, flagEnabled: FeatureFlags().isEnabled(.followOutput), developerToolsShown: shown)
@@ -534,7 +534,7 @@ final class ProductController: @MainActor ObservableObject {
     }
 
     /// E38 I6: the processing-off silence coordinator. With `e38.silence-when-off` off it is built but hooks nothing.
-    private func installProcessingOffSilence(defaults: UserDefaults = .standard) {
+    private func installProcessingOffSilence(defaults: UserDefaults = ProductProcessEnvironment.preferences) {
         let coordinator = ProcessingOffSilenceCoordinator(
             flagEnabled: FeatureFlags().isEnabled(.silenceWhenOff), defaults: defaults)
         // A silent start stages the plug-in rack exactly as Start does, so Start later resumes with no rebuild.

@@ -918,7 +918,7 @@ final class UserDefaultsMasterVolumeStore: MasterVolumePersisting {
 
     let defaults: UserDefaults
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = ProductProcessEnvironment.preferences) {
         self.defaults = defaults
     }
 

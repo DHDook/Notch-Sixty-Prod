@@ -166,7 +166,7 @@ final class MIMOTreatmentPermitTests: XCTestCase {
     private func flags(selfQualification: Bool = true) -> FeatureFlags {
         let list = selfQualification ? FeatureFlag.mimoTreatment.id : "\(FeatureFlag.mimoTreatment.id),-\(FeatureFlag.selfQualification.id)"
         return FeatureFlags(
-            defaults: UserDefaults(suiteName: "MIMOTreatmentPermitTests.\(UUID().uuidString)") ?? .standard,
+            defaults: UserDefaults(suiteName: testSuiteName("MIMOTreatmentPermitTests.\(UUID().uuidString)")) ?? .standard,
             policy: .launchArgumentOnly, arguments: [FeatureFlags.launchArgument, list])
     }
 

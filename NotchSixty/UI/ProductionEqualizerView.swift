@@ -15,7 +15,9 @@ struct ProductionEqualizerView: View {
     /// E33 S19: the saved Room Correction project behind the reference curves; nil shows none.
     var referenceProjects: RoomCorrectionProjectController? = nil
     @State private var referenceCurves: [EQReferenceCurve] = []
-    @AppStorage(EQReferenceSelection.preferenceKey) private var referenceRaw = ""
+    @AppStorage(EQReferenceSelection.preferenceKey,
+        store: ProductProcessEnvironment.preferences)
+    private var referenceRaw = ""
     /// E32 S1: one compiled response per (bands, rate), shared by the graph and its band curves.
     @State private var responseCache = EQResponseCache.shared
     @ObservedObject private var liveOverlay = MeasurementLiveOverlayStore.shared
@@ -29,9 +31,15 @@ struct ProductionEqualizerView: View {
     @Environment(\.undoManager) private var undoManager
     @State private var history = EQEditHistory()
     /// E27 S2: the graph's view, ranges and band curves. Ranges and curves persist.
-    @AppStorage(PreferenceKeys.Equalizer.graphYRange) private var yRangeRaw = EQGraphYRange.plusMinus24.rawValue
-    @AppStorage(PreferenceKeys.Equalizer.graphXZoom) private var xZoomRaw = EQGraphXZoom.full.rawValue
-    @AppStorage(PreferenceKeys.Equalizer.bandCurves) private var bandCurvesRaw = EQBandCurvesMode.selected.rawValue
+    @AppStorage(PreferenceKeys.Equalizer.graphYRange,
+        store: ProductProcessEnvironment.preferences)
+    private var yRangeRaw = EQGraphYRange.plusMinus24.rawValue
+    @AppStorage(PreferenceKeys.Equalizer.graphXZoom,
+        store: ProductProcessEnvironment.preferences)
+    private var xZoomRaw = EQGraphXZoom.full.rawValue
+    @AppStorage(PreferenceKeys.Equalizer.bandCurves,
+        store: ProductProcessEnvironment.preferences)
+    private var bandCurvesRaw = EQBandCurvesMode.selected.rawValue
     @State private var graphView: EQGraphView = .magnitude
     @State private var series: EQAnalysisSeries?
     @State private var autoMemory = EQAutoRangeMemory()

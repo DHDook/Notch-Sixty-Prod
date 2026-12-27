@@ -11,7 +11,7 @@ final class SubActuatorTwinTests: XCTestCase {
     /// `ProductController` refreshes the process-wide protection state on, which adds sub-lane gain stages and a hard
     /// limit and moved these results. Pin it off here and restore after.
     @MainActor override func setUp() async throws {
-        let suite = "SubActuator-\(UUID().uuidString)"
+        let suite = testSuiteName("SubActuator-\(UUID().uuidString)")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
         UnifiedGraphOutputProtection.refresh(FeatureFlags(

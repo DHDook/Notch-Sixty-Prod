@@ -73,7 +73,7 @@ final class E23GraduationTests: XCTestCase {
     }
 
     func testReleaseUserGetsBothOnAndCanSwitchEachOffAndOnAgain() {
-        let defaults = UserDefaults(suiteName: "e23grad.\(UUID().uuidString)")!
+        let defaults = UserDefaults(suiteName: testSuiteName("e23grad.\(UUID().uuidString)"))!
         func store(_ arguments: [String]) -> FeatureFlags {
             FeatureFlags(known: FeatureFlag.all, defaults: defaults, policy: .launchArgumentOnly,
                          arguments: arguments, environment: [:])

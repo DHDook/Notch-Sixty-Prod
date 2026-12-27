@@ -47,11 +47,11 @@ enum EQHandleAccessibility {
     static let hintShownKey = "eq.graphGestureHintShown"
     static let hintText = "Scroll for Q, hold Option to listen"
 
-    static func shouldShowHint(defaults: UserDefaults = .standard) -> Bool {
+    static func shouldShowHint(defaults: UserDefaults = ProductProcessEnvironment.preferences) -> Bool {
         !defaults.bool(forKey: hintShownKey)
     }
 
-    static func markHintShown(defaults: UserDefaults = .standard) {
+    static func markHintShown(defaults: UserDefaults = ProductProcessEnvironment.preferences) {
         defaults.set(true, forKey: hintShownKey)
     }
 }

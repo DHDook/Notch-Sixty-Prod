@@ -353,7 +353,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
             quality: RoomCorrectionMeasurementQuality(clipped: false, estimatedSNRDB: 45, sweepComplete: true))
         let survey = QuietZoneFeedForwardSurveyController(
             quietZone: quietZone, calibration: rig.microphone,
-            defaults: try XCTUnwrap(UserDefaults(suiteName: "E39S6c-\(UUID().uuidString)")),
+            defaults: try XCTUnwrap(UserDefaults(suiteName: testSuiteName("E39S6c-\(UUID().uuidString)"))),
             multibusTransportFactory: { route, _, _, _, _, primary, samples, lanes in
                 log.add(.init(reference: route.referenceDeviceUID, primary: primary, peak: samples.map(abs).max() ?? 0, lanes: lanes))
                 return transport ?? FinishedTransport()
@@ -894,7 +894,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
     }
 
     func testAnOffsetIsKeptWithoutAProfileAndSurvivesApplyingTheSpeakersAndARelaunch() throws {
-        let suite = "E39S6c-\(UUID().uuidString)"
+        let suite = testSuiteName("E39S6c-\(UUID().uuidString)")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         for rate in Self.rates {
@@ -918,7 +918,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
     }
 
     func testOneDeviceOrTheFlagOffKeepsTheOffsetInTheProfile() throws {
-        let suite = "E39S6c-\(UUID().uuidString)"
+        let suite = testSuiteName("E39S6c-\(UUID().uuidString)")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         flags.setEnabled(false, for: .multiDAC)
@@ -1050,7 +1050,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
     }
 
     func testARoomCorrectionTakeEndsWithTheNameOfTheDeviceThatWentAway() throws {
-        let suite = "E39S6c-\(UUID().uuidString)"
+        let suite = testSuiteName("E39S6c-\(UUID().uuidString)")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let all = [device(1, "A", "Desk DAC", rate: 48_000), device(2, "B", "Second DAC", rate: 48_000)]
