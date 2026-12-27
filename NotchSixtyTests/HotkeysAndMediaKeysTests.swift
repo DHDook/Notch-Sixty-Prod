@@ -88,6 +88,10 @@ final class HotkeysAndMediaKeysTests: XCTestCase {
             target: FakeTarget(), monitor: monitor, perform: { _ in }, isEnabled: { true })
         XCTAssertEqual(keys.monitoringState, .permissionRequired)
         XCTAssertTrue(ShortcutsSettingsContent.statusText(.permissionRequired).contains("Input Monitoring"))
+        for state in [GlobalVolumeKeyMonitoringState.active, .stopped] {
+            XCTAssertFalse(ShortcutsSettingsContent.statusText(state).contains("device group"))
+            XCTAssertTrue(ShortcutsSettingsContent.statusText(state, groups: true).contains("device group"))
+        }
     }
 
     func testUpAndDownUseTheConfiguredStepAndFineModifierUsesAQuarter() {
