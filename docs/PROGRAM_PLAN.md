@@ -873,7 +873,8 @@ complete checking (app 195, tests 229, widgets 0). No feature flag: a language m
 - [x] S3 `e40/runtime-isolation` (needs-owner): callbacks safe off the main thread, tested without hardware; runtime isolation checks on
 - [x] S4 `e40/engine-sendability` (needs-owner): engine, transport, ANC and MIMO diagnostics; every `@unchecked Sendable` removed or explained
 - [x] S5 `e40/swift-6-mode` (needs-owner): `SWIFT_VERSION` 6.0 for all targets, full suite with graduated flags on and off
-- [ ] S6 `e40/test-profile-store`: a test host keeps its own profile store (E40 G15)
+- [x] S6 `e40/test-profile-store`: a test host keeps its own profile store (E40 G15)
+- [ ] S7 `e40/test-preferences`: a test host keeps its own preferences (E40 G16)
 - [ ] Epic close: two green nightlies on `main` after S5, render benchmarks within budget
 
 ### E23 Legacy engine removal

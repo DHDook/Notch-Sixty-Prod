@@ -155,9 +155,7 @@ struct HRTFAuditionPreferenceStore: Sendable {
     var rootURL: URL
 
     init(rootURL: URL? = nil) {
-        self.rootURL = rootURL ?? FileManager.default.urls(
-            for: .applicationSupportDirectory, in: .userDomainMask
-        )[0]
+        self.rootURL = rootURL ?? ProductProcessEnvironment.applicationSupport
             .appendingPathComponent("Notch Sixty", isDirectory: true)
             .appendingPathComponent("HRTF Auditions", isDirectory: true)
     }

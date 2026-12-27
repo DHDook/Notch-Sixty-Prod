@@ -212,13 +212,13 @@ enum Speaker3DMeasurementCapture {
 
 /// The saved measurements, one file each under Application Support (inside the sandbox container).
 final class Speaker3DMeasurementStore: Sendable {
-    private let rootURL: URL
+    let rootURL: URL
 
     init(rootURL: URL? = nil) {
         if let rootURL {
             self.rootURL = rootURL
         } else {
-            let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            let support = ProductProcessEnvironment.applicationSupport
             self.rootURL = support
                 .appendingPathComponent("Notch Sixty", isDirectory: true)
                 .appendingPathComponent("3D Sound Measurements", isDirectory: true)

@@ -94,9 +94,7 @@ final class BlindTestHistoryStore: ObservableObject {
     }
 
     nonisolated static func defaultURL() -> URL {
-        let base = (try? FileManager.default.url(
-            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true))
-            ?? FileManager.default.temporaryDirectory
+        let base = ProductProcessEnvironment.applicationSupport
         return base.appendingPathComponent("NotchSixty", isDirectory: true)
             .appendingPathComponent("blind-listening-history.json")
     }
