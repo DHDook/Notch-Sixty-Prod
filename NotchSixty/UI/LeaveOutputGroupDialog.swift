@@ -25,8 +25,7 @@ private struct LeaveOutputGroupDialog: ViewModifier {
                 ) { choice in
                     Button("Leave the group", role: .destructive) {
                         do {
-                            try profiles.leaveOutputGroup(playingOn: choice.deviceUID)
-                            error = nil
+                            error = try profiles.leaveOutputGroup(playingOn: choice.deviceUID)
                         } catch { self.error = error.localizedDescription }
                     }
                     Button("Cancel", role: .cancel) {}

@@ -390,8 +390,9 @@ final class E39SetupChangeFlowTests: XCTestCase {
                     let now = try XCTUnwrap(app.engine.speakerRoutingConfiguration)
                     XCTAssertEqual(trims(now), [0, -2.5, moves ? min(subTrim, 0) : subTrim], label)
                     XCTAssertEqual(now.speakers[1].ways[0].delayMilliseconds, 1.25, label)
-                    XCTAssertEqual(now.speakers[2].ways[0].delayMilliseconds, moves ? 0 : 2, label)
-                    XCTAssertEqual(now.speakers[2].ways[0].polarityInverted, !moves, label)
+                    // G170: the subwoofer keeps its delay and polarity on the other output too.
+                    XCTAssertEqual(now.speakers[2].ways[0].delayMilliseconds, 2, label)
+                    XCTAssertTrue(now.speakers[2].ways[0].polarityInverted, label)
                     XCTAssertEqual(app.profiles.selectedSystemProfile?.state.speakerRouting, now, label)
                     app.model.cancel()
                     await settled(app, label)
@@ -399,6 +400,26 @@ final class E39SetupChangeFlowTests: XCTestCase {
                     app.engine.stop()
                 }
             }
+        }
+    }
+
+    /// G170: speakers moved within the devices that play keep their delay; a wholly different device, or the Dashboard's
+    /// choice of output, takes none.
+    func testDelaysDoNotFollowToAWhollyDifferentDevice() async throws {
+        let app = try launch()
+        try await prepare(.tunedGroup, app)
+        let base = app.profiles.captureSystemState()
+        for (uid, follows, expected) in [("dac", true, 1.25), ("dac", false, 0), ("third", true, 0)] {
+            var wanted = Self.arrangement([uid])  // left and right swapped, so that both move
+            wanted.speakers[0].feed = .direct(Self.ep(uid, 1))
+            wanted.speakers[1].feed = .direct(Self.ep(uid, 0))
+            let speakers = try SpeakerSetupTargets.speakers(
+                wanted, base: base, topologyPreset: .current(from: base), chosenOutput: uid,
+                followsSpeakers: follows, engine: app.engine, profiles: app.profiles)
+            let target = speakers.target
+            XCTAssertEqual(speakers.resetNote == nil, expected != 0, "\(uid) \(follows) \(speakers.resetNote ?? "")")
+            let profile = try XCTUnwrap(target.outputDeviceProfile.value ?? nil, uid)
+            XCTAssertEqual(profile.speakerAssignments[1].calibration?.delayMilliseconds ?? 0, expected, "\(uid) \(follows)")
         }
     }
 
@@ -449,7 +470,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
                 XCTAssertEqual(app.model.step, .microphone, "\(label): \(app.model.message ?? "")")
                 XCTAssertNotNil(app.engine.activeOutputGroup, label)
                 XCTAssertEqual(levels(app), [
-                    "0.0 dB, 0.0 ms, false", "-2.5 dB, 1.25 ms, false", moves ? "-8.0 dB, 0.0 ms, false" : "-8.0 dB, 2.0 ms, true",
+                    "0.0 dB, 0.0 ms, false", "-2.5 dB, 1.25 ms, false", "-8.0 dB, 2.0 ms, true",  // G170: also when it moves
                 ], label)
                 let after = levels(app)
                 XCTAssertEqual(levels(try launch(rate: rate)), after, "\(label): a relaunch has them too")

@@ -178,6 +178,7 @@ extension SystemSetupFlowModel {
             if reason != nil { flow.choices.arrangement = chosen }
             persistSession()
             done(reason)
+            if reason == nil, let note = change.resetNote { message = note }  // after the next step has opened
         }
     }
 
@@ -202,6 +203,7 @@ extension SystemSetupFlowModel {
         var endsTrial: Bool
         var keepsCorrection: Bool
         var droppedCrossover: HighPassLowering?
+        var resetNote: String?
     }
 
     /// The chosen speakers as a setup value. Nothing is written.
@@ -250,7 +252,7 @@ extension SystemSetupFlowModel {
         guard !before.isEmpty || !after.isEmpty else {
             return SpeakersChange(
                 target: target, arrangement: speakers.arrangement, endsTrial: false, keepsCorrection: true,
-                droppedCrossover: speakers.droppedCrossover ?? forgotten)
+                droppedCrossover: speakers.droppedCrossover ?? forgotten, resetNote: speakers.resetNote)
         }
         // E39 S6b: a correction stays when it was made for the same devices and lanes, without the bass step's grids.
         let fits = roomOnlyInstall.map { room in
@@ -269,7 +271,7 @@ extension SystemSetupFlowModel {
         }
         return SpeakersChange(
             target: target, arrangement: speakers.arrangement, endsTrial: true, keepsCorrection: keeps,
-            droppedCrossover: speakers.droppedCrossover ?? forgotten)
+            droppedCrossover: speakers.droppedCrossover ?? forgotten, resetNote: speakers.resetNote)
     }
 
     /// Ends a setup change: at once, or after playback has started again.

@@ -9,6 +9,8 @@ struct ProductionOutputRoutingPage: View {
     let devices: [AudioOutputDevice]
     /// E39 S6a: each member's start offset state, for the delay column (empty when no group plays).
     var offsets: [String: OutputGroupOffsetStatus] = [:]
+    /// E39 S8 (G18): read once a second while the page is shown, so the drift and delay columns follow the engine.
+    var health: @MainActor () -> [OutputGroupDeviceHealth] = { [] }
     /// Opens the E8 routing editor (the Speakers page) for per-way EQ, limiter and commissioning (E39 S3).
     var openRoutingEditor: () -> Void = {}
     /// E39 S6h: fills each device's sample format menu; nil shows none.
@@ -54,6 +56,12 @@ struct ProductionOutputRoutingPage: View {
         .onAppear { model.reload(devices: devices, offsets: offsets) }
         .onChange(of: devices) { _, new in model.reload(devices: new, offsets: offsets) }
         .onChange(of: offsets) { _, new in model.reload(devices: devices, offsets: new) }
+        .task {
+            while !Task.isCancelled {
+                model.setHealth(health())
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
     }
 
     // MARK: Devices
@@ -448,12 +456,13 @@ struct ProductionOutputRoutingHost: View {
                 LegacyRoutingNotice.make(
                     routing: engine.multiOutputRoutingConfiguration, bassManagement: engine.bassManagementConfiguration,
                     driverProcessing: engine.speakerDriverProcessingConfiguration)
-            }))
+            }, resetNote: { profiles.setupResetNote }))
     }
 
     var body: some View {
         ProductionOutputRoutingPage(
-            model: model, devices: engine.outputDevices, offsets: engine.outputGroupOffsetStatuses, openRoutingEditor: { navigation.systemTab = .speakers },
+            model: model, devices: engine.outputDevices, offsets: engine.outputGroupOffsetStatuses,
+            health: { engine.outputGroupDeviceHealth }, openRoutingEditor: { navigation.systemTab = .speakers },
             engine: engine)
             .onChange(of: profiles.setupChangeStatus) { _, status in
                 model.setupChanged(devices: engine.outputDevices, offsets: engine.outputGroupOffsetStatuses, failure: status.failure)

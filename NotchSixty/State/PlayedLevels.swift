@@ -8,7 +8,10 @@ import Foundation
 /// - A speaker that stays on its output keeps everything it plays with.
 /// - One that goes back to its output from before the run has its earlier values, but not a higher trim than now.
 /// - Any other gets the lowest trim of the speaker and of the output, and never a boost. One of the two that does not play
-///   now counts with its trim from before the run.
+///   now counts with its trim from before the run. In a stored arrangement (`followsSpeakers`, G170) it keeps the
+///   speaker's own delay and polarity, never those of another speaker's output, and `resetNote` names one that could not.
+///
+/// A subwoofer's number is only its place in the list, so a subwoofer is told by its output (`subwoofer(at:)`).
 ///
 /// The limiter and the power limit that protect a driver go the same way, the strictest one winning (E39 S6h, G110). A
 /// speaker with one output that stays where it is keeps that whole way: its filters, EQ and FIR as well. One that moves
@@ -61,12 +64,17 @@ struct PlayedLevels {
     private let now: [Output]
     private let before: [Output]
     private let deviceNames: [String: String]
+    private let followsSpeakers: Bool
+    /// An edit that knows which speaker it moved: the new output to the one the speaker played on.
+    private let moved: [PhysicalOutputEndpoint: PhysicalOutputEndpoint]
 
     /// `played`: what this run played before, newest first. A speaker that was aligned in the run and switched off since
-    /// counts with its aligned level, not with the one from before the run (G110).
+    /// counts with its aligned level, not with the one from before the run (G110). `followsSpeakers`: the speakers are
+    /// compiled from an arrangement on a device that plays now, so a moved one is the same physical speaker.
     init(
         now: SpeakerSetupState, before: SpeakerSetupState?, played: [SpeakerSetupState] = [],
-        deviceNames: [String: String] = [:]
+        deviceNames: [String: String] = [:], followsSpeakers: Bool = false,
+        moved: [PhysicalOutputEndpoint: PhysicalOutputEndpoint] = [:]
     ) {
         self.now = Self.outputs(of: now)
         var earlier: [Output] = []
@@ -78,6 +86,8 @@ struct PlayedLevels {
         }
         self.before = earlier
         self.deviceNames = deviceNames
+        self.followsSpeakers = followsSpeakers
+        self.moved = moved
     }
 
     /// The speaker each lane of a routing plays: its own layout's, or an enabled profile's, as the graph numbers them (S6c,
@@ -137,17 +147,99 @@ struct PlayedLevels {
         return before.filter { (!speakerPlays && $0.source == source) || (!outputPlays && $0.endpoint == endpoint) }
     }
 
-    private func kept(_ source: Source, at endpoint: PhysicalOutputEndpoint, compiled: Level) -> Kept {
-        if let same = now.first(where: { $0.source == source && $0.endpoint == endpoint }) { return Kept(level: same.level) }
+    /// What can be at a subwoofer output of the new setup. `output` is the subwoofer that is there, nil when that cannot be
+    /// told; `involved` are those whose levels count, `candidates` all it can be, also ones switched off during the run.
+    private struct Sub {
+        var output: Output?
+        var involved: [Output] = []
+        var candidates: [Output] = []
+        /// The one whose driver settings go to the output: `output`, or any of `involved` when they all have the same ones and
+        /// none of the new outputs is an added subwoofer.
+        var settings: Output?
+        /// Driver settings are at stake and it cannot be told where they go.
+        var isUntold = false
+    }
+
+    private static func hasSameSettings(_ one: Output, _ other: Output) -> Bool {
+        let a = one.way, b = other.way
+        return (a?.eq ?? []) == (b?.eq ?? []) && a?.linkwitz == b?.linkwitz && a?.linearisation == b?.linearisation
+            && a?.importedFIR == b?.importedFIR && a?.highPass == b?.highPass && a?.lowPass == b?.lowPass
+    }
+
+    /// The subwoofer at `endpoint`: the one an edit moved there, else the one that plays there, else the one of this number
+    /// that played there before the run, else the only one that left its output when this is the only new one.
+    /// `compiled`: the subwoofer outputs of the new setup. nil for a main speaker, which its role names.
+    private func subwoofer(at endpoint: PhysicalOutputEndpoint, _ source: Source, compiled: [PhysicalOutputEndpoint]) -> Sub? {
+        guard Self.subNumber(source) != nil else { return nil }
+        let playing = (now.contains { Self.subNumber($0.source) != nil } ? now : before)
+            .filter { Self.subNumber($0.source) != nil }
+        let known = moved[endpoint].flatMap { from in playing.first { $0.endpoint == from } }
+            ?? playing.first { $0.endpoint == endpoint }
+            ?? before.first { $0.source == source && $0.endpoint == endpoint }
+        if let known { return Sub(output: known, involved: [known], candidates: [known], settings: known) }
+        let vacated = playing.filter { !compiled.contains($0.endpoint) }
+        // With them, one that was switched off during the run while another played on: it can be the one on a new output.
+        let candidates = vacated + before.filter { old in
+            Self.subNumber(old.source) != nil && !compiled.contains(old.endpoint)
+                && !playing.contains { $0.source == old.source || $0.endpoint == old.endpoint }
+        }
+        let fresh = compiled.filter { new in !playing.contains { $0.endpoint == new } }
+        if candidates.count == 1, fresh.count == 1 {
+            return Sub(output: candidates[0], involved: candidates, candidates: candidates, settings: candidates[0])
+        }
+        let shared = candidates.first.flatMap { first in
+            fresh.count <= candidates.count && candidates.allSatisfy { Self.hasSameSettings($0, first) } ? first : nil
+        }
+        let isSet = candidates.contains {
+            $0.way.map { Self.voicing(of: $0) != nil || $0.highPass != nil || $0.lowPass != nil } ?? false
+        }
+        // Their levels count by number and output already (`idle`), so only those that played on are `involved`.
+        return Sub(
+            output: nil, involved: vacated, candidates: candidates, settings: shared, isUntold: shared == nil && isSet)
+    }
+
+    /// An edit moved a speaker onto this output, so a match by number says nothing about it.
+    private func isMovedSub(_ endpoint: PhysicalOutputEndpoint, _ sub: Sub?) -> Bool { sub != nil && moved[endpoint] != nil }
+
+    /// The delay and polarity a speaker takes to another output: those of its way `index` of `count`, as it plays now or,
+    /// when it is off, played last. nil when it is new, has other ways, or is a subwoofer that cannot be told.
+    private func carried(_ source: Source, sub: Sub?, index: Int, count: Int) -> Level? {
+        guard followsSpeakers else { return nil }
+        if let sub { return count == 1 ? sub.output?.level : nil }
+        var own = now.filter { $0.source == source }
+        if own.isEmpty { own = before.filter { $0.source == source } }
+        own.sort { $0.index < $1.index }
+        return own.count == count ? own[index].level : nil
+    }
+
+    private static func subNumber(_ source: Source) -> Int? {
+        if case .sub(let number) = source { return number }
+        return nil
+    }
+
+    private func kept(
+        _ source: Source, at endpoint: PhysicalOutputEndpoint, compiled: Level, carried: Level?, sub: Sub?
+    ) -> Kept {
+        let isMoved = isMovedSub(endpoint, sub)
+        if !isMoved, let same = now.first(where: { $0.source == source && $0.endpoint == endpoint }) {
+            return Kept(level: same.level)
+        }
+        let involved = (sub?.involved ?? []).map(\.level.trimDB)
+        // The subwoofer output plays on, under another number.
+        let stays = !isMoved && sub != nil && now.contains { $0.endpoint == endpoint && Self.subNumber($0.source) != nil }
         let playing = now.filter { $0.source == source || $0.endpoint == endpoint }.map(\.level.trimDB)
-        if let same = before.first(where: { $0.source == source && $0.endpoint == endpoint }) {
+        if !isMoved, !stays, let same = before.first(where: { $0.source == source && $0.endpoint == endpoint }) {
             var level = same.level
-            level.trimDB = ([level.trimDB] + playing).min() ?? level.trimDB
+            level.trimDB = ([level.trimDB] + playing + involved).min() ?? level.trimDB
             return Kept(level: level, idle: same)
         }
         var level = compiled
+        if let carried {
+            level.delayMilliseconds = carried.delayMilliseconds
+            level.polarityInverted = carried.polarityInverted
+        }
         let quietest = idle(source, endpoint).min { $0.level.trimDB < $1.level.trimDB }
-        if let lowest = (playing + [quietest?.level.trimDB].compactMap { $0 }).min() {
+        if let lowest = (playing + involved + [quietest?.level.trimDB].compactMap { $0 }).min() {
             level.trimDB = min(compiled.trimDB, lowest, 0)
         }
         return Kept(level: level, idle: quietest?.level.trimDB == level.trimDB && !playing.contains(level.trimDB) ? quietest : nil)
@@ -155,18 +247,29 @@ struct PlayedLevels {
 
     /// The outputs whose protection the speaker `source` takes to `endpoint`: the same one, else those of the speaker and of
     /// the output, now and before the run.
-    private func compared(_ source: Source, at endpoint: PhysicalOutputEndpoint) -> (now: [Output], before: [Output]) {
-        if let same = now.first(where: { $0.source == source && $0.endpoint == endpoint }) { return ([same], []) }
-        return (now.filter { $0.source == source || $0.endpoint == endpoint },
-                idle(source, endpoint) + before.filter { $0.source == source && $0.endpoint == endpoint })
+    private func compared(
+        _ source: Source, at endpoint: PhysicalOutputEndpoint, sub: Sub?
+    ) -> (now: [Output], before: [Output]) {
+        if !isMovedSub(endpoint, sub), let same = now.first(where: { $0.source == source && $0.endpoint == endpoint }) {
+            return ([same], [])
+        }
+        let candidates = sub?.candidates ?? []
+        // A main speaker on a subwoofer's old output is not that subwoofer.
+        let playingSubs = now.filter { Self.subNumber($0.source) != nil }.map(\.endpoint)
+        func isInvolved(_ output: Output) -> Bool {
+            Self.subNumber(output.source) != nil && candidates.contains { $0.endpoint == output.endpoint }
+        }
+        return (now.filter { $0.source == source || $0.endpoint == endpoint || isInvolved($0) },
+                idle(source, endpoint) + before.filter { $0.source == source && $0.endpoint == endpoint }
+                    + candidates.filter { !playingSubs.contains($0.endpoint) })
     }
 
     /// The strictest protection of everything `compared` names, and of the new way itself: the lowest ceiling, with the
     /// true-peak guard when any of them has it.
     private func protection(
-        _ source: Source, _ way: RoutedWay
+        _ source: Source, _ way: RoutedWay, sub: Sub?
     ) -> (limiter: RoutingLimiter?, power: RoutingPowerLimit?, isDeclined: Bool?) {
-        let others = compared(source, at: way.endpoint)
+        let others = compared(source, at: way.endpoint, sub: sub)
         let ways = [way] + (others.now + others.before).compactMap(\.way)
         let limiters = ways.compactMap(\.limiter)
         var limiter = limiters.min { $0.ceilingDB < $1.ceilingDB }
@@ -209,31 +312,70 @@ struct PlayedLevels {
         return nil
     }
 
+    // MARK: What was lost
+
+    /// The speakers `target` plays without the delay and polarity they had, as a note for the user; nil when none does. A
+    /// speaker that was removed is not named.
+    func resetNote(in target: SpeakerSetupState) -> String? {
+        let outputs = Self.outputs(of: target)
+        let subs = outputs.filter { Self.subNumber($0.source) != nil }.map(\.endpoint)
+        func isSet(_ level: Level) -> Bool { level.delayMilliseconds != 0 || level.polarityInverted }
+        var names: [String] = []
+        for output in outputs where !isSet(output.level) {
+            var had = subwoofer(at: output.endpoint, output.source, compiled: subs)?.involved
+                ?? now.filter { $0.source == output.source }
+            // Way by way where a main speaker has as many as before; else any of them counts.
+            if Self.subNumber(output.source) == nil, had.count == outputs.filter({ $0.source == output.source }).count {
+                had = had.filter { $0.index == output.index }
+            }
+            let name: String
+            switch output.source {
+            case .speaker(let role): name = role.displayName
+            case .sub(let number): name = "Subwoofer \(number + 1)"
+            case .lane(let lane): name = "Speaker \(lane + 1)"
+            }
+            if had.contains(where: { isSet($0.level) }), !names.contains(name) { names.append(name) }
+        }
+        guard !names.isEmpty else { return nil }
+        return "The delay and polarity of \(names.formatted(.list(type: .and))) were reset. Set them or measure again."
+    }
+
     // MARK: The three forms
 
     func keeping(in compiled: SpeakerRoutingConfiguration?, _ layout: OutputProgramLayout) throws -> SpeakerRoutingConfiguration? {
         guard var routing = compiled, routing.enabled else { return compiled }
         let roles = (routing.programLayout ?? layout).roles
+        let subs = routing.speakers.filter { $0.source.kind == .sub }.flatMap { $0.ways.map(\.endpoint) }
         for s in routing.speakers.indices {
             let source = Source(routing.speakers[s].source, roles)
-            if routing.speakers[s].ways.count == 1, let same = now.first(where: {
+            let first = routing.speakers[s].ways.first?.endpoint
+            if routing.speakers[s].ways.count == 1, let first, moved[first] == nil, let same = now.first(where: {
                 $0.source == source && $0.endpoint == routing.speakers[s].ways[0].endpoint && $0.isWholeSpeaker
             }), let way = same.way {
                 routing.speakers[s].ways[0] = way
                 routing.speakers[s].phaseCompensation = same.phaseCompensation
                 continue
             }
-            let own = ways(source, near: routing.speakers[s].ways.map(\.endpoint))
+            // A subwoofer's settings go by its output; when they differ and it cannot be told which is there, nothing is changed.
+            let own: [Output]
+            if let first, let sub = subwoofer(at: first, source, compiled: subs) {
+                if sub.isUntold { throw untoldSettings(sub.candidates) }
+                own = sub.settings.flatMap { $0.way != nil && $0.isWholeSpeaker ? $0 : nil }.map { [$0] } ?? []
+            } else {
+                own = ways(source, near: routing.speakers[s].ways.map(\.endpoint))
+            }
             let moves = own.count == routing.speakers[s].ways.count
             if moves, own.count == 1 { routing.speakers[s].phaseCompensation = own.first?.phaseCompensation }
             for w in routing.speakers[s].ways.indices {
                 var way = routing.speakers[s].ways[w]
+                let sub = subwoofer(at: way.endpoint, source, compiled: subs)
                 let level = kept(source, at: way.endpoint, compiled: Level(
-                    trimDB: way.trimDB, delayMilliseconds: way.delayMilliseconds, polarityInverted: way.polarityInverted)).level
+                    trimDB: way.trimDB, delayMilliseconds: way.delayMilliseconds, polarityInverted: way.polarityInverted),
+                    carried: carried(source, sub: sub, index: w, count: routing.speakers[s].ways.count), sub: sub).level
                 way.trimDB = level.trimDB
                 way.delayMilliseconds = level.delayMilliseconds
                 way.polarityInverted = level.polarityInverted
-                (way.limiter, way.powerLimit, way.limiterDeclined) = protection(source, routing.speakers[s].ways[w])
+                (way.limiter, way.powerLimit, way.limiterDeclined) = protection(source, routing.speakers[s].ways[w], sub: sub)
                 if moves, let played = own[w].way {
                     Self.moveVoicing(of: played, to: &way, isWholeSpeaker: own.count == 1)
                 }
@@ -245,14 +387,16 @@ struct PlayedLevels {
 
     func keeping(in compiled: OutputDeviceProfileConfiguration?) throws -> OutputDeviceProfileConfiguration? {
         guard var profile = compiled, profile.enabled else { return compiled }
+        let subs = profile.subwooferAssignments.map(\.destination)
         for i in profile.speakerAssignments.indices {
             let main = profile.speakerAssignments[i]
             var own = main.calibration ?? SemanticSpeakerCalibration()
             let level = try fitting(
                 kept(.speaker(main.role), at: main.destination, compiled: Level(
-                    trimDB: own.trimDB, delayMilliseconds: own.delayMilliseconds, polarityInverted: own.polarityInverted)),
+                    trimDB: own.trimDB, delayMilliseconds: own.delayMilliseconds, polarityInverted: own.polarityInverted),
+                    carried: carried(.speaker(main.role), sub: nil, index: 0, count: 1), sub: nil),
                 SemanticSpeakerCalibration.trimRangeDB, SemanticSpeakerCalibration.delayRangeMilliseconds, main.role.displayName,
-                .speaker(main.role), main.destination)
+                .speaker(main.role), main.destination, sub: nil)
             own.trimDB = level.trimDB
             own.delayMilliseconds = level.delayMilliseconds
             own.polarityInverted = level.polarityInverted
@@ -261,11 +405,13 @@ struct PlayedLevels {
         for i in profile.subwooferAssignments.indices {
             let sub = profile.subwooferAssignments[i]
             var own = sub.calibration ?? PhysicalSubwooferCalibration()
+            let there = subwoofer(at: sub.destination, .sub(Int(sub.index)), compiled: subs)
             let level = try fitting(
                 kept(.sub(Int(sub.index)), at: sub.destination, compiled: Level(
-                    trimDB: own.gainDB, delayMilliseconds: own.delayMilliseconds, polarityInverted: own.polarityInverted)),
+                    trimDB: own.gainDB, delayMilliseconds: own.delayMilliseconds, polarityInverted: own.polarityInverted),
+                    carried: carried(.sub(Int(sub.index)), sub: there, index: 0, count: 1), sub: there),
                 PhysicalSubwooferCalibration.gainRangeDB, PhysicalSubwooferCalibration.delayRangeMilliseconds,
-                "Subwoofer \(sub.index + 1)", .sub(Int(sub.index)), sub.destination)
+                "Subwoofer \(sub.index + 1)", .sub(Int(sub.index)), sub.destination, sub: there)
             own.gainDB = level.trimDB
             own.delayMilliseconds = level.delayMilliseconds
             own.polarityInverted = level.polarityInverted
@@ -280,9 +426,10 @@ struct PlayedLevels {
             let endpoint = PhysicalOutputEndpoint(deviceUID: uid, channelIndex: channel)
             let level = try fitting(
                 kept(.speaker(role), at: endpoint, compiled: Level(
-                    trimDB: own.trimDB, delayMilliseconds: own.delayMs, polarityInverted: own.polarityInverted)),
+                    trimDB: own.trimDB, delayMilliseconds: own.delayMs, polarityInverted: own.polarityInverted),
+                    carried: carried(.speaker(role), sub: nil, index: 0, count: 1), sub: nil),
                 SpeakerFeedCalibration.trimRangeDB, SpeakerFeedCalibration.delayRangeMs, role.displayName, .speaker(role),
-                endpoint)
+                endpoint, sub: nil)
             return SpeakerFeedCalibration(
                 trimDB: level.trimDB, delayMs: level.delayMilliseconds, polarityInverted: level.polarityInverted)
         }
@@ -296,15 +443,17 @@ struct PlayedLevels {
     /// power limit, on another device as well.
     private func fitting(
         _ kept: Kept, _ trims: ClosedRange<Double>, _ delays: ClosedRange<Double>, _ name: String, _ source: Source,
-        _ endpoint: PhysicalOutputEndpoint
+        _ endpoint: PhysicalOutputEndpoint, sub: Sub?
     ) throws -> Level {
         var level = kept.level
         func protected(_ output: Output) -> Bool { output.way?.limiter != nil || output.way?.powerLimit != nil }
         /// EQ and the rest go with the speaker, so what another speaker played on this output does not count (G110).
+        let there = sub?.candidates ?? []
         func voiced(_ output: Output) -> Bool {
-            output.source == source && output.isWholeSpeaker && output.way.flatMap(Self.voicing) != nil
+            (output.source == source || there.contains { $0.endpoint == output.endpoint })
+                && output.isWholeSpeaker && output.way.flatMap(Self.voicing) != nil
         }
-        let others = compared(source, at: endpoint)
+        let others = compared(source, at: endpoint, sub: sub)
         let isPlaying = now.contains { $0.source == source }
         if let output = (others.now + others.before).first(where: protected)
             ?? (isPlaying ? others.now : others.before).first(where: voiced) {
@@ -333,6 +482,18 @@ struct PlayedLevels {
         }
         level.trimDB = min(level.trimDB, trims.upperBound)
         return level
+    }
+
+    private func untoldSettings(_ candidates: [Output]) -> SystemSetupFlowModel.SystemSetupApplyError {
+        let outputs = candidates.map { outputName($0.endpoint) }.formatted(.list(type: .and))
+        return SystemSetupFlowModel.SystemSetupApplyError(
+            "The subwoofer settings on \(outputs) cannot all be kept, because which subwoofer moves where cannot be told, "
+                + "so nothing was changed. " + (candidates.allSatisfy { one in
+                    now.contains { $0.endpoint == one.endpoint && Self.subNumber($0.source) != nil }
+                }
+                    ? "Move each subwoofer on the Output Routing page, or switch its EQ and filters off in the routing "
+                        + "matrix on the Speakers page first."
+                    : "Cancel the setup to get the earlier subwoofers back, then move each one on the Output Routing page."))
     }
 
     private func outputName(_ endpoint: PhysicalOutputEndpoint) -> String {

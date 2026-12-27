@@ -236,10 +236,12 @@ final class SpeakersArrangementEditorModel: ObservableObject, SpeakerArrangement
         // that would leave a driver without one is refused, and only the routing editor can take it away (G105).
         if !asOneChange { profiles.stampBeforeManualChange(hadConfiguration: hadConfiguration) }
         do {
+            var resetNote: String?
             if asOneChange {
                 let speakers = try SpeakerSetupTargets.speakers(
                     updated, base: base, topologyPreset: topologyPreset, chosenOutput: nil, engine: engine, profiles: profiles)
                 updated = speakers.arrangement
+                resetNote = speakers.resetNote
                 let stamp = profiles.manualChangeStamp(hadConfiguration: hadConfiguration)  // of the setup before the change
                 try profiles.changeSetup(speakers.target)
                 profiles.store(manualChangeStamp: stamp)
@@ -251,7 +253,7 @@ final class SpeakersArrangementEditorModel: ObservableObject, SpeakerArrangement
             let layout = speakerChoices.layout
             speakerChoices = SystemSetupArrangementPlanner.choices(from: updated)
             speakerChoices.layout = layout
-            message = nil
+            message = resetNote
         } catch {
             message = error.localizedDescription
             if !asOneChange { restore(base: base, previous: previousArrangement) }

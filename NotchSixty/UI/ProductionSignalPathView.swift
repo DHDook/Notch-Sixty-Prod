@@ -26,6 +26,12 @@ protocol SignalPathSource: AnyObject {
     func beginLive()
     func endLive()
     func live() -> SignalPathLive?
+    /// E39 S8: the output group's devices; empty without a group.
+    func deviceHealth() -> [OutputGroupDeviceHealth]
+}
+
+extension SignalPathSource {
+    func deviceHealth() -> [OutputGroupDeviceHealth] { [] }
 }
 
 /// The production source: `AudioIOEngine.signalPathSnapshotOffMain()` and the shared meter hub (the only reader of the
@@ -50,6 +56,7 @@ final class EngineSignalPathSource: SignalPathSource {
     }
 
     var isRunning: Bool { engine.lifecycleState == .running }
+    func deviceHealth() -> [OutputGroupDeviceHealth] { engine.outputGroupDeviceHealth }
     func snapshot() async -> SignalPathSnapshot? { await engine.signalPathSnapshotOffMain() }
 
     func beginLive() {
@@ -142,6 +149,7 @@ final class SignalPathPageModel: ObservableObject {
     /// E31 S7 part 3 (G11): the measured peak margin at the five meter points since the chain last changed.
     @Published private(set) var margins: [SignalPathPeakMargin] = []
     @Published private(set) var message: String?
+    @Published private(set) var deviceHealth: [OutputGroupDeviceHealth] = []
     @Published var lane = 0 { didSet { if lane != oldValue { lastKey = nil; Task { await refresh() } } } }
 
     private let source: SignalPathSource
@@ -229,6 +237,11 @@ final class SignalPathPageModel: ObservableObject {
         hold.reset(); heldFor = nil; margins = []
     }
 
+    private func readDeviceHealth() {
+        let next = source.deviceHealth()
+        if next != deviceHealth { deviceHealth = next }
+    }
+
     private func readLive() {
         guard let next = source.live() else { return }
         if next != live { live = next }
@@ -252,7 +265,10 @@ final class SignalPathPageModel: ObservableObject {
         defer { source.endLive() }
         var tick = 0
         while !Task.isCancelled {
-            if tick % 4 == 0 { await refresh() }
+            if tick % 4 == 0 {
+                await refresh()
+                readDeviceHealth()
+            }
             if source.isRunning { readLive() }
             tick += 1
             try? await Task.sleep(nanoseconds: 250_000_000)
@@ -262,6 +278,7 @@ final class SignalPathPageModel: ObservableObject {
     /// One poll of both, for tests that do not run the loop.
     func pollOnce() async {
         await refresh()
+        readDeviceHealth()
         readLive()
     }
 }
@@ -293,6 +310,7 @@ struct ProductionSignalPathView: View {
                 if let message = page.message {
                     Text(message).foregroundStyle(.secondary).accessibilityIdentifier("signalpath.message")
                 }
+                if !page.deviceHealth.isEmpty { OutputGroupHealthList(devices: page.deviceHealth) }
                 if let totals = page.totals { totalsCard(totals) }
                 if let model = page.model {
                     marginCard

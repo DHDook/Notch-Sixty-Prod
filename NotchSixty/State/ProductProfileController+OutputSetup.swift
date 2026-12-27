@@ -44,6 +44,7 @@ extension ProductProfileController {
         _ document: OutputSetupDocument, groupsEnabled: Bool? = nil, lowerHighPass: HighPassConsent = .ask
     ) throws {
         guard groupsEnabled ?? FeatureFlags().isEnabled(.multiDAC) else { throw OutputSetupDocumentError.unavailable }
+        setupResetNote = nil
         if let issue = document.issue { throw OutputSetupDocumentError.invalid(issue) }
         if let block = storedCrossoverBlock { throw block }  // E39 S6d (G68): before the first write
         let selectedOutput = engine.routeConfiguration.selectedOutputUID ?? selectedSystemProfile?.state.associatedOutputUID
@@ -58,16 +59,20 @@ extension ProductProfileController {
         // E39 S6h: with groups in use the page's change is one setup change, checked before anything is written.
         if FeatureFlags().isEnabled(.multiDAC) {
             let setup: SpeakerSetupState
+            var note: String?
             if let arrangement = target.systemArrangement, Self.changesSpeakers(arrangement, from: previousArrangement) {
                 let base = captureSystemState()
-                setup = try SpeakerSetupTargets.speakers(
+                let speakers = try SpeakerSetupTargets.speakers(
                     arrangement, base: base, topologyPreset: SystemSetupTopologyPreset.current(from: base),
-                    chosenOutput: nil, engine: engine, profiles: self).target
+                    chosenOutput: nil, moved: document.movedOutputs, engine: engine, profiles: self)
+                (setup, note) = (speakers.target, speakers.resetNote)
             } else {
                 setup = SpeakerSetupTargets.wiring(
                     document, stored: selectedSystemProfile?.state ?? PlaybackSystemState(), engine: engine, profiles: self)
             }
-            return try changeSetup(setup, lowersHighPass: lowerHighPass == .confirmed)
+            try changeSetup(setup, lowersHighPass: lowerHighPass == .confirmed)
+            setupResetNote = note
+            return
         }
         // E39 S4 (G6): a change to the arrangement's speakers, bass or subs (anything beyond its group) is applied by the
         // one place that compiles and writes an arrangement, so the output device profile, bass management and routing

@@ -325,6 +325,31 @@ final class ClockHealthTests: XCTestCase {
             ClockHealth.transportSummary(reports: [unlocked], devices: devices, meterPPM: ["devB": -320])?.detail, alarm)
     }
 
+    /// E39 S8: several pages reading on a timer take one sample a second between them.
+    func testPacedReadsDoNotAddSamplesWithinASecond() {
+        final class Steady: DeviceClockSource {
+            var reads = 0
+            func reading(for device: ClockDriftDevice) -> DeviceClockReading {
+                reads += 1
+                return .rateScalar(1)
+            }
+        }
+        let source = Steady()
+        let watch = SatelliteDriftWatch()
+        watch.source = source
+        var time = 10.0
+        watch.now = { time }
+        let a = ClockDriftDevice(uid: "a", deviceID: 1, name: "A"), b = ClockDriftDevice(uid: "b", deviceID: 2, name: "B")
+        for _ in 0..<5 { XCTAssertTrue(watch.pacedPoll(master: a, satellites: [b]).isEmpty) }
+        XCTAssertEqual(source.reads, 2)
+        for _ in 1..<SatelliteDriftWatch.settleReadings {
+            time += 1
+            _ = watch.pacedPoll(master: a, satellites: [b])
+        }
+        XCTAssertNotNil(watch.pacedPoll(master: a, satellites: [b])["b"])
+        XCTAssertEqual(source.reads, 2 * SatelliteDriftWatch.settleReadings)
+    }
+
     /// G32: the watch smooths and settles like the drift meter and drops a satellite it cannot read.
     func testSatelliteDriftWatchSettlesAndForgets() throws {
         let source = FakeClock()

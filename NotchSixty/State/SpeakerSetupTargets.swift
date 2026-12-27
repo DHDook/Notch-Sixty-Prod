@@ -14,15 +14,21 @@ enum SpeakerSetupTargets {
         var droppedCrossover: HighPassLowering?
         /// G140: the same question for a device used again, from what its outputs are remembered to feed. Full setup only.
         var earlierCrossover: HighPassLowering?
+        /// The speakers that lose their delay and polarity, for the page to say.
+        var resetNote: String?
     }
 
     /// `arrangement` compiled into a setup value. The outputs keep the levels, the limiters and, where a speaker stays on its
     /// output, everything else they play with (`PlayedLevels`). `earlier` is the setup from before a Full setup run.
     /// `chosenOutput` is the one device to play on when there is no group; without it a page's edit of a single device keeps
     /// the selected output and its routing as they are. `played`: what the run played before, newest first.
+    /// `followsSpeakers` (G170): a moved speaker keeps its delay and polarity, when the new setup still plays on a device
+    /// that plays now. The Dashboard's choice of another output passes false. `moved`: what an edit moved, new output to
+    /// old.
     static func speakers(
         _ arrangement: SystemArrangement, base: PlaybackSystemState, topologyPreset: SystemSetupTopologyPreset,
         chosenOutput: String?, earlier: SpeakerSetupState? = nil, played: [SpeakerSetupState] = [],
+        followsSpeakers: Bool = true, moved: [PhysicalOutputEndpoint: PhysicalOutputEndpoint] = [:],
         engine: AudioIOEngine, profiles: ProductProfileController
     ) throws -> Speakers {
         var arrangement = arrangement
@@ -33,7 +39,11 @@ enum SpeakerSetupTargets {
         let staysPut = group == nil && !leavesGroup && chosenOutput == nil
         let device = group?.leaderUID ?? chosenOutput ?? (staysPut ? selected : arrangement.outputs.deviceUID)
         let names = Dictionary(engine.outputDevices.map { ($0.uid, $0.name) }, uniquingKeysWith: { first, _ in first })
-        let levels = PlayedLevels(now: live, before: earlier, played: played, deviceNames: names)
+        let playing = (live.group.value ?? nil)?.deviceUIDs ?? [selected].compactMap { $0 }
+        let sharesADevice = !Set(group?.deviceUIDs ?? [device].compactMap { $0 }).isDisjoint(with: playing)
+        let levels = PlayedLevels(
+            now: live, before: earlier, played: played, deviceNames: names,
+            followsSpeakers: followsSpeakers && sharesADevice, moved: moved)
         let layout = arrangement.layout
         let liveRouting = live.routing.value ?? nil
 
@@ -84,7 +94,8 @@ enum SpeakerSetupTargets {
             droppedCrossover: droppedCrossover(from: live, to: routing, on: device, names),
             earlierCrossover: HighPassLoweringCheck.leftBehind(
                 on: Set(SpeakerSetupPlanner.devicesInUse(target)).subtracting(SpeakerSetupPlanner.devicesInUse(live)).sorted(),
-                playing: routing, references: profiles.selectedHighPassReferences, names: names))
+                playing: routing, references: profiles.selectedHighPassReferences, names: names),
+            resetNote: levels.resetNote(in: target))
     }
 
     /// A run that went to another device and comes back: the drivers there had filters before, which the setup that plays

@@ -30,6 +30,8 @@ struct OutputSetupDocument: Equatable, Sendable {
     }
 
     var groupSource: GroupSource
+    /// An edit's speakers that changed output, new output to old, for storing this document. Never read from a state.
+    var movedOutputs: [PhysicalOutputEndpoint: PhysicalOutputEndpoint] = [:]
 
     init(group: OutputGroup, arrangement: SystemArrangement?, routing: SpeakerRoutingConfiguration?,
          groupSource: GroupSource) {
