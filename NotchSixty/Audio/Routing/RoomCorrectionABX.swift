@@ -168,7 +168,7 @@ struct RoomCorrectionABXLog: Codable, Equatable, Sendable {
     }
 
     static func defaultDirectory() -> URL? {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+        ProductProcessEnvironment.applicationSupport
             .appendingPathComponent("NotchSixty/ABX", isDirectory: true)
     }
 

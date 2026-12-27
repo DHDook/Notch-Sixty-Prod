@@ -17,9 +17,7 @@ struct AutomaticBackupStore: Sendable {
     var preEraseDirectory: URL { directory.appendingPathComponent("Pre-Erase", isDirectory: true) }
 
     static func standard() -> AutomaticBackupStore {
-        let base = (try? FileManager.default.url(
-            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true))
-            ?? FileManager.default.temporaryDirectory
+        let base = ProductProcessEnvironment.applicationSupport
         return AutomaticBackupStore(
             directory: base.appendingPathComponent("NotchSixty", isDirectory: true)
                 .appendingPathComponent("Backups", isDirectory: true))

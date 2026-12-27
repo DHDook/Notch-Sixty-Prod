@@ -170,7 +170,7 @@ struct MeasurementAnalysisCard: View {
             } else {
                 VStack(alignment: .leading, spacing: DesignSpacing.l.pt) {
                     if let response = source?.response, let confidence = source?.confidence, response.magnitudeDB.count > 1 {
-                        Text("Response (grey where it is not trustworthy)").font(DesignType.sectionTitle.font)
+                        Text("Response (gray where it is not trustworthy)").font(DesignType.sectionTitle.font)
                         MeasurementShadedResponsePlot(response: response, confidence: confidence, height: 140)
                     }
                     if let gated { Text("Impulse response and gate").font(DesignType.sectionTitle.font); MeasurementGatedPlotView(plot: gated) }

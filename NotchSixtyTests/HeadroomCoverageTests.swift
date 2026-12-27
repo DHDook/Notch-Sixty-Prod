@@ -258,7 +258,7 @@ final class HeadroomCoverageTests: XCTestCase {
         result.includesOtherOutputs = true
         XCTAssertTrue(ProductionOutputProtectionSection.headroomText(result).contains("Apply skips it: part of this comes from other outputs"))
         result.programmeIsSilent = true
-        XCTAssertTrue(ProductionOutputProtectionSection.headroomText(result).contains("Apply skips it: no programme reaches it now"))
+        XCTAssertTrue(ProductionOutputProtectionSection.headroomText(result).contains("Apply skips it: no program reaches it now"))
         // The crossover card explains it once for all rows, so the rows do not repeat it.
         result.hasOwnTrim = false
         XCTAssertEqual(result.applySkipReason, "a crossover output has no trim of its own")

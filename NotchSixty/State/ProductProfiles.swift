@@ -1338,7 +1338,7 @@ final class ProductProfileController: ObservableObject {
     let eqComparison: EQComparisonController
     /// E27 S2b: program spectrum overlay on the Equalizer graph.
     let eqProgramAnalyser: EQProgramAnalyserController
-    private let storageURL: URL
+    let storageURL: URL
     private(set) var didRestoreSelection = false
     private var didLoadArchive = false
     private var audioUnitHostObservation: AnyCancellable?
@@ -3342,9 +3342,7 @@ final class ProductProfileController: ObservableObject {
     }
 
     private static func defaultStorageURL() -> URL {
-        let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Library/Application Support", isDirectory: true)
+        let root = ProductProcessEnvironment.applicationSupport
         return root
             .appendingPathComponent("Notch Sixty", isDirectory: true)
             .appendingPathComponent("profiles-v1.json", isDirectory: false)
@@ -4062,9 +4060,7 @@ struct RoomCorrectionProjectStore: Sendable {
     }
 
     private static func defaultRootDirectory() -> URL {
-        let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Library/Application Support", isDirectory: true)
+        let root = ProductProcessEnvironment.applicationSupport
         return root
             .appendingPathComponent("Notch Sixty", isDirectory: true)
             .appendingPathComponent("Room Correction", isDirectory: true)

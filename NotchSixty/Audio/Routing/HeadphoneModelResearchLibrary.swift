@@ -157,9 +157,7 @@ struct HeadphoneModelMeasurementLibrary: Sendable {
         if let rootURL {
             self.rootURL = rootURL
         } else {
-            self.rootURL = FileManager.default.urls(
-                for: .applicationSupportDirectory, in: .userDomainMask
-            )[0]
+            self.rootURL = ProductProcessEnvironment.applicationSupport
                 .appendingPathComponent("Notch Sixty", isDirectory: true)
                 .appendingPathComponent("Headphone Model Measurements", isDirectory: true)
         }
