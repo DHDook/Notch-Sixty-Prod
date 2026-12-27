@@ -179,7 +179,8 @@ extension AudioIOEngine {
         guard recovery.crossoverGap.active, generation == recovery.crossoverGap.generation else { return }
         // A change that owns its gap always ends it itself, however long its plug-ins take to load.
         // So does the wait for a lost group member (G112), which can last for hours.
-        if recovery.crossoverGap.owned || transport.setupChangeRunning || recovery.groupWait != nil { return scheduleCrossoverGapLimit(generation) }
+        if recovery.crossoverGap.owned || transport.setupChangeRunning || recovery.groupWait != nil
+            || recovery.groupRateWritesInFlight > 0 { return scheduleCrossoverGapLimit(generation) }  // G14
         endCrossoverGap()
     }
 }

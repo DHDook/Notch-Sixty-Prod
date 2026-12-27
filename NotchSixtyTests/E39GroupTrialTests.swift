@@ -85,6 +85,7 @@ final class E39GroupTrialTests: XCTestCase {
 
     /// The bass step's Revert would overwrite the new crossover and leave the old bass lanes in room correction.
     func testMonoBassOnOneDeviceAfterAGroupsBassTrialKeepsTheNewCrossoverAtEveryRate() async throws {
+        try requireGraduated(.multiDAC)
         for rate in Self.rates {
             for withCorrection in [false, true] {
                 let label = "\(rate) Hz, correction \(withCorrection)"
@@ -128,6 +129,7 @@ final class E39GroupTrialTests: XCTestCase {
     }
 
     func testJoiningAGroupEndsTheOneDeviceTrial() async throws {
+        try requireGraduated(.multiDAC)
         for withBass in [false, true] {
             let label = "mono bass applied: \(withBass)"
             let rig = try rig()
@@ -166,6 +168,7 @@ final class E39GroupTrialTests: XCTestCase {
 
     /// Bass applied while the alignment is off, then the alignment: its Revert takes both off and leaves no bass values.
     func testRevertingAnAlignmentMadeOverBassLeavesNoBassValues() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try rig()
         defer { rig.tearDown() }
         let model = rig.model
@@ -215,6 +218,7 @@ final class E39GroupTrialTests: XCTestCase {
     /// Revert of the alignment takes the bass step off with it, on a group, on one device and with the flag off. When the
     /// file refuses, both stay applied and nothing has moved.
     func testRevertingTheAlignmentTakesTheBassOffWithItOrChangesNothing() async throws {
+        try requireGraduated(.multiDAC)
         for (grouped, flag) in [(true, true), (false, true), (false, false)] {
             let label = "group \(grouped), flag \(flag)"
             flags.setEnabled(flag, for: .multiDAC)
@@ -313,6 +317,7 @@ final class E39GroupTrialTests: XCTestCase {
     /// The app ended while the trial was on, without Close: what the bass step replaced is gone, so nothing is taken off by
     /// halves. Close puts all of it back, and the trial can be taken off step by step again after that.
     func testAfterTheAppEndedMidTrialNoStepIsTakenOffByHalves() async throws {
+        try requireGraduated(.multiDAC)
         for (grouped, bass) in [(true, BassHandling.dspToSubOutputs), (false, .dspToSubOutputs), (false, .dspMonoToMains)] {
             for flag in grouped ? [true] : [true, false] {
                 let label = "group \(grouped), \(bass), flag \(flag)"
@@ -395,6 +400,7 @@ final class E39GroupTrialTests: XCTestCase {
 
     /// An alignment made over the bass step sets the sub's level itself, so taking the bass off leaves that level alone.
     func testRevertingOnlyTheBassKeepsAnAlignmentMadeAfterIt() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try rig()
         defer { rig.tearDown() }
         let model = rig.model
@@ -422,6 +428,7 @@ final class E39GroupTrialTests: XCTestCase {
 
     /// A correction the file refused is not what a later Revert of the bass installs.
     func testACorrectionThatWasRefusedIsNotInstalledByABassRevert() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try rig()
         defer { rig.tearDown() }
         let model = rig.model
@@ -446,6 +453,7 @@ final class E39GroupTrialTests: XCTestCase {
     /// A measured group is measured again and the run is left, by Cancel or by Close: its earlier trims, delays, bass and
     /// correction are back, playing and stored.
     func testLeavingASecondRunOnAMeasuredGroupPutsItsCalibrationBack() async throws {
+        try requireGraduated(.multiDAC)
         for closes in [false, true] {
             let label = closes ? "close" : "cancel"
             let rig = try rig()
@@ -503,6 +511,7 @@ final class E39GroupTrialTests: XCTestCase {
     }
 
     func testUndoAndRedoCarryAGroupsAlignmentAtEveryRate() async throws {
+        try requireGraduated(.multiDAC)
         for rate in Self.rates {
             let label = "\(rate) Hz"
             let rig = try rig(rate: rate)
@@ -534,6 +543,7 @@ final class E39GroupTrialTests: XCTestCase {
 
     /// A snapshot holds the speaker routing (S6d), so a restore keeps a group's calibration, or puts back the saved one.
     func testASnapshotRestoreBringsBackAGroupsAlignment() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try rig()
         defer { rig.tearDown() }
         begin(rig)
@@ -568,6 +578,7 @@ final class E39GroupTrialTests: XCTestCase {
 
     /// G57: a snapshot from before Bass was applied, restored after it, stores its levels with its own room correction.
     func testASnapshotFromBeforeTheBassStoresLevelsAndRoomLanesThatBelongTogether() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try rig()
         defer { rig.tearDown() }
         begin(rig)
@@ -617,6 +628,7 @@ final class E39GroupTrialTests: XCTestCase {
     }
 
     func testAGroupsCalibrationAndItsRevertSurviveARelaunchAtEveryRate() async throws {
+        try requireGraduated(.multiDAC)
         for rate in Self.rates {
             let label = "\(rate) Hz"
             let rig = try rig(rate: rate)
@@ -648,6 +660,7 @@ final class E39GroupTrialTests: XCTestCase {
 
     /// A calibration the profile file refuses is not left playing.
     func testACalibrationThatCannotBeStoredChangesNothing() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try rig()
         defer { rig.tearDown() }
         begin(rig)
@@ -675,6 +688,7 @@ final class E39GroupTrialTests: XCTestCase {
     /// The file stops taking writes while the bass step is applied: the levels and the room lanes are stored together, so
     /// neither stays, and the step can be applied again once the file can be written.
     func testABassStepThatCannotBeStoredLeavesNothingBehind() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try rig()
         defer { rig.tearDown() }
         begin(rig)
@@ -720,6 +734,7 @@ final class E39GroupTrialTests: XCTestCase {
     /// The selected system stores a crossover the engine does not hold, while the engine still plays a measured group:
     /// measuring, applying and reverting are refused and nothing changes.
     func testNothingIsMeasuredOrAppliedWhileAStoredCrossoverIsNotLoaded() async throws {
+        try requireGraduated(.multiDAC)
         for (bassApplied, corrected) in [(false, false), (true, false), (true, true)] {
             let label = "bass applied \(bassApplied), corrected \(corrected)"
             let rig = try rig()
@@ -806,6 +821,7 @@ final class E39GroupTrialTests: XCTestCase {
     /// A setup change (S6f) is starting playback again: a group's sweeps, calibration and Revert are refused, because a
     /// rollback would drop them, and they work again afterwards.
     func testNothingIsMeasuredOrAppliedWhileASetupChangeRuns() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try rig()
         defer { rig.tearDown() }
         begin(rig)
@@ -846,6 +862,7 @@ final class E39GroupTrialTests: XCTestCase {
 
     /// Switching to another Playback System and back goes through S6f's path: the group's calibration comes back with it.
     func testAGroupsCalibrationComesBackAfterASystemSwitch() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try rig()
         defer { rig.tearDown() }
         let plain = rig.profiles.saveCurrentSystemProfile(named: "Plain")
@@ -876,6 +893,7 @@ final class E39GroupTrialTests: XCTestCase {
     /// The system is deleted, or another one is selected, while the correction or the bass step is being designed. The
     /// next one plays the same group through its own loaded crossover, so nothing else would refuse the design.
     func testADesignIsNotAppliedWhenTheSystemChangesMeanwhile() async throws {
+        try requireGraduated(.multiDAC)
         for deleted in [true, false] {
             for correction in [true, false] {
                 let label = "deleted \(deleted), correction \(correction)"
@@ -958,6 +976,7 @@ final class E39GroupTrialTests: XCTestCase {
     // MARK: The same group again
 
     func testApplyingTheSameGroupAgainKeepsTheCorrectionWithoutTheBassGrids() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try rig()
         defer { rig.tearDown() }
         let model = rig.model
@@ -979,6 +998,7 @@ final class E39GroupTrialTests: XCTestCase {
 
     /// The page shows the changed crossover, the engine still plays the earlier one: no later step opens until Next.
     func testAChangedCrossoverMustBeInUseBeforeALaterStepOpens() throws {
+        try requireGraduated(.multiDAC)
         for edit in ["frequency", "slope", "phase"] {
             let rig = try rig()
             defer { rig.tearDown() }
@@ -1036,6 +1056,7 @@ final class E39GroupTrialTests: XCTestCase {
 
     /// As before S6b: the routing goes only when the starting state had the group, and nothing publishes a group.
     func testOneDeviceAppliedOverAStoredGroupWithTheFlagOff() throws {
+        try requireGraduated(.multiDAC)
         for baseHasGroup in [true, false] {
             let label = "the starting state has the group: \(baseHasGroup)"
             let rig = try rig()
@@ -1065,6 +1086,7 @@ final class E39GroupTrialTests: XCTestCase {
 
     /// A design is read from and written to the selected system's own profile on the selected output, whatever group is stored.
     func testAStoredGroupIsNotMeasuredWithTheFlagOffAtEveryRate() throws {
+        try requireGraduated(.multiDAC)
         for rate in Self.rates {
             let label = "\(rate) Hz"
             let rig = try OfflineSetupRig(rate: rate, seats: 1, extraOutputs: [(uid: Self.second, name: "Second DAC", channels: 2, rates: nil)])

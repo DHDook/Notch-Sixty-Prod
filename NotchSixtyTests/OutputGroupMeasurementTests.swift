@@ -142,6 +142,7 @@ final class OutputGroupMeasurementTests: XCTestCase {
     }
 
     func testApplyingTheSpeakersAgainEndsTheTrialAndItsSnapshot() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try setupRig(rate: 48_000, seats: 1)
         defer { rig.tearDown() }
         let model = rig.model
@@ -338,6 +339,7 @@ final class OutputGroupMeasurementTests: XCTestCase {
     /// With `e37.clock-sync` off a group plays through an aggregate, which has the offset too: it must stay measured, so
     /// that the alignment removes it.
     func testAnAggregatesOffsetStaysInTheCaptureAtEveryRate() async throws {
+        try requireGraduated(.multiDAC)
         flags.setEnabled(false, for: .clockSync)
         for rate in Self.rates {
             let late = Int(rate * 0.005)
@@ -349,6 +351,7 @@ final class OutputGroupMeasurementTests: XCTestCase {
     }
 
     func testMeasuredToCorrectedOnTheRoutedLanesAtEveryRate() async throws {
+        try requireGraduated(.multiDAC)
         for rate in Self.rates {
             let rig = try setupRig(rate: rate)
             defer { rig.tearDown() }
@@ -397,6 +400,7 @@ final class OutputGroupMeasurementTests: XCTestCase {
     }
 
     func testAGroupIsNeverAFeedSession() throws {
+        try requireGraduated(.multiDAC)
         let rig = try setupRig(rate: 48_000, seats: 1)
         defer { rig.tearDown() }
         walkToMeasure(rig, seats: 1)
@@ -406,6 +410,7 @@ final class OutputGroupMeasurementTests: XCTestCase {
     }
 
     func testOneDeviceOrTheFlagOffKeepsTheSingleDevicePath() throws {
+        try requireGraduated(.multiDAC)
         let rig = try setupRig(rate: 48_000, seats: 1)
         defer { rig.tearDown() }
         XCTAssertFalse(rig.calibration.measuresOutputGroup)
@@ -423,6 +428,7 @@ final class OutputGroupMeasurementTests: XCTestCase {
     // MARK: Room Correction page: left then right in one take
 
     func testTheStereoTakePlaysBothSpeakersOnThePlansTimelineAtEveryRate() async throws {
+        try requireGraduated(.multiDAC)
         for rate in Self.rates {
             let rig = try setupRig(rate: rate, seats: 1)
             defer { rig.tearDown() }

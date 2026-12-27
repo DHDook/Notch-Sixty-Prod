@@ -656,13 +656,14 @@ final class ProductController: @MainActor ObservableObject {
     /// Every start goes through here, so a refused one takes back a louder volume a system switch restored (E30 S5).
     /// `unlessStoppedSince` (E39 S6f): a count of `userStops`; the start gives way to a Stop asked for after it was read.
     private func startProcessing(unlessStoppedSince stops: Int?) async throws {
+        let asked = stops ?? audioEngine.transport.userStops
         do {
             try await startProcessing(silentWhileOff: false, unlessStoppedSince: stops)
         } catch {
             profiles.undoSystemVolumeAfterRefusedStart()
             throw error
         }
-        if stops == nil || stops == audioEngine.transport.userStops { profiles.systemVolumeSwitchStarted() }
+        if asked == audioEngine.transport.userStops { profiles.systemVolumeSwitchStarted() }
     }
 
     /// `silentWhileOff` (E38 I6 fix): start the session silent while processing stays off (the coordinator only). A
@@ -673,6 +674,10 @@ final class ProductController: @MainActor ObservableObject {
         guard !recovery.safeLaunchActive else {
             throw ProductRecoveryError.safeLaunchDecisionRequired
         }
+        // E38 G32: a task that takes the device while this start awaits bumps this; the start then installs nothing.
+        let takeGeneration = audioEngine.transport.processingOffTakeGeneration
+        // E39 G14: an output group's member rates are set off the main actor first; a Stop meanwhile ends this start.
+        guard await audioEngine.prepareOutputGroupRatesForNextStartOffMain() else { return }
         // E38 S24 (G90): the live EQ's FIR at the output's rate is designed off the main actor first, so every check below
         // reads the state after the await and the start then hits the cache.
         await audioEngine.prepareEQFIRForNextStartOffMain()
@@ -683,11 +688,8 @@ final class ProductController: @MainActor ObservableObject {
             return
         }
         if silentWhileOff, audioEngine.lifecycleState != .idle { return }
-        // E38 G32: a task that takes the device while this start awaits its rack bumps this; the start then installs nothing.
-        let takeGeneration = audioEngine.transport.processingOffTakeGeneration
-
         if audioEngine.lifecycleState == .failed {
-            audioEngine.stop(cause: .stop)  // not the user's Stop, so it is not counted as one
+            audioEngine.stopFailedBeforeStart()  // not the user's Stop, so it is not counted as one
         }
         let format: AudioUnitRackProcessingFormat
         do {

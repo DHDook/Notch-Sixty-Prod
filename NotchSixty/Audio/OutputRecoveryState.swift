@@ -63,6 +63,9 @@ final class OutputRecoveryState {
     /// `AudioIOEngine.activeOutputGroup`, which gates on `e39.multi-dac`.
     @ObservationIgnored private(set) var publishedOutputGroup: OutputGroup?
     @ObservationIgnored var groupRateController: any OutputSampleRateControlling = CoreAudioOutputSampleRateController()
+    /// E39 G14: off-main member-rate steps under way (the crossover gap holds), and the refusal the next build reports.
+    @ObservationIgnored var groupRateWritesInFlight = 0
+    @ObservationIgnored var groupRateRefusals: [AudioDeviceID: (rate: Double, reason: String)] = [:]
 
     /// E30 S6: a rate the user chose is on its way to the device (`AudioIOEngine.changeOutputDeviceRate`), so a second one waits.
     @ObservationIgnored private(set) var userRateChangeInFlight = false
@@ -77,6 +80,7 @@ final class OutputRecoveryState {
         recoveryWorkItem?.cancel()
         reconfigurationWorkItem = nil
         recoveryWorkItem = nil
+        groupRateRefusals = [:]
     }
 
     /// Starts a recovery pass and returns the generation its attempts must carry.

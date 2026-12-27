@@ -71,6 +71,38 @@ final class MIMORoutedWayCaptureTests: XCTestCase {
 
     // MARK: G36 targets and storage
 
+    /// E39 S8: "Measure drivers" refuses a driver nobody named, so Room Treatment has the Driver types card.
+    func testAnUnnamedDriverCanBeNamedOnTheRoomTreatmentSection() throws {
+        let setup = try OfflineSetupRig(rate: 48_000, seats: 1)
+        defer { setup.tearDown() }
+        setup.chooseTwoPointOneThroughWizard()
+        let uid = try XCTUnwrap(setup.engine.routeConfiguration.selectedOutputUID)
+        func end(_ channel: UInt32) -> PhysicalOutputEndpoint { PhysicalOutputEndpoint(deviceUID: uid, channelIndex: channel) }
+        var routing = try XCTUnwrap(SpeakerRoutingTemplate.mainsPlusSub.build(
+            mains: [.init(lane: 0, name: "Left", endpoints: [end(0)]), .init(lane: 1, name: "Right", endpoints: [end(1)])],
+            subs: [end(2)]))
+        routing.speakers[0].ways[0].role = nil
+        routing.speakers[0].ways[0].roleInferred = nil
+        let (controller, _, _, _) = try rig()
+        for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {
+            try setup.profiles.replaceSelectedSystemSpeakerRouting(routing)
+            let driver = try XCTUnwrap(setup.profiles.labUnnamedDrivers.first)
+            var drawn: [Int] = []
+            for named in [false, true] {
+                if named { try setup.profiles.nameDriver(driver, as: .woofer) }
+                let page = HostedPage(
+                    ProductionMIMOTreatmentSection(controller: controller, profiles: setup.profiles)
+                        .frame(width: size.width - 260), size: size)
+                drawn.append(page.drawnControls.count)
+                for frame in page.drawnControls.map(page.frame) + page.controls.map({ page.frame($0.view) }) {
+                    XCTAssertGreaterThanOrEqual(frame.minX, 0, "\(size)")
+                    XCTAssertLessThanOrEqual(frame.maxX, size.width, "\(size)")
+                }
+            }
+            XCTAssertGreaterThan(drawn[0], drawn[1], "the type menu is there only while a driver has no type, \(size)")
+        }
+    }
+
     func testMissingTargetsAreInBandWaysAtEveryIncludedSeat() {
         let routing = twoWayMainsAndSubs()
         let ids = seats.map(\.id)

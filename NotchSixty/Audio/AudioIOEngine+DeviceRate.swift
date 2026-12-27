@@ -16,7 +16,8 @@ extension AudioIOEngine {
     /// How long after an accepted change to wait for the listener's rebuild before asking for it.
     nonisolated static let userRateChangeRebuildWaitSeconds = 1.0
 
-    private nonisolated static let userRateChangeQueue = DispatchQueue(label: "notchsixty.user-output-rate", qos: .userInitiated)
+    /// Also the queue of a group's member rates (E39 G14), so two writers never overlap.
+    nonisolated static let userRateChangeQueue = DispatchQueue(label: "notchsixty.user-output-rate", qos: .userInitiated)
 
     /// What a rate picker calls (`OutputSampleRatePickerModel.route`).
     var userRateRoute: OutputSampleRatePickerModel.Route {

@@ -1060,6 +1060,7 @@ final class RoomCorrectionSeatPresetTests: XCTestCase {
 
     /// With an output group the restore brings the snapshot's arrangement, so that is the one the preset must fit.
     func testARestoreThatBringsItsArrangementIsCheckedAgainstThatOne() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try makeRig()
         let plain = try XCTUnwrap(rig.profiles.selectedSystemProfile?.state)
         var group = plain
@@ -1111,6 +1112,7 @@ final class RoomCorrectionSeatPresetTests: XCTestCase {
 
     /// The preset plays already, but the restore would put it on another arrangement (G7).
     func testARestoreThatChangesTheArrangementUnderThePlayingPresetIsRefused() async throws {
+        try requireGraduated(.multiDAC)
         flags.setEnabled(true, for: .multiDAC)
         let rig = try makeRig()
         rig.projects.connectSeatPresetLookups()

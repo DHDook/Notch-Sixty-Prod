@@ -271,7 +271,8 @@ struct ProductionDashboardView: View {
             }
             .leaveOutputGroupDialog($leavingGroup, profiles: profiles, error: $actionError)
             WirelessOutputNotes(engine: engine)
-            OutputFormatPicker(engine: engine)
+            // E39 S8: the format is chosen per device on Output Routing. This stays only while that page is hidden.
+            if !FeatureFlags().isEnabled(.multiDAC) { OutputFormatPicker(engine: engine) }
             if let error = engine.lastErrorDescription {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)

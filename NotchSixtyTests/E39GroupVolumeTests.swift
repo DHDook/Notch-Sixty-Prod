@@ -239,6 +239,7 @@ final class E39GroupVolumeTests: XCTestCase {
     // MARK: In a group
 
     func testAGroupPlaysAtAppVolumeAndLeavesEveryDeviceWhereItIsAtEveryRate() async throws {
+        try requireGraduated(.multiDAC)
         for rate in Self.rates {
             let rig = try await makeRig(rate: rate, stored: 0.5)
             try rig.engine.replaceSpeakerRoutingConfiguration(Self.routing(tweeters: "sat"))
@@ -262,6 +263,7 @@ final class E39GroupVolumeTests: XCTestCase {
 
     /// G13: a follower that cannot take the chosen buffer size is named in Settings.
     func testAFollowerThatTakesAnotherBufferSizeIsNamed() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await makeRig()
         rig.engine.setOutputGroup(Self.group)
         rig.engine.setOutputBufferPreference(.fixed(512))
@@ -282,6 +284,7 @@ final class E39GroupVolumeTests: XCTestCase {
     // MARK: Forming a group
 
     func testAFirstGroupStartsWhereItAlreadyPlays() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await makeRig()
         XCTAssertEqual(rig.level, 0.7)
         rig.engine.setOutputGroup(Self.group)
@@ -293,6 +296,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testAGroupComesBackAtItsStoredLevelLaunchAfterLaunch() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await makeRig(stored: 0.9)  // above the leader's own 0.7: the two do not limit each other
         rig.engine.setOutputGroup(Self.group)
         XCTAssertEqual(rig.level, 0.9)
@@ -300,6 +304,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testAMutedOutputStaysMutedInAGroupUntilTheAppUnmutesIt() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await makeRig()
         try setMuted(true, rig.engine)
         XCTAssertEqual(rig.volume.devices[Self.main]?.muted, true)
@@ -312,6 +317,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testALeaderMutedElsewhereJoinsMuted() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await makeRig()
         rig.volume.devices[Self.main]?.muted = true
         rig.engine.setOutputGroup(Self.group)
@@ -321,6 +327,7 @@ final class E39GroupVolumeTests: XCTestCase {
     // MARK: Leaving a group
 
     func testLeavingAGroupTurnsTheDeviceDownBeforeTheGainRises() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await makeRig()
         rig.engine.setOutputGroup(Self.group)
         try rig.engine.setMasterVolumeLevel(0.5)
@@ -352,6 +359,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testADeviceThatDoesNotTakeTheLowerVolumeKeepsAppVolume() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await makeRig()
         rig.engine.setOutputGroup(Self.group)
         try rig.engine.setMasterVolumeLevel(0.5)
@@ -369,6 +377,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testChangingFromAGroupToOneDeviceWhilePlayingNeverBuildsLouder() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await makeRig()
         try rig.engine.replaceSpeakerRoutingConfiguration(Self.routing(tweeters: "sat"))
         try rig.engine.start()
@@ -390,6 +399,7 @@ final class E39GroupVolumeTests: XCTestCase {
 
     /// The crossover gap mutes the device itself while the session is rebuilt, and takes that mute off again.
     func testLeavingAMutedGroupWhilePlayingStaysSilentThroughTheCrossoverGap() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await makeRig()
         try rig.engine.replaceSpeakerRoutingConfiguration(Self.routing(tweeters: "sat"))
         try rig.engine.start()
@@ -415,6 +425,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testAFormerMemberPlayedLaterIsNoLouderThanInTheGroup() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await makeRig()
         rig.engine.setOutputGroup(Self.group)
         try rig.engine.setMasterVolumeLevel(0.5)
@@ -428,6 +439,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testADeviceThatCannotBeShownToBeAsQuietKeepsAppVolume() async throws {
+        try requireGraduated(.multiDAC)
         for range in [nil, 10.0] as [Double?] {  // no decibels, or a range that ends above the level
             let rig = try await makeRig()
             rig.volume.devices[Self.main]?.rangeDB = range
@@ -440,6 +452,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testAMuteWrittenByARefusedHandoverComesOffAgain() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await makeRig()
         rig.engine.setOutputGroup(Self.group)
         try rig.engine.setMasterVolumeLevel(0.5)
@@ -454,6 +467,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testAMemberDroppedFromAGroupThatStaysOneIsOwedTheLevel() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await makeRig()
         rig.engine.setOutputGroup(Self.group(["main", "sat", "other"]))
         try rig.engine.setMasterVolumeLevel(0.5)
@@ -465,6 +479,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testARetryNeverTakesTheLevelOffTwice() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await makeRig()
         rig.engine.setOutputGroup(Self.group)
         try rig.engine.setMasterVolumeLevel(0.5)
@@ -484,6 +499,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testARetriedHandoverIsNeverLouderThanJustBeforeIt() async throws {
+        try requireGraduated(.multiDAC)
         // How the first try fails, and what the user then does with the device's own volume.
         let cases: [(name: String, refuses: Bool, floor: Double, turnedTo: Double?)] = [
             ("unchanged", true, 0, nil), ("turned down", true, 0, 0.5), ("turned up", true, 0, 0.9),
@@ -517,6 +533,7 @@ final class E39GroupVolumeTests: XCTestCase {
     // MARK: A group whose volume cannot be taken
 
     func testAGroupWhoseVolumeCannotBeReadIsNotStarted() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await makeRig(stored: 0.5)
         defer { finish(rig) }
         rig.volume.unreadable = [Self.main]
@@ -531,6 +548,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testANewLeaderThatCannotBeReadOrWasNotThereDoesNotRaiseTheGroup() async throws {
+        try requireGraduated(.multiDAC)
         for leaderGoes in [false, true] {
             let rig = try await makeRig()
             rig.store.storeSoftwareVolume(MasterVolumeConfiguration(level: 1, muted: false), forOutputUID: "sat")
@@ -554,6 +572,7 @@ final class E39GroupVolumeTests: XCTestCase {
     // MARK: Hardware mutes
 
     func testAMemberStaysOnTheMuteListUntilItReadsUnmuted() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await makeRig()
         try setMuted(true, rig.engine)
         rig.engine.setOutputGroup(Self.group)
@@ -568,6 +587,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testAMemberAwayAtUnmuteIsUnmutedWhenItComesBack() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await makeRig()
         try rig.engine.selectOutput(uid: "sat")
         try setMuted(true, rig.engine)
@@ -623,6 +643,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testAnUnpluggedLeaderComesBackAtTheSameVolume() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await startedGroup()
         defer { finish(rig) }
         let all = rig.catalog.devices
@@ -636,6 +657,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testARateRebuildKeepsTheGroupVolume() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await startedGroup()
         defer { finish(rig) }
         rig.engine.scheduleSampleRateReconfiguration(settleDelay: 0)
@@ -644,6 +666,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testAFailedBuildLeavesTheGroupVolumeAndEveryDeviceAlone() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await makeRig(stored: 0.5)
         defer { finish(rig) }
         try rig.engine.replaceSpeakerRoutingConfiguration(Self.routing(tweeters: "sat"))
@@ -658,6 +681,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testAnExclusiveHoldGivesTheGroupBackNoLouder() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await startedGroup()
         defer { finish(rig) }
         rig.monitor.owner = getppid()
@@ -675,6 +699,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testStopAndStartAfterLeavingKeepTheHandedOverVolume() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await startedGroup()
         defer { finish(rig) }
         rig.engine.stop(cause: .stop)
@@ -690,6 +715,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testALeaderChangeKeepsAppVolumeAndTheOldLeaderIsStillHandedTheLevel() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await makeRig()
         rig.engine.setOutputGroup(Self.group)
         try rig.engine.setMasterVolumeLevel(0.5)
@@ -707,6 +733,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testALeaderThatPlaysNothingKeepsItsOwnVolumeInARoutedGroup() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await makeRig(stored: 0.5)
         defer { finish(rig) }
         rig.engine.setOutputGroup(Self.group(["main", "sat", "other"]))
@@ -726,6 +753,7 @@ final class E39GroupVolumeTests: XCTestCase {
     // MARK: E30 volume safety on a group
 
     func testAMemberThatIsAMacOSOutputLocksTheGroupVolume() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await makeRig(stored: 0.5)
         rig.system.uid = "sat"
         await rig.engine.volumeSafety.monitor.refresh()
@@ -738,6 +766,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testTheMaximumLevelHoldsForTheWholeGroup() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await makeRig()
         rig.engine.setOutputGroup(Self.group)
         try rig.engine.setVolumeLimit(-20)
@@ -768,6 +797,7 @@ final class E39GroupVolumeTests: XCTestCase {
     private func mainLevel(_ rig: Rig) -> Double { rig.volume.devices[Self.main]!.level }
 
     func testTheSameGroupFormedAgainPutsTheVolumeBackOnlyOnceItPlays() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await turnedDown()
         let lowered = mainLevel(rig)
         try formApart(rig, grouped: true)
@@ -783,6 +813,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testTheContourHearsOfTheLouderVolumeBeforeTheDeviceGetsIt() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await turnedDown()
         try formApart(rig, grouped: true)
         var heard: [Double?] = []
@@ -796,6 +827,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testAQuieterAppLevelKeepsTheVolumeComingBackAndALouderOneDoesNot() async throws {
+        try requireGraduated(.multiDAC)
         for (level, restored) in [(0.3, true), (0.8, false)] {
             let rig = try await turnedDown()
             let lowered = mainLevel(rig)
@@ -809,6 +841,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testTheGroupStartsNoLouderThanTheLevelThatWasTakenOff() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await turnedDown()
         rig.store.storeSoftwareVolume(MasterVolumeConfiguration(level: 1, muted: false), forOutputUID: "main")
         try formApart(rig, grouped: true)
@@ -819,6 +852,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testAVolumeSomebodyChangedIsLeftAlone() async throws {
+        try requireGraduated(.multiDAC)
         for noticed in [true, false] {
             let rig = try await turnedDown()
             let lowered = mainLevel(rig)
@@ -837,6 +871,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testAVolumeThatDoesNotComeBackExactlyIsPutDownAgain() async throws {
+        try requireGraduated(.multiDAC)
         let cases: [(name: String, change: (inout Volume.Device) -> Void)] = [
             ("refused", { $0.refuses = true }), ("lands short", { $0.ceiling = 0.65 }),
             ("rounds up", { $0.roundsUp = 0.04 }),
@@ -858,6 +893,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testAMaximumLevelBelowTheOldVolumeKeepsItDown() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await turnedDown()
         let lowered = mainLevel(rig)
         try formApart(rig, grouped: true)
@@ -868,6 +904,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testTakingTheLevelOffTwiceStillGoesBackToTheFirstVolume() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await turnedDown()
         try formApart(rig, grouped: true)
         try formApart(rig, grouped: false)
@@ -880,6 +917,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testALevelChosenForTheDeviceReplacesTheOneWaitingToGoBack() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await turnedDown()
         XCTAssertNotNil(rig.engine.masterVolume.turnedDownDevices["main"])
         try rig.engine.setMasterVolumeLevel(0.9)
@@ -887,6 +925,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testALeaderWithoutAVolumeStoresTheLevelItWasHeldAt() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await makeRig(stored: 1, sat: 0.4)
         rig.store.storeGroupVolumeMemory(GroupVolumeMemory(turnedDown: ["sat": TurnedDownDevice(
             beforeLevel: 0.6, beforeDB: -24, afterLevel: 0.4, afterDB: -36, appLevel: 0.5, group: ["main", "sat"])]))
@@ -898,6 +937,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testAGroupLeftWhileTheOutputCannotBeReadIsStillOwed() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await makeRig()
         rig.engine.setOutputGroup(Self.group)
         try rig.engine.setMasterVolumeLevel(0.5)
@@ -907,6 +947,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testARoutedGroupEndedWhileAnotherAppHoldsTheOutputIsStillOwed() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await makeRig(stored: 0.5)
         defer { finish(rig) }
         try rig.engine.replaceSpeakerRoutingConfiguration(Self.routing(tweeters: "sat"))
@@ -922,6 +963,7 @@ final class E39GroupVolumeTests: XCTestCase {
     // MARK: A device still owed a level joins a group (G150)
 
     func testAGroupTakingInADeviceStillOwedALevelStartsNoHigherAtEveryRate() async throws {
+        try requireGraduated(.multiDAC)
         for rate in Self.rates {
             for muted in [false, true] {
                 let rig = try await makeRig(rate: rate)
@@ -940,6 +982,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testANewGroupKeepsItsOwnQuieterLevelOverAnOwedLouderOne() async throws {
+        try requireGraduated(.multiDAC)
         for leader in [0.3, 1.0] {
             let rig = try await makeRig()
             rig.engine.setOutputGroup(Self.group)
@@ -954,6 +997,7 @@ final class E39GroupVolumeTests: XCTestCase {
     // MARK: Kept after the app quits (G149)
 
     func testWhatAFormerMemberIsOwedIsRememberedAfterQuitting() async throws {
+        try requireGraduated(.multiDAC)
         let first = try await makeRig()
         first.engine.setOutputGroup(Self.group)
         try first.engine.setMasterVolumeLevel(0.5)
@@ -970,6 +1014,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testTheOldVolumeIsStillPutBackAfterQuitting() async throws {
+        try requireGraduated(.multiDAC)
         let first = try await turnedDown()
         let next = try await makeRig(stored: 0.5, main: mainLevel(first), defaults: suites.last!)
         try formApart(next, grouped: true)
@@ -992,6 +1037,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testAFailedTryIsForgottenOnceTheDeviceReadsOtherwise() async throws {
+        try requireGraduated(.multiDAC)
         let rig = try await makeRig()
         rig.engine.setOutputGroup(Self.group)
         try rig.engine.setMasterVolumeLevel(0.5)

@@ -163,15 +163,21 @@ extension ProductProfileController {
     func changeSetup(
         _ to: SpeakerSetupState, intent: SpeakerSetupPlanner.Intent = .change, lowersHighPass: Bool = false
     ) throws {
+        let previous = engine.speakerRoutingConfiguration
         let write = try writeSetup(to, intent: intent, lowersHighPass: lowersHighPass)
+        let noteRemoval = { [self] in
+            if lowersHighPass { noteCrossoverRemoval(from: previous, to: engine.speakerRoutingConfiguration) }
+        }
         if let result = finishSetupIfNothingToStart(write) {
             setupChangeStatus = SetupChangeStatus(revision: setupChangeStatus.revision + 1)
             if let failure = result.failure { throw SetupChangeFailedError(reason: failure) }
+            noteRemoval()
             return
         }
         setupChangeTask = Task {
             let result = await finishSetup(write)
             setupChangeTask = nil
+            if result.failure == nil { noteRemoval() }
             setupChangeStatus = SetupChangeStatus(revision: setupChangeStatus.revision + 1, failure: result.failure)
         }
     }
@@ -593,7 +599,10 @@ extension ProductProfileController {
     /// Whether applying `state` plays through another group of devices, which stops playback first.
     func changesOutputGroup(_ state: PlaybackSystemState) -> Bool {
         guard Self.setupChangesEnabled else { return false }
-        return state.storedOutputGroup != engine.activeOutputGroup
+        // The group each would play: a system with no stored group still plays the one its wiring implies (E39 S8).
+        return OutputGroupTransportPlanner.group(
+            published: state.storedOutputGroup, routing: state.activeSpeakerRouting,
+            selectedUID: engine.routeConfiguration.selectedOutputUID) != engine.activeOutputGroup
     }
 
     /// The rollback of a switch names what it could not put back (flag off: the switch's own error, as before).

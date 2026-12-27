@@ -1662,7 +1662,8 @@ struct ProductionActiveAcousticsWorkspace: View {
             outputDeviceUID: output.uid,
             microphoneDeviceUID: mic.uid,
             sampleRate: output.nominalSampleRate,
-            bufferFrames: frames
+            bufferFrames: frames,
+            groupDeviceUIDs: engine.activeOutputGroup?.deviceUIDs ?? []
         )
         let status = ANCSupportedHardware.latency(for: key, store: QuietZoneMeasuredLatencyStore())
         return "\(status.displayText), \(bufferText)"
@@ -1964,7 +1965,7 @@ struct ProductionActiveAcousticsWorkspace: View {
     private var roomTreatment: some View {
         VStack(alignment: .leading, spacing: DesignSpacing.l.pt) {
             if let mimoTreatment, mimoTreatment.isAvailable {
-                ProductionMIMOTreatmentSection(controller: mimoTreatment)
+                ProductionMIMOTreatmentSection(controller: mimoTreatment, profiles: quietZone.profiles)
             }
             if let mimoTreatment, mimoTreatment.isAvailable {
                 ProductionRoomTreatmentHonestyLive(controller: mimoTreatment)
