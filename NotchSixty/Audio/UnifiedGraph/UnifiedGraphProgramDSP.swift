@@ -511,7 +511,8 @@ struct UnifiedGraphProgramDSP: Equatable, Sendable {
             }
         } else if postLatency > 0, let fl = shape.frontLeft, let fr = shape.frontRight {
             guard postLatency <= N60_GRAPH_MAX_DELAY_FRAMES else { throw UnifiedGraphFallbackReason.latencyAlignment }
-            for lane in 0..<Int(spec.outputChannels) where lane != fl && lane != fr {
+            // E38 S54: on a routed graph only the source lanes catch up; the output lanes are fed from them.
+            for lane in 0..<(spec.firstRoutedOutputLane ?? Int(spec.outputChannels)) where lane != fl && lane != fr {
                 add(N60_STAGE_DELAY, Self.alignmentDelayBase + UInt32(lane), lane: UInt32(lane),
                     capacity: postLatency, params: [Float(postLatency)])
             }
@@ -601,6 +602,7 @@ struct UnifiedGraphProgramDSP: Equatable, Sendable {
         N60_STAGE_BINAURAL.rawValue: 17.5, N60_STAGE_CROSSFEED.rawValue: 19,
         N60_STAGE_CROSSTALK.rawValue: 20, N60_STAGE_OUTPUT_GAIN.rawValue: 21, N60_STAGE_HEADPHONE.rawValue: 22,
         N60_STAGE_PAUSE_GATE.rawValue: 23, N60_STAGE_DELAY.rawValue: 24, N60_STAGE_FRAC_DELAY.rawValue: 24,
+        N60_STAGE_SOURCE_DELAY.rawValue: 23.4, N60_STAGE_SOURCE_FRAC_DELAY.rawValue: 23.4,
         N60_STAGE_ANC_GUARD.rawValue: 25, N60_STAGE_ANC_INJECT.rawValue: 26, N60_STAGE_PROTECTION.rawValue: 27,
         N60_STAGE_THERMAL_LIMIT.rawValue: 26.5, N60_STAGE_MUTE.rawValue: 28, N60_STAGE_ANC_CAPTURE.rawValue: 29, N60_STAGE_FINAL_SANITISE.rawValue: 30,
         N60_STAGE_FINAL_METER.rawValue: 31, N60_STAGE_DITHER.rawValue: 30.5,

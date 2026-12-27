@@ -403,3 +403,33 @@ extension UnifiedGraphConfiguration {
         return ([route], rest)
     }
 }
+
+// MARK: - E38 S54: delays on the source lanes of a routed graph
+
+extension UnifiedGraphSpec {
+    /// The first output lane of a routed graph, the source lanes being those below it; nil without a ROUTE stage.
+    var firstRoutedOutputLane: Int? {
+        stages.first { $0.kind == N60_STAGE_ROUTE.rawValue }.map { $0.laneMask.trailingZeroBitCount }
+    }
+
+    /// ROUTE sums the program and sub lanes into the output lanes and clears them, so a delay on one of them has to run
+    /// ahead of it. After it the delay is not heard, and behind the outputs' limiter or power limit the core refuses the
+    /// whole graph (G233). Their DELAY and FRAC_DELAY stages move there as the SOURCE kinds; output-lane delays stay.
+    mutating func delaySourceLanesBeforeRoute() {
+        guard let firstOutput = firstRoutedOutputLane else { return }
+        let sourceKinds = [
+            N60_STAGE_DELAY.rawValue: N60_STAGE_SOURCE_DELAY.rawValue,
+            N60_STAGE_FRAC_DELAY.rawValue: N60_STAGE_SOURCE_FRAC_DELAY.rawValue,
+        ]
+        var moved: [UnifiedGraphStageSpec] = []
+        stages.removeAll { stage in
+            guard let kind = sourceKinds[stage.kind], stage.laneMask == 0, stage.laneA < firstOutput else { return false }
+            var source = stage
+            source.kind = kind
+            moved.append(source)
+            return true
+        }
+        guard let route = stages.firstIndex(where: { $0.kind == N60_STAGE_ROUTE.rawValue }) else { return }
+        stages.insert(contentsOf: moved, at: route)
+    }
+}

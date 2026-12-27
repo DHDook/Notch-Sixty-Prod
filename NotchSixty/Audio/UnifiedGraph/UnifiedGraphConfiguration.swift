@@ -634,6 +634,7 @@ struct UnifiedGraphConfiguration: Equatable, Sendable {
         if let policy = outputProtection, programDSP?.virtualSpeakers != true {
             policy.addHardLimits(to: &spec, lanes: channelCount)
         }
+        if routing != nil { spec.delaySourceLanesBeforeRoute() }  // E38 S54 (G233)
         if spec.stages.count > UnifiedGraphProgramDSP.maxStages { throw UnifiedGraphFallbackReason.stageBudget }
         return spec
     }
