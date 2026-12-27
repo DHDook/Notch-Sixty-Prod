@@ -11,7 +11,7 @@ final class SimpleModeRemovalTests: XCTestCase {
     private let sizes = [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)]
 
     private func suite() throws -> (UserDefaults, String) {
-        let name = "e38-i11-\(UUID().uuidString)"
+        let name = testSuiteName("e38-i11-\(UUID().uuidString)")
         return (try XCTUnwrap(UserDefaults(suiteName: name)), name)
     }
 
@@ -21,11 +21,11 @@ final class SimpleModeRemovalTests: XCTestCase {
     }
 
     func testSidebarListsEveryPageWhateverIsStored() {
-        let stored = UserDefaults.standard.object(forKey: PreferenceKeys.Application.interfaceMode)
-        defer { UserDefaults.standard.set(stored, forKey: PreferenceKeys.Application.interfaceMode) }
+        let stored = ProductProcessEnvironment.preferences.object(forKey: PreferenceKeys.Application.interfaceMode)
+        defer { ProductProcessEnvironment.preferences.set(stored, forKey: PreferenceKeys.Application.interfaceMode) }
         let full = ProductionSection.sidebarGroups().flatMap(\.sections)
         for value in ["simple", "expert", "junk"] {
-            UserDefaults.standard.set(value, forKey: PreferenceKeys.Application.interfaceMode)
+            ProductProcessEnvironment.preferences.set(value, forKey: PreferenceKeys.Application.interfaceMode)
             XCTAssertEqual(ProductionSection.sidebarGroups().flatMap(\.sections), full, value)
         }
         for page in [ProductionSection.system, .headphones, .equalizer, .activeAcoustics] {
@@ -90,9 +90,9 @@ final class SimpleModeRemovalTests: XCTestCase {
     /// AGENTS.md section 13: the Correction step, which now always carries the limit control, fits both screens even
     /// with an old "simple" stored.
     func testCorrectionStepWithLimitControlFitsBothScreens() throws {
-        let stored = UserDefaults.standard.object(forKey: PreferenceKeys.Application.interfaceMode)
-        defer { UserDefaults.standard.set(stored, forKey: PreferenceKeys.Application.interfaceMode) }
-        UserDefaults.standard.set("simple", forKey: PreferenceKeys.Application.interfaceMode)
+        let stored = ProductProcessEnvironment.preferences.object(forKey: PreferenceKeys.Application.interfaceMode)
+        defer { ProductProcessEnvironment.preferences.set(stored, forKey: PreferenceKeys.Application.interfaceMode) }
+        ProductProcessEnvironment.preferences.set("simple", forKey: PreferenceKeys.Application.interfaceMode)
         let rig = try OfflineSetupRig(rate: 48_000, seats: 3, outputChannels: 2)
         defer { rig.tearDown() }
         rig.model.verdictsEnabled = true

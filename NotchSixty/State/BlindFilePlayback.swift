@@ -72,7 +72,7 @@ final class AVBlindFileVoice: BlindFileVoice {
 struct BlindFileLevelStore {
     static let key = "blindListening.fileLevel"
     static let defaultLevel = 0.1
-    var defaults: UserDefaults = .standard
+    var defaults: UserDefaults = ProductProcessEnvironment.preferences
 
     var level: Double {
         get {

@@ -271,7 +271,7 @@ final class MIMORoutedWayCaptureTests: XCTestCase {
 
     private func flags() -> FeatureFlags {
         FeatureFlags(
-            defaults: UserDefaults(suiteName: "MIMORoutedWayCaptureTests.\(UUID().uuidString)") ?? .standard,
+            defaults: UserDefaults(suiteName: testSuiteName("MIMORoutedWayCaptureTests.\(UUID().uuidString)")) ?? .standard,
             policy: .launchArgumentOnly, arguments: [FeatureFlags.launchArgument, FeatureFlag.mimoTreatment.id])
     }
 

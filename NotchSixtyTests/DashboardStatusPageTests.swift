@@ -140,7 +140,7 @@ final class DashboardStatusPageTests: XCTestCase {
 
     /// E38 S26: the events banner can be dismissed; it returns only for a newer event; the preference survives a rebuild.
     func testEventsBannerDismissesAndReturnsForNewerEvent() throws {
-        let suite = "dashboard.events.dismiss.\(UUID().uuidString)"
+        let suite = testSuiteName("dashboard.events.dismiss.\(UUID().uuidString)")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let key = PreferenceKeys.Application.dashboardEventsDismissedThrough
@@ -303,7 +303,7 @@ final class DashboardStatusPageTests: XCTestCase {
         XCTAssertEqual(FeatureFlag.dashboardRemote.id, "e12.dashboard-remote")
         XCTAssertTrue(FeatureFlag.dashboardRemote.graduated)
         XCTAssertTrue(FeatureFlag.dashboardRemote.resolvedDefault)
-        let defaults = UserDefaults(suiteName: "e12.dashboard.\(UUID().uuidString)")!
+        let defaults = UserDefaults(suiteName: testSuiteName("e12.dashboard.\(UUID().uuidString)"))!
         let release = FeatureFlags(known: FeatureFlag.all, defaults: defaults, policy: .launchArgumentOnly, arguments: [], environment: [:])
         XCTAssertTrue(release.isEnabled(.dashboardRemote), "graduated: available in release by default")
         let off = FeatureFlags(known: FeatureFlag.all, defaults: defaults, policy: .launchArgumentOnly, arguments: ["-NotchSixtyFeatures", "-e12.dashboard-remote"], environment: [:])

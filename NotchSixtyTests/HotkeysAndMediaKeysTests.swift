@@ -198,7 +198,7 @@ final class HotkeysAndMediaKeysTests: XCTestCase {
     }
 
     private func makeHotkeys(enabled: Bool = true, suite: String? = nil) throws -> Rig {
-        let suite = suite ?? "e16s2-\(UUID().uuidString)"
+        let suite = suite ?? testSuiteName("e16s2-\(UUID().uuidString)")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let registrar = FakeRegistrar()
         let host = FakeHost()
@@ -354,7 +354,7 @@ final class HotkeysAndMediaKeysTests: XCTestCase {
     }
 
     func testMediaKeyIndicatorDefaultsOnAndIsStored() throws {
-        let suite = "e16s2-pref-\(UUID().uuidString)"
+        let suite = testSuiteName("e16s2-pref-\(UUID().uuidString)")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let preferences = ApplicationPreferences(defaults: defaults)

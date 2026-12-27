@@ -14,7 +14,7 @@ final class RoutedPhaseWiringTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        UserDefaults.standard.removeObject(forKey: FeatureFlags.key(for: .crossoverPhaseModes))
+        ProductProcessEnvironment.preferences.removeObject(forKey: FeatureFlags.key(for: .crossoverPhaseModes))
         CrossoverPhaseLiveSplit.forget()
     }
 

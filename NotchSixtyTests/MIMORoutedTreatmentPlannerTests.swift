@@ -464,7 +464,7 @@ final class MIMORoutedTreatmentPlannerTests: XCTestCase {
 
         // The permit binds the digest: a permit issued for `digest` fails the gate for any other.
         let flags = FeatureFlags(
-            defaults: UserDefaults(suiteName: "MIMORoutedTests.\(UUID().uuidString)") ?? .standard, policy: .launchArgumentOnly,
+            defaults: UserDefaults(suiteName: testSuiteName("MIMORoutedTests.\(UUID().uuidString)")) ?? .standard, policy: .launchArgumentOnly,
             arguments: [FeatureFlags.launchArgument, FeatureFlag.mimoTreatment.id])
         let treatment = MIMOGraphTreatment(flags: flags)
         let low = try MIMORoomTreatmentCoreDesigner.lowRate(forSampleRate: 48_000)

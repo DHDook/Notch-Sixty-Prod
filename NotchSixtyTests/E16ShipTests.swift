@@ -11,7 +11,7 @@ import XCTest
 final class E16ShipTests: XCTestCase {
     private func flags(_ ids: [String] = [FeatureFlag.automation.id, FeatureFlag.localAPI.id]) -> FeatureFlags {
         FeatureFlags(
-            defaults: UserDefaults(suiteName: "E16ShipTests-\(UUID().uuidString)")!, policy: .launchArgumentOnly,
+            defaults: UserDefaults(suiteName: testSuiteName("E16ShipTests-\(UUID().uuidString)"))!, policy: .launchArgumentOnly,
             arguments: ["-NotchSixtyFeatures"] + ids, environment: [:])
     }
 
@@ -43,7 +43,7 @@ final class E16ShipTests: XCTestCase {
         }
         // A release user can still switch either off alone.
         let off = FeatureFlags(
-            defaults: UserDefaults(suiteName: "E16ShipTests-\(UUID().uuidString)")!, policy: .launchArgumentOnly,
+            defaults: UserDefaults(suiteName: testSuiteName("E16ShipTests-\(UUID().uuidString)"))!, policy: .launchArgumentOnly,
             arguments: ["-NotchSixtyFeatures", "-e16.local-api"], environment: [:])
         XCTAssertFalse(off.isEnabled(.localAPI))
         XCTAssertTrue(off.isEnabled(.automation))
@@ -51,7 +51,7 @@ final class E16ShipTests: XCTestCase {
 
     func testGraduatingNeverTurnsTheAPIOnOrArmsAnything() async throws {
         let (product, _, service) = try realProduct()
-        let defaults = UserDefaults(suiteName: "E16ShipTests-\(UUID().uuidString)")!
+        let defaults = UserDefaults(suiteName: testSuiteName("E16ShipTests-\(UUID().uuidString)"))!
         let flagSet = FeatureFlags(defaults: defaults, policy: .launchArgumentOnly, arguments: [], environment: [:])
         let api = LocalAPIController(
             service: service, store: InMemoryLocalAPITokenStore(), defaults: defaults, flags: { flagSet },
@@ -102,7 +102,7 @@ final class E16ShipTests: XCTestCase {
         XCTAssertFalse(muted(), "widget intent")
 
         // Hotkey, pressed through the registrar the way Carbon reports it.
-        let suite = "E16ShipTests-\(UUID().uuidString)"
+        let suite = testSuiteName("E16ShipTests-\(UUID().uuidString)")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let registrar = Registrar()
@@ -117,7 +117,7 @@ final class E16ShipTests: XCTestCase {
 
         // Loopback API call with a real token over a real socket.
         let flagSet = flags()
-        let apiDefaults = UserDefaults(suiteName: "E16ShipTests-\(UUID().uuidString)")!
+        let apiDefaults = UserDefaults(suiteName: testSuiteName("E16ShipTests-\(UUID().uuidString)"))!
         apiDefaults.set(true, forKey: LocalAPIController.enabledKey)
         let api = LocalAPIController(
             service: service, store: InMemoryLocalAPITokenStore(), defaults: apiDefaults, flags: { flagSet },
@@ -143,7 +143,7 @@ final class E16ShipTests: XCTestCase {
     // MARK: Backup and restore defaults
 
     private func isolated() throws -> (UserDefaults, String) {
-        let suite = "E16ShipTests-\(UUID().uuidString)"
+        let suite = testSuiteName("E16ShipTests-\(UUID().uuidString)")
         return (try XCTUnwrap(UserDefaults(suiteName: suite)), suite)
     }
 
@@ -221,7 +221,7 @@ final class E16ShipTests: XCTestCase {
         let (product, _, service) = try realProduct()
         let on = flags()
         product.installAutomationInputs(service: service, flags: { on }, onLevelChanged: {})
-        let defaults = UserDefaults(suiteName: "E16ShipTests-\(UUID().uuidString)")!
+        let defaults = UserDefaults(suiteName: testSuiteName("E16ShipTests-\(UUID().uuidString)"))!
         let api = LocalAPIController(
             service: service, store: InMemoryLocalAPITokenStore(), defaults: defaults, flags: { on },
             configuration: .init(port: 0), terminationName: quit("q4"))
@@ -283,7 +283,7 @@ final class E16ShipTests: XCTestCase {
         XCTAssertNotNil(service.snapshot.system, "a selected system, so the poll looks it up")
         XCTAssertNotNil(service.snapshot.preset)
         let flagSet = flags()
-        let defaults = UserDefaults(suiteName: "E16ShipTests-\(UUID().uuidString)")!
+        let defaults = UserDefaults(suiteName: testSuiteName("E16ShipTests-\(UUID().uuidString)"))!
         defaults.set(true, forKey: LocalAPIController.enabledKey)
         let api = LocalAPIController(
             service: service, store: InMemoryLocalAPITokenStore(), defaults: defaults, flags: { flagSet },

@@ -11,7 +11,7 @@ final class MIMOTreatmentProbeTests: XCTestCase {
 
     private func flags(selfQualification: Bool = true) -> FeatureFlags {
         FeatureFlags(
-            defaults: UserDefaults(suiteName: "MIMOTreatmentProbeTests.\(UUID().uuidString)") ?? .standard,
+            defaults: UserDefaults(suiteName: testSuiteName("MIMOTreatmentProbeTests.\(UUID().uuidString)")) ?? .standard,
             policy: .launchArgumentOnly,
             arguments: [
                 FeatureFlags.launchArgument,

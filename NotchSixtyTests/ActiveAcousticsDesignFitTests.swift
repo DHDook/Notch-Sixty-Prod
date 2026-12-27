@@ -42,7 +42,7 @@ final class ActiveAcousticsDesignFitTests: XCTestCase {
 
     func testEverySettingsTabFitsWithTheDesignLanguageOn() throws {
         try requireGraduated(.activeAcousticsPage)
-        let suite = "e34s3b-\(UUID().uuidString)"
+        let suite = testSuiteName("e34s3b-\(UUID().uuidString)")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let engine = AudioIOEngine()

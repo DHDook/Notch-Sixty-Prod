@@ -133,11 +133,13 @@ enum MeterScaleChoice: Int, CaseIterable, Identifiable, Sendable {
 
     static let `default` = MeterScaleChoice.minus60
 
-    static func stored(_ defaults: UserDefaults = .standard) -> MeterScaleChoice {
+    static func stored(_ defaults: UserDefaults = ProductProcessEnvironment.preferences) -> MeterScaleChoice {
         MeterScaleChoice(rawValue: defaults.integer(forKey: PreferenceKeys.Meters.scaleFloorDB)) ?? .default
     }
 
-    func store(_ defaults: UserDefaults = .standard) { defaults.set(rawValue, forKey: PreferenceKeys.Meters.scaleFloorDB) }
+    func store(_ defaults: UserDefaults = ProductProcessEnvironment.preferences) {
+        defaults.set(rawValue, forKey: PreferenceKeys.Meters.scaleFloorDB)
+    }
 }
 
 /// The one peak-hold time for the level bars and the gain-reduction bars.
@@ -167,11 +169,13 @@ enum MeterHoldChoice: String, CaseIterable, Identifiable, Sendable {
 
     static let `default` = MeterHoldChoice.twoSeconds
 
-    static func stored(_ defaults: UserDefaults = .standard) -> MeterHoldChoice {
+    static func stored(_ defaults: UserDefaults = ProductProcessEnvironment.preferences) -> MeterHoldChoice {
         defaults.string(forKey: PreferenceKeys.Meters.peakHold).flatMap(MeterHoldChoice.init(rawValue:)) ?? .default
     }
 
-    func store(_ defaults: UserDefaults = .standard) { defaults.set(rawValue, forKey: PreferenceKeys.Meters.peakHold) }
+    func store(_ defaults: UserDefaults = ProductProcessEnvironment.preferences) {
+        defaults.set(rawValue, forKey: PreferenceKeys.Meters.peakHold)
+    }
 }
 
 /// The names in the one Reset menu. Each clears its own target and nothing else.

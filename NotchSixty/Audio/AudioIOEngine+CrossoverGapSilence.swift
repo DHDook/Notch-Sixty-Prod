@@ -13,7 +13,8 @@ import Foundation
 //   - The gap also ends when the change gives up: the device is then as a Stop leaves it. `gapLimit` ends a forgotten one.
 //   - Through the gap the master volume reads what the record will put back, so the engine's mute never becomes the user's.
 //   - The end is when the next session's IO has started, not its first callback (G96).
-//   - A device with no mute and no volume, or with different levels on its channels and no mute, is left alone (G94).
+//   - A device with no mute and no volume, or with different levels on its channels and no mute, is left alone, and the
+//     end of the gap says so (G94). The gap covers the outputs the old setup fed as well as those the new one feeds.
 //   - A crash in the gap: `AudioIOEngine+MuteRecovery.swift` (G98).
 //
 // Control plane, main actor; nothing here runs on an audio callback. It reads no flag.
@@ -50,9 +51,11 @@ extension AudioIOEngine {
     /// For `tearDownTransport`: what a session runs after its fade and before its IO stops. Nil when this teardown is not
     /// the start of a gap; it then ends one that no change owns (a Stop, a loss of the output or a failure during a rebuild).
     func crossoverGapMute(cause: TransportTeardownCause) -> (() -> Void)? {
+        let built = recovery.crossoverGap.built
+        recovery.crossoverGap.built = []
         guard recovery.crossoverGap.owned || cause == .reconfiguration || cause == .plannedProfileChange
             || (cause == .outputLost && recovery.groupWait != nil) else { return nil }
-        let uids = crossoverFedDeviceUIDs
+        let uids = crossoverFedDeviceUIDs.union(built)
         guard !uids.isEmpty else { return nil }
         return { [weak self] in self?.beginCrossoverGap(uids) }
     }
@@ -61,6 +64,12 @@ extension AudioIOEngine {
         guard recovery.crossoverGap.active, !recovery.crossoverGap.owned, recovery.groupWait == nil,
               cause != .reconfiguration, cause != .plannedProfileChange, cause != .quit else { return }
         endCrossoverGap()
+    }
+
+    /// G94: before a changed setup starts, the outputs only the new one feeds are muted too. The caller ends the gap.
+    func extendCrossoverGap() {
+        recovery.crossoverGap.owned = true
+        beginCrossoverGap(crossoverFedDeviceUIDs)
     }
 
     func beginCrossoverGap(_ uids: Set<String>) {
@@ -73,9 +82,10 @@ extension AudioIOEngine {
                 guard let now = try? masterVolumeController.inspect(deviceID: device.deviceID), !Self.isSilent(now) else { continue }
                 recovery.endMuteChecks(of: device.uid)
             }
-            let (_, restore) = ExclusiveOutputAccess.protect(
+            let (outcome, restore) = ExclusiveOutputAccess.protect(
                 deviceID: device.deviceID, uid: device.uid, controller: masterVolumeController, betweenSessions: true,
                 willChange: recovery.willMute)  // G98: on disk first, for a crash in the gap
+            if outcome == .refused { recovery.crossoverGap.exposed.insert(device.uid) }
             guard var restore else {
                 recovery.setExclusiveHoldRestore(nil, for: device.uid)  // refused: nothing to put back
                 continue
@@ -101,6 +111,8 @@ extension AudioIOEngine {
         guard !recovery.mutesWaitForSafeLaunch else { return false }
         recovery.crossoverGap.owned = false
         recovery.groupWait = nil
+        let unmuted = takeUnmutedGapNote()
+        defer { if let unmuted { setLastError([lastErrorDescription, unmuted].compactMap { $0 }.joined(separator: " ")) } }
         guard recovery.crossoverGap.active else { return true }
         recovery.crossoverGap.active = false
         let restored = restoreExclusiveHoldProtection()
@@ -111,6 +123,27 @@ extension AudioIOEngine {
         if recovery.exclusiveHoldRestores.values.contains(where: \.forSetupChange),
            let message = pendingRestoreMessage(restored: restored) { setLastError(message) }
         return restored
+    }
+
+    /// E39 G94: what to say about the devices this gap could not mute, once. nil when there were none.
+    func takeUnmutedGapNote() -> String? {
+        guard !recovery.mutesWaitForSafeLaunch else { return nil }
+        let names = outputDevices.filter { recovery.crossoverGap.exposed.contains($0.uid) }.map(\.name)
+        recovery.crossoverGap.exposed = []
+        guard !names.isEmpty else { return nil }
+        let note = "\(names.formatted(.list(type: .and))) could not be muted while the audio path was rebuilt, so other apps"
+            + " may have played there without the crossover. Turn the amplifier down or pause them before the next change."
+        recovery.crossoverGap.shownNote = note
+        return note
+    }
+
+    /// E39 G94: a failure's reason never hides that a device could not be muted, whether that is still to be said or the
+    /// teardown of the failed build has just said it.
+    func setFailureError(_ message: String) {
+        let note = takeUnmutedGapNote() ?? recovery.crossoverGap.carriedNote
+            ?? recovery.crossoverGap.shownNote.flatMap { lastErrorDescription?.contains($0) == true ? $0 : nil }
+        recovery.crossoverGap.carriedNote = note
+        setLastError([message, note].compactMap { $0 }.joined(separator: " "))
     }
 
     /// `endCrossoverGap()` for a restart that finishes later: it leaves a gap another change has begun since.

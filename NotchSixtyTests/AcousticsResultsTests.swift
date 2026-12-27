@@ -80,7 +80,7 @@ final class AcousticsResultsTests: XCTestCase {
 
     @MainActor
     func testHistoryIsKeptAcrossLaunchesAndErasedWithMeasuredData() throws {
-        let suite = "AcousticsResultsTests.\(UUID().uuidString)"
+        let suite = testSuiteName("AcousticsResultsTests.\(UUID().uuidString)")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let first = AcousticsResultsStore(store: AcousticsResultHistoryStore(defaults: defaults))

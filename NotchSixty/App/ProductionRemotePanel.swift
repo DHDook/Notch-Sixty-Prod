@@ -9,7 +9,7 @@ struct ProductionRemotePanel: View {
     @ObservedObject private var profiles: ProductProfileController
     private var engine: AudioIOEngine
     @Environment(\.openWindow) private var openWindow
-    @AppStorage(PreferenceKeys.Application.volumeStepResolution)
+    @AppStorage(PreferenceKeys.Application.volumeStepResolution, store: ProductProcessEnvironment.preferences)
     private var storedVolumeStepResolution = ApplicationVolumeStepResolution.standard.rawValue
     @State private var commandError: String?
     private let flags: FeatureFlags

@@ -93,7 +93,9 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     private final class Buffers: OutputBufferSizeControlling {
-        func bufferFrameSizeRange(deviceID: AudioDeviceID) throws -> ClosedRange<UInt32> { 14...4_096 }
+        func bufferFrameSizeRange(deviceID: AudioDeviceID) throws -> ClosedRange<UInt32> {
+            deviceID == 11 ? 14...1_024 : 14...4_096  // "sat" takes less
+        }
         func bufferFrameSize(deviceID: AudioDeviceID) throws -> UInt32 { 480 }
         func setBufferFrameSize(_ value: UInt32, deviceID: AudioDeviceID) throws {}
     }
@@ -183,7 +185,7 @@ final class E39GroupVolumeTests: XCTestCase {
         })
         let volume = Volume()
         volume.devices = [Self.main: .init(level: main), Self.sat: .init(level: sat), Self.other: .init(level: 0.3)]
-        let suite = defaults ?? "E39GroupVolumeTests.\(UUID().uuidString)"
+        let suite = defaults ?? testSuiteName("E39GroupVolumeTests.\(UUID().uuidString)")
         suites.append(suite)
         let store = UserDefaultsMasterVolumeStore(defaults: UserDefaults(suiteName: suite)!)
         if let stored { store.storeSoftwareVolume(MasterVolumeConfiguration(level: stored, muted: false), forOutputUID: "main") }
@@ -254,6 +256,27 @@ final class E39GroupVolumeTests: XCTestCase {
             XCTAssertTrue(rig.volume.muteWrites.isEmpty, "\(rate)")
             XCTAssertEqual(rig.store.restoredSoftwareVolume(forOutputUID: "main")?.level, 0.4, "\(rate)")
         }
+    }
+
+    // MARK: Buffer size
+
+    /// G13: a follower that cannot take the chosen buffer size is named in Settings.
+    func testAFollowerThatTakesAnotherBufferSizeIsNamed() async throws {
+        let rig = try await makeRig()
+        rig.engine.setOutputGroup(Self.group)
+        rig.engine.setOutputBufferPreference(.fixed(512))
+        let first = try XCTUnwrap(rig.catalog.devices.first { $0.uid == "main" })
+        _ = try rig.engine.prepareOutputGroup(for: first)
+        XCTAssertTrue(rig.engine.outputBufferSettingsState()?.note?.hasSuffix("sat uses 512 frames.") == true)
+        rig.engine.setOutputBufferPreference(.fixed(2_048))
+        let main = try XCTUnwrap(rig.catalog.devices.first { $0.uid == "main" })
+        let leader = try rig.engine.prepareOutputGroup(for: main)
+        rig.engine.applyUserOutputBuffer(to: leader)
+        let note = try XCTUnwrap(rig.engine.outputBufferSettingsState()?.note)
+        XCTAssertEqual(note, "sat: This device takes 14 to 1024 frames, so 1024 is used.")
+        rig.engine.setOutputGroup(nil)
+        rig.engine.applyUserOutputBuffer(to: main)
+        XCTAssertNil(rig.engine.outputBufferSettingsState()?.note)
     }
 
     // MARK: Forming a group
@@ -894,6 +917,38 @@ final class E39GroupVolumeTests: XCTestCase {
         XCTAssertEqual(rig.engine.lifecycleState, .outputHeldByAnotherApp)
         try formApart(rig, grouped: false)
         XCTAssertEqual(rig.store.storedGroupVolumeMemory().owed["sat"]?.level, 0.5)
+    }
+
+    // MARK: A device still owed a level joins a group (G150)
+
+    func testAGroupTakingInADeviceStillOwedALevelStartsNoHigherAtEveryRate() async throws {
+        for rate in Self.rates {
+            for muted in [false, true] {
+                let rig = try await makeRig(rate: rate)
+                rig.engine.setOutputGroup(Self.group)
+                try rig.engine.setMasterVolumeLevel(0.5)
+                if muted { try setMuted(true, rig.engine) }
+                rig.engine.setOutputGroup(Self.group(["main", "other"]))  // "sat" leaves, still owed
+                try setMuted(false, rig.engine)
+                try rig.engine.setMasterVolumeLevel(0.9)
+                rig.engine.setOutputGroup(Self.group(["main", "other", "sat"]))
+                XCTAssertEqual(rig.level, 0.5, "\(rate) \(muted)")
+                XCTAssertEqual(rig.engine.masterVolumeConfiguration.muted, muted, "\(rate)")
+                XCTAssertNil(rig.store.storedGroupVolumeMemory().owed["sat"], "\(rate)")
+            }
+        }
+    }
+
+    func testANewGroupKeepsItsOwnQuieterLevelOverAnOwedLouderOne() async throws {
+        for leader in [0.3, 1.0] {
+            let rig = try await makeRig()
+            rig.engine.setOutputGroup(Self.group)
+            try rig.engine.setMasterVolumeLevel(0.5)
+            rig.engine.setOutputGroup(nil)
+            rig.store.storeSoftwareVolume(MasterVolumeConfiguration(level: leader, muted: false), forOutputUID: "main")
+            rig.engine.setOutputGroup(Self.group(["main", "sat", "other"]))
+            XCTAssertEqual(rig.level, min(leader, 0.5), "leader \(leader)")
+        }
     }
 
     // MARK: Kept after the app quits (G149)

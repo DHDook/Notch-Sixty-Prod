@@ -130,7 +130,7 @@ final class QuietZoneFeedForwardSurveyController: ObservableObject {
     init(
         quietZone: ActiveQuietZoneController,
         calibration: RoomCorrectionCalibrationController,
-        defaults: UserDefaults = .standard,
+        defaults: UserDefaults = ProductProcessEnvironment.preferences,
         captureFactory: @escaping QuietZoneFeedForwardPairCaptureFactory = { device, reference, error in
             try FeedForwardReferenceTransport(
                 microphone: device, inputChannelIndex: reference, errorChannelIndex: error
@@ -532,7 +532,12 @@ final class QuietZoneFeedForwardSurveyController: ObservableObject {
         _ output: AudioOutputDevice, _ input: AudioInputDevice, _ channel: Int, _ plan: RoomCorrectionMeasurementPlan
     ) throws -> any RoomCorrectionCalibrationTransporting {
         let engine = quietZone.engine
-        guard let route = try engine.measurementRoutePlan() else { return try transportFactory(output, input, channel, plan) }
+        guard let route = try engine.measurementRoutePlan() else {
+            // E39 S8 (G153): as Room Correction, the sweep goes straight to the first two channels.
+            if let refusal = DriverSweepRule.refusal(
+                behindFirstPairOf: output.uid, routing: engine.speakerRoutingConfiguration) { throw refusal }
+            return try transportFactory(output, input, channel, plan)
+        }
         return try OutputGroupStereoMeasurementTransport(
             routePlan: route, outputs: engine.outputDevices, input: input, inputChannelIndex: channel, plan: plan,
             offset: {
@@ -623,13 +628,10 @@ extension QuietZoneFeedForwardSurveyController {
         return bass
     }
 
-    /// Two mains and one sub, each on its own output. On a group the three outputs may be spread over the devices, so the
-    /// leader alone can have fewer than three (E39 S6c, G21). For measuring only: what live Quiet Zone accepts is
-    /// `TwoChannelAncEligibility`, unchanged.
+    /// Two mains and one sub, each on its own output, on one device or spread over a group (E39 S6c, G21; S8, G120).
+    /// For measuring only: whether such a group may arm live Quiet Zone is `OutputGroupClockGate`'s decision.
     static func canMeasureBassPath(_ arrangement: SystemArrangement) -> Bool {
         arrangement.isTwoMainsOneSub
-            || (arrangement.outputs.group.members.count > 1 && arrangement.layout == .stereo
-                && arrangement.bass == .dspToSubOutputs && arrangement.subOutputs.count == 1)
     }
 
     private func classARoute(output: AudioOutputDevice) throws -> ClassARoute {
@@ -645,6 +647,8 @@ extension QuietZoneFeedForwardSurveyController {
         let plan = try profile.makeLivePlan(
             availableDevices: engine.outputDevices, sampleRate: output.nominalSampleRate,
             selectedOutputUID: uid, bassManagementEnabled: true)
+        // E39 S8 (G153): every output these passes sweep.
+        try engine.requireSweepableDrivers(plan.programPhysicalChannels + plan.subwooferPhysicalChannels, of: plan)
         return ClassARoute(plan: plan, map: try SubPathMeasurement.outputMap(routePlan: plan), outputs: engine.outputDevices)
     }
 

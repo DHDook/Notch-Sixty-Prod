@@ -178,7 +178,7 @@ final class OutputFollowCoordinator: ObservableObject, OutputFollowEngineControl
         source: any FollowOutputEventSource,
         scheduler: any FollowScheduling = DispatchFollowScheduler(),
         policy: OutputFollowPolicy = OutputFollowPolicy(),
-        defaults: UserDefaults = .standard,
+        defaults: UserDefaults = ProductProcessEnvironment.preferences,
         flagEnabled: (@MainActor () -> Bool)? = nil,
         externalBlocks: @escaping () -> Set<OutputFollowBlock> = { [] },
         displayName: @escaping (String) -> String = { $0 }

@@ -24,7 +24,7 @@ final class UserDefaultsMIMOTreatmentPermitStore: MIMOTreatmentPermitStoring {
     static let key = "mimoTreatment.selfQualifiedPermit"
     private let defaults: UserDefaults
 
-    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+    init(defaults: UserDefaults = ProductProcessEnvironment.preferences) { self.defaults = defaults }
 
     func load() -> MIMOTreatmentPersistedPermit? {
         guard let data = defaults.data(forKey: Self.key) else { return nil }

@@ -41,7 +41,7 @@ extension QuietZoneVirtualMicWiringTests {
     }
 
     private func headFlags(_ on: [String]) -> FeatureFlags {
-        let defaults = UserDefaults(suiteName: "QuietZoneHeadFollowTests.\(UUID().uuidString)")!
+        let defaults = UserDefaults(suiteName: testSuiteName("QuietZoneHeadFollowTests.\(UUID().uuidString)"))!
         return FeatureFlags(
             known: FeatureFlag.all, defaults: defaults, policy: .launchArgumentOnly,
             // The three E4 survey flags graduated (G16): the list is the exact set that is on, the rest are off.

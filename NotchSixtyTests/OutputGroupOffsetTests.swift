@@ -13,7 +13,7 @@ final class OutputGroupOffsetTests: XCTestCase {
         OutputGroupOffsetPolicy.Member(
             uid: uid, name: "Satellite", rate: rate,
             estimate: estimate.map { SatelliteOffsetEstimate(uid: uid, status: status, offsetSeconds: $0, residualRmsSeconds: 1e-5) },
-            expectedSeconds: expected)
+            latencySeconds: expected, leaderLatencySeconds: 0, addedLatencySeconds: 0)
     }
 
     private func table(baseline: Double, rate: Double = 48_000, measured: Bool = true) -> DeviceOffsetTable {

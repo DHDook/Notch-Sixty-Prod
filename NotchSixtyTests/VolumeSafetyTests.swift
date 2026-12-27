@@ -11,11 +11,11 @@ final class VolumeSafetyTests: XCTestCase {
     private let volume = Device()
     private var catalog = Catalog(devices: [])
     private var defaults: UserDefaults!
-    private var suite = ""
+    private var suite = testSuiteName("")
     private var root: URL!
 
     override func setUp() async throws {
-        suite = "VolumeSafetyTests.\(UUID().uuidString)"
+        suite = testSuiteName("VolumeSafetyTests.\(UUID().uuidString)")
         defaults = UserDefaults(suiteName: suite)
         root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

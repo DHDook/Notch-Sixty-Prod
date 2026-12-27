@@ -56,6 +56,9 @@ struct ProductionFeedForwardDesignSurveyCard: View {
                 }
             }
 
+            ProductionMeasurementDriverTypeCard(  // E39 S8 (G153)
+                profiles: survey.quietZone.profiles, measuring: survey.activity != .idle, includesOneDevice: true)
+
             if let progress {
                 ProgressView(value: progress)
             }

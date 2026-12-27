@@ -12,6 +12,8 @@ enum SpeakerSetupTargets {
         var arrangement: SystemArrangement
         /// The question to ask first: the change leaves an active crossover behind on another device (G114). Full setup only.
         var droppedCrossover: HighPassLowering?
+        /// G140: the same question for a device used again, from what its outputs are remembered to feed. Full setup only.
+        var earlierCrossover: HighPassLowering?
         /// The speakers that lose their delay and polarity, for the page to say.
         var resetNote: String?
     }
@@ -90,6 +92,9 @@ enum SpeakerSetupTargets {
         return Speakers(
             target: target, arrangement: arrangement,
             droppedCrossover: droppedCrossover(from: live, to: routing, on: device, names),
+            earlierCrossover: HighPassLoweringCheck.leftBehind(
+                on: Set(SpeakerSetupPlanner.devicesInUse(target)).subtracting(SpeakerSetupPlanner.devicesInUse(live)).sorted(),
+                playing: routing, references: profiles.selectedHighPassReferences, names: names),
             resetNote: levels.resetNote(in: target))
     }
 

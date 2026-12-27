@@ -45,10 +45,10 @@ final class LaunchStartStopQuitTests: XCTestCase {
     }
 
     private var defaults: UserDefaults!
-    private var suiteName = ""
+    private var suiteName = testSuiteName("")
 
     override func setUp() async throws {
-        suiteName = "LaunchStartStopQuitTests.\(UUID().uuidString)"
+        suiteName = testSuiteName("LaunchStartStopQuitTests.\(UUID().uuidString)")
         defaults = UserDefaults(suiteName: suiteName)
     }
 

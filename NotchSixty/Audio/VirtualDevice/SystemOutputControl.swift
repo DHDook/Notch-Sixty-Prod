@@ -18,7 +18,7 @@ protocol PreviousOutputStoring: AnyObject {
 final class UserDefaultsPreviousOutputStore: PreviousOutputStoring {
     static let key = "e36.previousOutputUID"
     private let defaults: UserDefaults
-    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+    init(defaults: UserDefaults = ProductProcessEnvironment.preferences) { self.defaults = defaults }
     var previousOutputUID: String? {
         get { defaults.string(forKey: Self.key) }
         set { defaults.set(newValue, forKey: Self.key) }

@@ -139,6 +139,7 @@ enum ExclusiveOutputAccess {
     /// (G98) gets the record of each write before it is made.
     static func protect(
         deviceID: AudioDeviceID, uid: String, controller: any MasterVolumeDeviceControlling, betweenSessions: Bool = false,
+        keepsLateWrites: Bool = false,  // E39 S8 (G99): the hold also records a write the device has not shown yet
         willChange: (ProtectionRestore) -> Void = { _ in }
     ) -> (Protection, ProtectionRestore?) {
         guard let snapshot = try? controller.inspect(deviceID: deviceID) else { return (.refused, nil) }
@@ -149,7 +150,9 @@ enum ExclusiveOutputAccess {
             var restore = ProtectionRestore(uid: uid, unmute: true, volume: nil)
             if betweenSessions { restore.levelWhenMuted = snapshot.loudestLevel ?? snapshot.level }
             willChange(restore)
-            if (try? controller.setMuted(true, deviceID: deviceID)) != nil, betweenSessions { unshown = restore }
+            if (try? controller.setMuted(true, deviceID: deviceID)) != nil, betweenSessions || keepsLateWrites {
+                unshown = restore
+            }
             if (try? controller.inspect(deviceID: deviceID))?.muted == true {
                 return (.muted, restore)
             }
@@ -164,7 +167,7 @@ enum ExclusiveOutputAccess {
             if let after = (try? controller.inspect(deviceID: deviceID))?.level, after <= silentLevel {
                 return (.volumeLowered, restore)
             }
-            if taken, betweenSessions { unshown = restore }
+            if taken, betweenSessions || keepsLateWrites { unshown = restore }
         }
         return (.refused, unshown)
     }

@@ -37,7 +37,7 @@ final class GraphStereoRig {
     /// For tests that build a graph themselves and need the same no-hard-limit reference.
     static func suspendOutputProtection() {
         MainActor.assumeIsolated {
-            let suite = "GraphStereoRig-\(UUID().uuidString)"
+            let suite = testSuiteName("GraphStereoRig-\(UUID().uuidString)")
             if let defaults = UserDefaults(suiteName: suite) {
                 UnifiedGraphOutputProtection.refresh(FeatureFlags(
                     known: FeatureFlag.all, defaults: defaults, policy: .launchArgumentOnly,

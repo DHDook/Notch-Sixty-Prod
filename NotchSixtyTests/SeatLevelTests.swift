@@ -700,7 +700,7 @@ final class SeatLevelTests: XCTestCase {
     // MARK: Storage
 
     func testCalibrationsPersistPerOutputAndOldRecordsDecode() throws {
-        let name = "SeatLevelTests-\(UUID().uuidString)"
+        let name = testSuiteName("SeatLevelTests-\(UUID().uuidString)")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         volume.snapshots = [:]

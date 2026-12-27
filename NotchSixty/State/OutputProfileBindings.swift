@@ -14,11 +14,11 @@ enum OutputSelectionMode: String, Codable, Equatable, Sendable {
         flagEnabled ? stored : .fixed
     }
 
-    static func stored(in defaults: UserDefaults = .standard) -> OutputSelectionMode {
+    static func stored(in defaults: UserDefaults = ProductProcessEnvironment.preferences) -> OutputSelectionMode {
         defaults.string(forKey: defaultsKey).flatMap(OutputSelectionMode.init(rawValue:)) ?? .fixed
     }
 
-    static func store(_ mode: OutputSelectionMode, in defaults: UserDefaults = .standard) {
+    static func store(_ mode: OutputSelectionMode, in defaults: UserDefaults = ProductProcessEnvironment.preferences) {
         defaults.set(mode.rawValue, forKey: defaultsKey)
     }
 }

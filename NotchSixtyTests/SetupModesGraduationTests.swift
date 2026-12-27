@@ -23,7 +23,7 @@ final class SetupModesGraduationTests: XCTestCase {
     }
 
     func testReleaseDefaultsOnAndLaunchArgumentSwitchesEachOff() throws {
-        let store = try XCTUnwrap(UserDefaults(suiteName: "s31b-\(UUID().uuidString)"))
+        let store = try XCTUnwrap(UserDefaults(suiteName: testSuiteName("s31b-\(UUID().uuidString)")))
         let on = FeatureFlags(known: FeatureFlag.all, defaults: store, policy: .launchArgumentOnly, arguments: [], environment: [:])
         for flag in flags {
             XCTAssertTrue(on.isEnabled(flag), flag.id)

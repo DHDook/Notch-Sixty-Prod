@@ -170,7 +170,7 @@ extension AudioIOEngine {
     private func protectHeldOutput(_ output: AudioOutputDevice) -> ExclusiveOutputAccess.Protection? {
         guard exclusiveHoldProtectsSelectedOutput else { return nil }
         let (outcome, restore) = ExclusiveOutputAccess.protect(
-            deviceID: output.deviceID, uid: output.uid, controller: masterVolumeController)
+            deviceID: output.deviceID, uid: output.uid, controller: masterVolumeController, keepsLateWrites: true)
         var protection = outcome
         recovery.crossoverGap.active = false  // the hold keeps this device muted now, for the other app (G61)
         // A restore still pending from an earlier hold on this device (refused, unplugged, or stopped while held) keeps
@@ -280,13 +280,19 @@ extension AudioIOEngine {
 
     /// The message after a successful build: nil normally, or why a pending restore still has not happened.
     func exclusiveRestoreMessageAfterRebuild() -> String? {
+        // E39 G94: the caller replaces the error line with what is returned, so the gap's note goes in it.
+        let unmuted = takeUnmutedGapNote() ?? recovery.crossoverGap.carriedNote
+        recovery.crossoverGap.carriedNote = nil
         endCrossoverGap()  // E39 S6f (G61): the new session keeps other apps off the device now
+        recovery.crossoverGap.built = crossoverFedDeviceUIDs  // E39 G94: what the next teardown must still mute
         defer { recovery.leftMutedUID = nil }  // G98
         let restored = restoreExclusiveHoldProtection()
         restoreTurnedDownGroupDevices()  // E39 S8 (G148): the start succeeded and every mute between sessions is off
-        return pendingRestoreMessage(restored: restored)
+        let message = pendingRestoreMessage(restored: restored)
             ?? volumeRefusalMessage  // E30 S5
             ?? leftMutedMessage
+        let parts = [message, unmuted].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
     /// Quit: a last try at pending restores (a holder that let go while the engine was idle and whose release was not

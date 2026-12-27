@@ -19,7 +19,7 @@ struct ProductionHelpMenuCommand: View {
 /// Shown only when the user has turned on "Show developer tools" in Settings.
 struct ProductionDeveloperCommands: Commands {
     @ObservedObject var navigation: ProductionNavigation
-    @AppStorage(PreferenceKeys.Application.showDeveloperTools)
+    @AppStorage(PreferenceKeys.Application.showDeveloperTools, store: ProductProcessEnvironment.preferences)
     private var showDeveloperTools = false
 
     var body: some Commands {

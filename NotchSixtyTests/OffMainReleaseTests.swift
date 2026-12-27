@@ -68,7 +68,7 @@ final class OffMainReleaseTests: XCTestCase {
     }
 
     func testTheShortcutRecorderDropsItsKeyMonitor() async throws {
-        let suite = "e40-off-main-\(UUID().uuidString)"
+        let suite = testSuiteName("e40-off-main-\(UUID().uuidString)")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let hotkeys = HotkeyController(

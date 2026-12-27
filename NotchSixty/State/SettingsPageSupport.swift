@@ -51,7 +51,7 @@ enum PageDisplayPreferences {
         return keys
     }
 
-    nonisolated static func reset(_ defaults: UserDefaults = .standard) {
+    nonisolated static func reset(_ defaults: UserDefaults = ProductProcessEnvironment.preferences) {
         for key in keys { defaults.removeObject(forKey: key) }
     }
 }

@@ -373,7 +373,7 @@ final class OverloadStepDownUITests: XCTestCase {
             var analyserTapsAvailable: Bool { false }
             func analyserTapWindow(afterDynamics: Bool, frames: Int) -> EQAnalyserTapWindow? { nil }
         }
-        let suite = "OverloadStepDownUITests.\(UUID().uuidString)"
+        let suite = testSuiteName("OverloadStepDownUITests.\(UUID().uuidString)")
         let store = UserDefaults(suiteName: suite)!
         defer { store.removePersistentDomain(forName: suite) }
         let analyser = EQProgramAnalyserController(source: Source(), defaults: store)

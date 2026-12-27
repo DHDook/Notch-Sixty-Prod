@@ -5,7 +5,9 @@ import SwiftUI
 /// (AGENTS section 13): one line when wide, two groups stacked when narrow.
 struct ProductionPlaybackControlsRow: View {
     var engine: AudioIOEngine
-    @AppStorage(OutputSelectionMode.defaultsKey) private var storedOutputMode = OutputSelectionMode.fixed.rawValue
+    @AppStorage(OutputSelectionMode.defaultsKey,
+        store: ProductProcessEnvironment.preferences)
+    private var storedOutputMode = OutputSelectionMode.fixed.rawValue
     @Environment(\.undoManager) private var undoManager
     @State private var actionError: String?
     @State private var rateModel: OutputSampleRatePickerModel

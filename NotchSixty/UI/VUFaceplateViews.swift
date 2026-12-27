@@ -82,7 +82,7 @@ struct VUFaceplateLeftWing: View {
     let palette: StereoSignatureVUPalette
     var onFaderFrame: ((CGRect) -> Void)?
     var onReadoutFrame: ((CGRect) -> Void)?
-    @AppStorage(PreferenceKeys.Application.volumeStepResolution)
+    @AppStorage(PreferenceKeys.Application.volumeStepResolution, store: ProductProcessEnvironment.preferences)
     private var storedVolumeStepResolution = ApplicationVolumeStepResolution.standard.rawValue
     @State private var hovering = false
     @State private var editing = false

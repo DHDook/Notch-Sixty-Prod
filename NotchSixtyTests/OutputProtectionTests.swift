@@ -138,7 +138,7 @@ final class OutputProtectionTests: XCTestCase {
     }
 
     @MainActor private func flags(on: Bool) throws -> FeatureFlags {
-        let suite = "E9S5b-\(UUID().uuidString)"
+        let suite = testSuiteName("E9S5b-\(UUID().uuidString)")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
         return FeatureFlags(

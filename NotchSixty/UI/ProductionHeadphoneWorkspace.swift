@@ -132,7 +132,7 @@ struct ProductionHeadphoneWorkspace: View {
         )) {
             if let brirFlow, let calibration {
                 BRIRCaptureSheet(
-                    flow: brirFlow, microphone: calibration.microphone,
+                    flow: brirFlow, microphone: calibration.microphone, profiles: profiles,
                     onSaved: { brirCaptured($0) },
                     onClose: { brirFlow.cancel(); self.brirFlow = nil })
             }

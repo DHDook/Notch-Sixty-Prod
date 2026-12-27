@@ -98,18 +98,15 @@ struct OutputGroupOffsetStatus: Equatable, Sendable {
 }
 
 enum OutputGroupOffsetPolicy {
-    /// Q11: a move of the unexplained offset above this warns.
-    static let warnSeconds = 0.0001
-    /// Q11: a move above this stops the group with "Re-measure offset".
-    static let stopSeconds = 0.001
-
     struct Member: Equatable {
         var uid: String
         var name: String
         var rate: Double
         var estimate: SatelliteOffsetEstimate?
-        /// What the reported latencies explain: the member's HAL latency minus the leader's, plus the satellite path's own.
-        var expectedSeconds: Double
+        /// The member's and the leader's reported device latency, and the satellite path's own; the core subtracts them.
+        var latencySeconds: Double
+        var leaderLatencySeconds: Double
+        var addedLatencySeconds: Double
     }
 
     struct Evaluation: Equatable {
@@ -141,10 +138,19 @@ enum OutputGroupOffsetPolicy {
             case .ok:
                 break
             }
-            let unexplained = estimate.offsetSeconds - member.expectedSeconds
-            guard let baseline = table?.startBaseline(
+            let baseline = table?.startBaseline(
                 leaderUID: leaderUID, leaderRate: leaderRate, memberUID: member.uid, memberRate: member.rate)
-            else {
+            var judged = n60_clock_offset_judgement()
+            let verdict = n60_clock_offset_judge(
+                estimate.offsetSeconds, member.leaderLatencySeconds, member.latencySeconds, member.addedLatencySeconds,
+                baseline == nil ? 0 : 1, baseline?.seconds ?? 0, &judged)
+            let unexplained = judged.unexplainedSeconds
+            if verdict == UInt32(N60_CLOCK_OFFSET_JUDGE_BAD_ARGUMENT) {
+                out.statuses.append(OutputGroupOffsetStatus(uid: member.uid, state: .unchecked("timing not usable")))
+                warnings.append("\(member.name): offset not checked (timing not usable).")
+                continue
+            }
+            if verdict == UInt32(N60_CLOCK_OFFSET_JUDGE_NO_BASELINE) {
                 out.statuses.append(OutputGroupOffsetStatus(
                     uid: member.uid, state: .baselineStored, estimateSeconds: estimate.offsetSeconds,
                     unexplainedSeconds: unexplained, movedSeconds: 0))
@@ -153,8 +159,9 @@ enum OutputGroupOffsetPolicy {
                     seconds: unexplained, measured: false, storedAt: now))
                 continue
             }
-            let moved = abs(unexplained - baseline.seconds)
-            let state: OutputGroupOffsetStatus.State = moved > stopSeconds ? .stop : (moved > warnSeconds ? .warn : .ok)
+            let moved = judged.movedSeconds
+            let state: OutputGroupOffsetStatus.State = verdict == UInt32(N60_CLOCK_OFFSET_JUDGE_STOP) ? .stop
+                : verdict == UInt32(N60_CLOCK_OFFSET_JUDGE_WARN) ? .warn : .ok
             out.statuses.append(OutputGroupOffsetStatus(
                 uid: member.uid, state: state, estimateSeconds: estimate.offsetSeconds, unexplainedSeconds: unexplained,
                 movedSeconds: moved))

@@ -22,7 +22,7 @@ final class CrossoverPhaseBassTests: XCTestCase {
     }
 
     override func tearDown() {
-        UserDefaults.standard.removeObject(forKey: FeatureFlags.key(for: .crossoverPhaseModes))
+        ProductProcessEnvironment.preferences.removeObject(forKey: FeatureFlags.key(for: .crossoverPhaseModes))
         super.tearDown()
     }
 

@@ -1606,6 +1606,48 @@ final class E39SetupChangeFlowTests: XCTestCase {
         }
     }
 
+    /// G140: a run that ended on another device left the crossover behind. A later run that goes back to the first device
+    /// asks before its outputs play the full range.
+    func testGoingBackToADeviceWhoseCrossoverWasLeftAsks() async throws {
+        let app = try launch()
+        try await prepare(.twoWay, app)
+        chooseOther(app, "first run")
+        app.model.next()
+        app.model.pendingLowering = nil
+        app.model.confirmLowering()
+        await settled(app, "first run")
+        let moved = seen(app).setup
+        app.model.closeForLater()
+        await settled(app, "closed")
+        // What a finished run leaves: the setup on the other device and no saved session.
+        try FileManager.default.removeItem(at: root.appendingPathComponent("app/sessions"))
+        let written = await app.profiles.commit(moved)
+        XCTAssertEqual(written.outcome, .committed)
+        await settled(app, "written")
+
+        let later = try launch()
+        later.model.begin(preset: .full)
+        XCTAssertEqual(later.model.step, .output, later.model.message ?? "")
+        later.model.chooseOutput(uid: "dac")
+        later.model.chooseChannelCount(2)
+        later.model.next()
+        XCTAssertEqual(later.model.step, .topology, later.model.message ?? "")
+        let before = seen(later)
+        later.model.next()
+        let asked = try XCTUnwrap(later.model.pendingLowering, later.model.message ?? "")
+        XCTAssertEqual(asked.kind, .earlierCrossover)
+        XCTAssertEqual(asked.toUIDs, ["dac"])
+        XCTAssertTrue(asked.message.contains("of dac") && asked.message.contains("2000 Hz"), asked.message)
+        XCTAssertEqual(seen(later), before, "nothing was written before the answer")
+        later.model.pendingLowering = nil
+        later.model.confirmLowering()
+        await settled(app, "second run")
+        XCTAssertEqual(later.model.step, .microphone, later.model.message ?? "")
+        XCTAssertEqual(later.engine.selectedOutputDevice?.uid, "dac")
+        later.model.cancel()
+        await settled(app, "end")
+    }
+
     /// The answer outlasts a second Next, which has nothing to ask, so a resume does not lose the run.
     func testASecondNextKeepsTheAnswerForTheResume() async throws {
         let app = try launch()

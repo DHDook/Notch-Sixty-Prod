@@ -289,7 +289,8 @@ final class MeasurementDropoutFollowupTests: XCTestCase {
     // MARK: G5: the MIMO way pass end to end
 
     /// A bi-amped stereo pair (400 Hz LR24) on the reference interface, so the low ways fall in the treatment band.
-    private func biAmpRouting() throws -> SpeakerRoutingConfiguration {
+    /// The driver types are stored as the Driver types card stores them (G153: a way sweep refuses an unnamed driver).
+    private func biAmpRouting(namingDrivers: Bool = true) throws -> SpeakerRoutingConfiguration {
         let buses: [SpeakerOutputBus] = [.leftLow, .rightLow, .leftHigh, .rightHigh]
         var bass = BassManagementConfiguration()
         bass.enabled = true
@@ -308,7 +309,17 @@ final class MeasurementDropoutFollowupTests: XCTestCase {
             buses: buses.map {
                 SpeakerDriverBusProcessingConfiguration(bus: $0, enabled: true, limiterEnabled: true, limiterThresholdDBFS: -6)
             })
-        return try XCTUnwrap(SpeakerRoutingMigration.migrate(routing: outputs, bassManagement: bass, driverProcessing: drivers).routing)
+        var routing = try XCTUnwrap(
+            SpeakerRoutingMigration.migrate(routing: outputs, bassManagement: bass, driverProcessing: drivers).routing)
+        for s in routing.speakers.indices {
+            for w in routing.speakers[s].ways.indices {
+                let way = routing.speakers[s].ways[w]
+                // The upper way is high-passed at 400 Hz, above a midrange's lowest safe frequency and below a tweeter's.
+                routing.speakers[s].ways[w].role = namingDrivers ? (way.highPass == nil ? .woofer : .midrange) : nil
+                routing.speakers[s].ways[w].roleInferred = nil
+            }
+        }
+        return routing
     }
 
     /// The Room Treatment screen's "Measure drivers" path: `CalibrationTreatmentWayMeasurer` → `CalibrationSeatMeasurer`
@@ -323,30 +334,7 @@ final class MeasurementDropoutFollowupTests: XCTestCase {
                 defer { rig.tearDown() }
                 let late = TakeLateBlocks(perTake)
                 rig.microphone.dropoutWatcher = MeasurementDropoutWatcher(lateBlocks: late)
-                rig.chooseTwoPointOneThroughWizard()
-                // The routed pair replaces the 2.1 sub assignment: clear the device profile, then bass management.
-                try rig.engine.replaceOutputDeviceProfileConfiguration(nil)
-                if rig.engine.bassManagementConfiguration.enabled {
-                    var bass = rig.engine.bassManagementConfiguration
-                    bass.enabled = false
-                    try rig.engine.replaceBassManagementConfiguration(bass)
-                }
-                try rig.engine.replaceSpeakerRoutingConfiguration(biAmpRouting())
-                rig.calibration.prepareForUse()
-                while rig.calibration.seats.count < 2 { try rig.calibration.addSeat() }
-                let transports = rig.transports
-                let measurer = CalibrationSeatMeasurer(
-                    calibration: rig.calibration, pollSeconds: 0.005,
-                    wayTransport: { acquisition, _ in
-                        { primary, additional in
-                            try transports.makeMultiMic(
-                                program: acquisition.sweepProgram,
-                                outputChannel: acquisition.binding.physicalOutputChannelIndex,
-                                primary: primary, additional: additional,
-                                outputSweepSamples: acquisition.excitation.renderedSamples)
-                        }
-                    })
-                let ways = CalibrationTreatmentWayMeasurer(calibration: rig.calibration, measurer: measurer)
+                let ways = try wayMeasurer(on: rig, routing: biAmpRouting())
                 XCTAssertFalse(ways.missingWayNotes(overrides: [:], excluded: []).isEmpty, context)
                 let stored = try await ways.measureMissingWays(overrides: [:], excluded: [])
                 XCTAssertGreaterThan(stored, 0, context)
@@ -365,6 +353,51 @@ final class MeasurementDropoutFollowupTests: XCTestCase {
                 if stored > 1 { XCTAssertNil(ways.dropoutWatcher?.notice, "later clean ways clear the notice (\(context))") }
             }
         }
+    }
+
+    /// G153: the same path refuses a driver nobody named before any sweep plays.
+    func testWayPassRefusesAnUnnamedDriver() async throws {
+        let rig = try OfflineSetupRig(rate: 48_000)
+        defer { rig.tearDown() }
+        let ways = try wayMeasurer(on: rig, routing: biAmpRouting(namingDrivers: false))
+        do {
+            _ = try await ways.measureMissingWays(overrides: [:], excluded: [])
+            XCTFail("an unnamed driver was swept")
+        } catch {
+            guard case .driverTypeUnknown? = error as? SpeakerMeasurementLabRoutedWayError else { return XCTFail("\(error)") }
+        }
+        XCTAssertEqual(rig.transports.passCount, 0)
+        XCTAssertTrue(rig.calibration.wayCaptures.isEmpty)
+    }
+
+    /// The bi-amped pair on the rig, and the Room Treatment screen's way measurer playing into its reference room.
+    private func wayMeasurer(
+        on rig: OfflineSetupRig, routing: SpeakerRoutingConfiguration
+    ) throws -> CalibrationTreatmentWayMeasurer {
+        rig.chooseTwoPointOneThroughWizard()
+        // The routed pair replaces the 2.1 sub assignment: clear the device profile, then bass management.
+        try rig.engine.replaceOutputDeviceProfileConfiguration(nil)
+        if rig.engine.bassManagementConfiguration.enabled {
+            var bass = rig.engine.bassManagementConfiguration
+            bass.enabled = false
+            try rig.engine.replaceBassManagementConfiguration(bass)
+        }
+        try rig.engine.replaceSpeakerRoutingConfiguration(routing)
+        rig.calibration.prepareForUse()
+        while rig.calibration.seats.count < 2 { try rig.calibration.addSeat() }
+        let transports = rig.transports
+        let measurer = CalibrationSeatMeasurer(
+            calibration: rig.calibration, pollSeconds: 0.005,
+            wayTransport: { acquisition, _ in
+                { primary, additional in
+                    try transports.makeMultiMic(
+                        program: acquisition.sweepProgram,
+                        outputChannel: acquisition.binding.physicalOutputChannelIndex,
+                        primary: primary, additional: additional,
+                        outputSweepSamples: acquisition.excitation.renderedSamples)
+                }
+            })
+        return CalibrationTreatmentWayMeasurer(calibration: rig.calibration, measurer: measurer)
     }
 
     // MARK: G7: the listener begins before start, so it must also go when start fails or the check stops

@@ -15,7 +15,7 @@ final class RoomModelShipTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        if let projectID { UserDefaults.standard.removeObject(forKey: "e29.focusSeat.\(projectID.uuidString)") }
+        if let projectID { ProductProcessEnvironment.preferences.removeObject(forKey: "e29.focusSeat.\(projectID.uuidString)") }
         try? FileManager.default.removeItem(at: root)
     }
 
@@ -25,7 +25,7 @@ final class RoomModelShipTests: XCTestCase {
 
     private func flags(arguments: [String] = []) -> FeatureFlags {
         FeatureFlags(
-            known: FeatureFlag.all, defaults: UserDefaults(suiteName: "e29.ship.\(UUID().uuidString)")!,
+            known: FeatureFlag.all, defaults: UserDefaults(suiteName: testSuiteName("e29.ship.\(UUID().uuidString)"))!,
             policy: .launchArgumentOnly, arguments: arguments, environment: [:])
     }
 

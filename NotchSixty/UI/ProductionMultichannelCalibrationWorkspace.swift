@@ -84,7 +84,8 @@ struct ProductionMultichannelCalibrationWorkspace: View {
                 systemCard
                 if mode.showsCapture || mode.showsTuning {
                     ProductionMeasurementDriverTypeCard(
-                        profiles: profiles, measuring: calibration.state == .measuring || calibration.state == .analyzing)
+                        profiles: profiles, measuring: calibration.state == .measuring || calibration.state == .analyzing,
+                        includesOneDevice: true)
                 }
                 if onOutputGroup, mode.showsTuning || mode.showsTuningApply {
                     Label(Self.groupTuningNotice, systemImage: "info.circle.fill")

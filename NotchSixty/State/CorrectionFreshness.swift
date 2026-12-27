@@ -45,7 +45,7 @@ enum CorrectionFreshnessSettings {
     static let choices = [0, 3, 6, 12]
 
     /// 0 (off), 3, 6 or 12. Anything else reads as off.
-    static func months(_ defaults: UserDefaults = .standard) -> Int {
+    static func months(_ defaults: UserDefaults = ProductProcessEnvironment.preferences) -> Int {
         let value = defaults.integer(forKey: defaultsKey)
         return choices.contains(value) ? value : 0
     }

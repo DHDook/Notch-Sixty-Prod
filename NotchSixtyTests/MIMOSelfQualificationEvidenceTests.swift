@@ -70,7 +70,7 @@ final class MIMOSelfQualificationEvidenceTests: XCTestCase {
 
     private func flags(on: Bool) -> FeatureFlags {
         FeatureFlags(
-            defaults: UserDefaults(suiteName: "MIMOSelfQualificationEvidenceTests.\(UUID().uuidString)") ?? .standard,
+            defaults: UserDefaults(suiteName: testSuiteName("MIMOSelfQualificationEvidenceTests.\(UUID().uuidString)")) ?? .standard,
             policy: .launchArgumentOnly,
             arguments: [
                 FeatureFlags.launchArgument,

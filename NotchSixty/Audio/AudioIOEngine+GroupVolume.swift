@@ -72,6 +72,15 @@ extension AudioIOEngine {
         return returningVolume(volume, outputUID: output.uid)
     }
 
+    /// G150 (owner, 27 Dec 2026): a device still owed a level that joins a group. The group starts no louder than the
+    /// lowest such level, and muted when one of them is owed Mute. nil when no joining member is owed anything.
+    func owedByJoiningMembers(_ members: Set<String>?) -> MasterVolumeConfiguration? {
+        let owed = masterVolume.owedGroupVolume
+        let joining = (members ?? []).subtracting(masterVolume.groupVolumeUIDs ?? []).compactMap { owed[$0] }
+        guard let level = joining.map(\.level).min() else { return nil }
+        return MasterVolumeConfiguration(level: level, muted: joining.contains(where: \.muted))
+    }
+
     /// The level a former member without a volume of its own starts at.
     func softwareMemberVolume(_ carried: MasterVolumeConfiguration, output: AudioOutputDevice) -> MasterVolumeConfiguration {
         let stored = storedSoftwareVolume(of: output)

@@ -209,7 +209,7 @@ final class SpeakerCommissioningTests: XCTestCase {
     }
 
     func testConfirmationStoreRoundTrips() throws {
-        let suite = try XCTUnwrap(UserDefaults(suiteName: "E8S14-\(UUID().uuidString)"))
+        let suite = try XCTUnwrap(UserDefaults(suiteName: testSuiteName("E8S14-\(UUID().uuidString)")))
         let store = SpeakerCommissioningConfirmationStore(defaults: suite, key: "k")
         XCTAssertEqual(store.load(), SpeakerCommissioningConfirmations())
         let routing = twoWay()

@@ -198,7 +198,7 @@ final class RoomModelConsumerAccessTests: XCTestCase {
             analysis(1, rate: 96_000, left: 0, right: 0), sweep: sweep(96_000), microphone: mic)
         let project = try XCTUnwrap(f.controller.project)
         let map = RoomSeatMapController(
-            projectStore: f.store, defaults: try XCTUnwrap(UserDefaults(suiteName: "access-\(UUID().uuidString)")))
+            projectStore: f.store, defaults: try XCTUnwrap(UserDefaults(suiteName: testSuiteName("access-\(UUID().uuidString)"))))
         map.load(project: project, geometry: nil)
         map.setPosition(id, x: 1, y: 2, z: 1.1)
         XCTAssertTrue(map.unmeasuredSeatIDs.isEmpty)

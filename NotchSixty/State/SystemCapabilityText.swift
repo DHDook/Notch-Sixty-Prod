@@ -36,7 +36,8 @@ enum SystemCapabilityText {
     /// One plain sentence naming the arrangement, for the room advisor and the profile summary. Downstream bass is
     /// recorded here so advice can say the app cannot control it (decision 4).
     static func arrangementSentence(_ a: SystemArrangement) -> String {
-        let channels = a.outputs.channelsInUse == 2 ? "two output channels" : "\(a.outputs.channelsInUse) output channels"
+        let inUse = a.outputs.group.totalChannelsInUse  // E39 S8 (G120): every device of a group
+        let channels = inUse == 2 ? "two output channels" : "\(inUse) output channels"
         let bass = SystemSetupArrangementPlanner.title(a.bass).lowercased()
         return "Speakers: \(a.layout.displayName) on \(channels); \(bass)."
     }

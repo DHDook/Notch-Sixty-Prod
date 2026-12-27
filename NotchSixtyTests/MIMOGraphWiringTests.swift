@@ -26,7 +26,7 @@ final class MIMOGraphWiringTests: XCTestCase {
 
     private func flags(on: Bool) -> FeatureFlags {
         FeatureFlags(
-            defaults: UserDefaults(suiteName: "MIMOGraphWiringTests.\(UUID().uuidString)") ?? .standard,
+            defaults: UserDefaults(suiteName: testSuiteName("MIMOGraphWiringTests.\(UUID().uuidString)")) ?? .standard,
             policy: .launchArgumentOnly,
             arguments: [FeatureFlags.launchArgument, (on ? "" : "-") + FeatureFlag.mimoTreatment.id])
     }

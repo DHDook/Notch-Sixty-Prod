@@ -13,7 +13,9 @@ struct VUFaceplatePanel: View {
     var onReadoutFrame: ((CGRect) -> Void)?
     /// Test hook: each lever's horizontal centre in the meter column, and that column's width.
     var onBatCentres: ((VUBatKind, CGFloat, CGFloat) -> Void)?
-    @AppStorage(PreferenceKeys.vuMetersEnabled) private var vuMetersEnabled = true
+    @AppStorage(PreferenceKeys.vuMetersEnabled,
+        store: ProductProcessEnvironment.preferences)
+    private var vuMetersEnabled = true
     @State private var leftVU = ProductionVUScale.minimumVU
     @State private var rightVU = ProductionVUScale.minimumVU
     @State private var leftOver = VUFadingLamp(fadeSeconds: 2.5)
@@ -25,7 +27,9 @@ struct VUFaceplatePanel: View {
     @State private var fader = CGRect.zero
     @State private var stack = CGRect.zero
     @State private var scopeGain = ScopeAutoGain()
-    @AppStorage(PreferenceKeys.vuFaceplateStyle) private var faceplateStyle = ""
+    @AppStorage(PreferenceKeys.vuFaceplateStyle,
+        store: ProductProcessEnvironment.preferences)
+    private var faceplateStyle = ""
     @ObservedObject private var history = ProductionMeterHub.eventHistory
     @Environment(\.colorScheme) private var colorScheme
 

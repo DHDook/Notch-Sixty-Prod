@@ -326,6 +326,11 @@ final class SpeakerOptimizerFIRVerificationController:
             throw error
         }
 
+        do { try engine.requireSweepableDrivers([physicalOutput], of: routePlan) } catch {  // E39 S8 (G153)
+            lastErrorDescription = error.localizedDescription  // state stays: name the driver, then measure
+            throw error
+        }
+
         let settings = RoomCorrectionSweepSettings(
             sampleRate: output.nominalSampleRate,
             startFrequencyHz:

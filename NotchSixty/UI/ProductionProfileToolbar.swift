@@ -45,7 +45,7 @@ struct ProductionProfileToolbar: View {
     @State private var filterExportModel: FilterExportModel?
     @State private var presetSelectionError: String?
     @State private var pendingEQSlotChoicePreset: UUID?
-    @AppStorage(ProductionProfileToolbarPolicy.abComparisonEnabledKey)
+    @AppStorage(ProductionProfileToolbarPolicy.abComparisonEnabledKey, store: ProductProcessEnvironment.preferences)
     private var abComparisonEnabled = false
 
     init(product: ProductController, messageHost: PageMessageHost) {

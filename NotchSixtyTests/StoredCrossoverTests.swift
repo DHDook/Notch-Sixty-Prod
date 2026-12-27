@@ -688,7 +688,7 @@ final class StoredCrossoverTests: XCTestCase {
         var headphones = HeadphoneDeviceProfileConfiguration()
         headphones.enabled = true
         headphones.outputDeviceUID = "dac"
-        headphones.name = "Pair"
+        headphones.name = testSuiteName("Pair")
         return headphones
     }
 
@@ -1067,7 +1067,7 @@ final class StoredCrossoverTests: XCTestCase {
     // MARK: Upgrade notice and pages
 
     private func scratchDefaults() throws -> UserDefaults {
-        let name = "StoredCrossoverTests-\(UUID().uuidString)"
+        let name = testSuiteName("StoredCrossoverTests-\(UUID().uuidString)")
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: name) }
         return try XCTUnwrap(UserDefaults(suiteName: name))
     }
