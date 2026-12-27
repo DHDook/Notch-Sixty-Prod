@@ -255,7 +255,9 @@ enum HighPassLoweringCheck {
                 }
                 guard let from = was.lowPassHz, was.countsLowPass else { return nil }
                 let losesOwn = same.map { $0.lowPassHz == nil } ?? false
-                let opensOutput = owner.map { $0.way != was.way && $0.lowPassHz == nil && $0.hz == nil }
+                let opensOutput = owner.map {
+                    $0.way != was.way && $0.lowPassHz == nil && !keepsOutOfTheRange(of: was, $0)
+                }
                     ?? (!on || fed.contains(output))
                 guard losesOwn || opensOutput else { return nil }
                 return (output, HighPassLowering(kind: .lowPass, driver: was.name, fromHz: from))
@@ -263,10 +265,17 @@ enum HighPassLoweringCheck {
     }
 
     /// Whether the driver on an output is another kind now, so its earlier low-pass says nothing about it: a tweeter, or a
-    /// high-passed way where a woofer was.
+    /// way high-passed near or above that low-pass where a woofer was. One high-passed more than an octave below it (a
+    /// subsonic filter) plays the woofer's range and is asked like the woofer (G142).
     private static func isAnotherKind(_ was: Driver?, _ owner: Driver) -> Bool {
         guard let was, was.way != owner.way else { return false }
-        return owner.isTweeter || owner.hz != nil && was.hz == nil
+        return owner.isTweeter || was.hz == nil && keepsOutOfTheRange(of: was, owner)
+    }
+
+    /// G142: whether a way's high-pass keeps it out of the range a woofer played.
+    private static func keepsOutOfTheRange(of was: Driver, _ owner: Driver) -> Bool {
+        guard let highPass = owner.hz else { return false }
+        return was.lowPassHz.map { highPass >= $0 / 2 } ?? true
     }
 
     /// G116: the outputs whose driver, a woofer or midrange before or again now, gets a low-pass more than an octave above

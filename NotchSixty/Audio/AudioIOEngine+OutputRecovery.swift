@@ -176,6 +176,7 @@ extension AudioIOEngine {
             if case .waitForSource(let uid) = programFoldBuildDecision(for: output) {
                 // The wider source is absent: wait for the same UID, never tap the DAC or another 6-channel device.
                 // Not a build failure, so it never counts toward the retry limit.
+                holdGroupWaitMutes()  // E39 S8 (G118): the outputs are all here, so other apps could play to them
                 setLastError(withGroupMuteText(ProgramFoldDownError.sourceUnavailable(uid: uid).localizedDescription))
                 scheduleRecoveryAttempt(
                     generation: generation,

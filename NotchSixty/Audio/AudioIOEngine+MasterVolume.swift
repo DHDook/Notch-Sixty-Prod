@@ -40,6 +40,11 @@ extension AudioIOEngine {
 
         // E23 S8 (G73, G86): while another app holds a protected device, the protective mute is not overwritten from
         // the app; the change waits in the pending restore and is written on release.
+        // E39 S8 (G148): a level chosen for the device itself replaces the one waiting to go back.
+        if writeDevice, masterVolumeCapabilities.controlMode == .device, configuration.level != masterVolumeConfiguration.level,
+           let uid = selectedOutputDevice?.uid {
+            masterVolume.setTurnedDown(nil, for: uid)
+        }
         let deferred = writeDevice && foldMasterVolumeIntoPendingRestore(configuration)
         if writeDevice, !deferred, let output = selectedOutputDevice {
             // E30 S5: a mute change writes no level: one level on every channel would raise a quieter one.
@@ -119,6 +124,7 @@ extension AudioIOEngine {
 
     func synchronizeMasterVolumeFromSelectedDevice() throws {
         guard let output = selectedOutputDevice else { return }
+        if let store = masterVolumeStore as? GroupVolumePersisting { masterVolume.connect(store) }  // E39 S8 (G149)
         let previousCapabilities = masterVolumeCapabilities
         // E30 S4: the contour follows even when a step below throws; an unread volume falls back to System Volume.
         defer { refreshSeatLevelContour() }
@@ -136,6 +142,7 @@ extension AudioIOEngine {
         let members = groupVolumeMembers
         let entering = members != nil && !usesAppVolumeForGroup
         if members == nil, usesAppVolumeForGroup { masterVolume.endGroupVolume(owing: masterVolumeConfiguration) }
+        if members == nil { forgetTurnedDownIfChanged(device, outputUID: output.uid) }  // G148
         // A device the app volume is already playing on owes what plays now, another one what the group left.
         let owed = members == nil ? masterVolume.owedGroupVolume[output.uid] : nil
         let carried = owed.map { masterVolumeSynchronizedOutputUID == output.uid ? masterVolumeConfiguration : $0 }
@@ -204,6 +211,12 @@ extension AudioIOEngine {
             ? volumeLimitLevel(output: output, controlMode: .softwareDSP) : nil
         let limited = softwareCap.map { updated.level > $0 } ?? false
         if limited, let softwareCap { updated.level = softwareCap }
+        // E39 S8 (G148): a group formed again starts no louder than what a member's own volume was turned down by.
+        var lowered = false
+        if entering, let members, let ceiling = turnedDownAppLevelCeiling(for: members), updated.level > ceiling {
+            updated.level = ceiling
+            lowered = true  // stored too: the volume goes back under it, so a relaunch must not start higher
+        }
 
         let oldGain = masterVolumeConfiguration.softwareGain(for: previousCapabilities)
         let newGain = updated.softwareGain(for: snapshot.capabilities)
@@ -217,7 +230,7 @@ extension AudioIOEngine {
             refreshSeatLevelContour()
             setWideOutputGain(newGain, from: oldGain)
         }
-        if limited || returned || handover != nil { persistSoftwareMasterVolumeIfNeeded() }
+        if limited || lowered || returned || handover != nil { persistSoftwareMasterVolumeIfNeeded() }
         masterVolume.keepGroupMutes(on: (masterVolume.groupVolumeUIDs ?? []).union([output.uid]))
         releasePendingGroupMutes()
     }

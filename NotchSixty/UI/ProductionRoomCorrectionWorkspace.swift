@@ -58,7 +58,8 @@ struct ProductionRoomCorrectionWorkspace: View {
                 if mode.showsCapture {
                     setupCard
                     ProductionMeasurementDriverTypeCard(
-                        profiles: profiles, measuring: calibration.state == .measuring || calibration.state == .analyzing)
+                        profiles: profiles, measuring: calibration.state == .measuring || calibration.state == .analyzing,
+                        includesOneDevice: true)
                     measurementCard
 
                     if calibration.state == .reviewing, let analysis = calibration.latestAnalysis {

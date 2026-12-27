@@ -38,6 +38,10 @@ final class E39GroupVolumeTests: XCTestCase {
             var rangeDB: Double? = 60
             /// It moves no lower than this.
             var floor = 0.0
+            /// It moves no higher than this.
+            var ceiling = 1.0
+            /// Its steps end this much above what was asked.
+            var roundsUp = 0.0
         }
         var onExternalChange: (() -> Void)?
         var devices: [AudioDeviceID: Device] = [:]
@@ -46,6 +50,7 @@ final class E39GroupVolumeTests: XCTestCase {
         var gain: () -> Float = { 1 }
         var unreadable: Set<AudioDeviceID> = []
         var keepsMute: Set<AudioDeviceID> = []
+        var willWriteLevel: (AudioDeviceID) -> Void = { _ in }
 
         func inspect(deviceID: AudioDeviceID) throws -> MasterVolumeDeviceSnapshot {
             if unreadable.contains(deviceID) { throw CocoaError(.fileReadUnknown) }
@@ -61,8 +66,12 @@ final class E39GroupVolumeTests: XCTestCase {
             (devices[deviceID] ?? Device()).rangeDB.map { max(0, 1 + decibels / $0) }
         }
         func setVolume(_ level: Double, deviceID: AudioDeviceID) throws {
+            willWriteLevel(deviceID)
             levelWrites.append((deviceID, level, gain()))
-            if devices[deviceID]?.refuses != true { devices[deviceID, default: Device()].level = max(level, devices[deviceID]?.floor ?? 0) }
+            let device = devices[deviceID] ?? Device()
+            if !device.refuses {
+                devices[deviceID, default: Device()].level = min(max(level + device.roundsUp, device.floor), device.ceiling)
+            }
         }
         func setMuted(_ muted: Bool, deviceID: AudioDeviceID) throws {
             muteWrites.append((deviceID, muted))
@@ -164,15 +173,17 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     /// "main" at 0.7 and "sat" at 0.5 on their own volumes, "main" selected and not yet in a group.
-    private func makeRig(rate: Double = 48_000, stored: Double? = nil) async throws -> Rig {
+    private func makeRig(
+        rate: Double = 48_000, stored: Double? = nil, main: Double = 0.7, sat: Double = 0.5, defaults: String? = nil
+    ) async throws -> Rig {
         let catalog = Catalog([(Self.main, "main"), (Self.sat, "sat"), (Self.other, "other")].map {
             AudioOutputDevice(
                 deviceID: $0.0, uid: $0.1, name: $0.1, nominalSampleRate: rate,
                 availableSampleRateRanges: [AudioSampleRateRange(minimum: 44_100, maximum: 384_000)], outputChannelCount: 4)
         })
         let volume = Volume()
-        volume.devices = [Self.main: .init(), Self.sat: .init(level: 0.5), Self.other: .init(level: 0.3)]
-        let suite = "E39GroupVolumeTests.\(UUID().uuidString)"
+        volume.devices = [Self.main: .init(level: main), Self.sat: .init(level: sat), Self.other: .init(level: 0.3)]
+        let suite = defaults ?? "E39GroupVolumeTests.\(UUID().uuidString)"
         suites.append(suite)
         let store = UserDefaultsMasterVolumeStore(defaults: UserDefaults(suiteName: suite)!)
         if let stored { store.storeSoftwareVolume(MasterVolumeConfiguration(level: stored, muted: false), forOutputUID: "main") }
@@ -712,5 +723,228 @@ final class E39GroupVolumeTests: XCTestCase {
         try rig.engine.setMasterVolumeLevel(1)
         XCTAssertEqual(rig.level, limit, accuracy: 1e-9)
         XCTAssertTrue(rig.volume.levelWrites.isEmpty)
+    }
+
+    // MARK: The same group again (G148)
+
+    /// main and sat with their tweeters on sat, played at `app`, then taken apart while stopped: main is turned down.
+    private func turnedDown(app: Double = 0.5) async throws -> Rig {
+        let rig = try await makeRig(stored: 0.5)
+        try rig.engine.replaceSpeakerRoutingConfiguration(Self.routing(tweeters: "sat"))
+        try rig.engine.setMasterVolumeLevel(app)
+        try formApart(rig, grouped: false)
+        XCTAssertEqual(rig.volume.devices[Self.main]!.level, Self.handedOver(0.7, app: app), accuracy: 1e-9)
+        rig.volume.levelWrites = []
+        return rig
+    }
+
+    private func formApart(_ rig: Rig, grouped: Bool) throws {
+        try rig.engine.replaceSpeakerRoutingConfiguration(Self.routing(tweeters: grouped ? "sat" : "main"))
+    }
+
+    private func mainLevel(_ rig: Rig) -> Double { rig.volume.devices[Self.main]!.level }
+
+    func testTheSameGroupFormedAgainPutsTheVolumeBackOnlyOnceItPlays() async throws {
+        let rig = try await turnedDown()
+        let lowered = mainLevel(rig)
+        try formApart(rig, grouped: true)
+        XCTAssertEqual(mainLevel(rig), lowered, "nothing rises before the group plays")
+        XCTAssertEqual(rig.level, 0.5)
+        try rig.engine.start()
+        defer { finish(rig) }
+        XCTAssertEqual(mainLevel(rig), 0.7, accuracy: 1e-9)
+        XCTAssertEqual(rig.sessions.built.map(\.leaderLevel), [lowered], "written after the session was built")
+        XCTAssertEqual(rig.volume.levelWrites.map(\.id), [Self.main])
+        XCTAssertEqual(rig.volume.levelWrites.map(\.gain), [Self.taper(0.5)], "under the app level")
+        XCTAssertEqual(rig.gain, Self.taper(0.5))
+    }
+
+    func testTheContourHearsOfTheLouderVolumeBeforeTheDeviceGetsIt() async throws {
+        let rig = try await turnedDown()
+        try formApart(rig, grouped: true)
+        var heard: [Double?] = []
+        rig.volume.willWriteLevel = { [weak engine = rig.engine] _ in
+            MainActor.assumeIsolated { heard.append(engine?.seatDeviceVolumeDB) }
+        }
+        try rig.engine.start()
+        defer { finish(rig) }
+        XCTAssertEqual(heard.count, 1)
+        XCTAssertEqual(try XCTUnwrap(heard.first ?? nil), (0.7 - 1) * 60, accuracy: 1e-9)
+    }
+
+    func testAQuieterAppLevelKeepsTheVolumeComingBackAndALouderOneDoesNot() async throws {
+        for (level, restored) in [(0.3, true), (0.8, false)] {
+            let rig = try await turnedDown()
+            let lowered = mainLevel(rig)
+            try formApart(rig, grouped: true)
+            try rig.engine.setMasterVolumeLevel(level)
+            try rig.engine.start()
+            XCTAssertEqual(mainLevel(rig), restored ? 0.7 : lowered, accuracy: 1e-9, "\(level)")
+            XCTAssertEqual(rig.level, level)
+            finish(rig)
+        }
+    }
+
+    func testTheGroupStartsNoLouderThanTheLevelThatWasTakenOff() async throws {
+        let rig = try await turnedDown()
+        rig.store.storeSoftwareVolume(MasterVolumeConfiguration(level: 1, muted: false), forOutputUID: "main")
+        try formApart(rig, grouped: true)
+        XCTAssertEqual(rig.level, 0.5)
+        try rig.engine.start()
+        defer { finish(rig) }
+        XCTAssertEqual(mainLevel(rig), 0.7, accuracy: 1e-9)
+    }
+
+    func testAVolumeSomebodyChangedIsLeftAlone() async throws {
+        for noticed in [true, false] {
+            let rig = try await turnedDown()
+            let lowered = mainLevel(rig)
+            rig.volume.devices[Self.main]?.level = 0.4
+            if noticed {
+                rig.engine.handleMasterVolumeDeviceChange()
+                rig.volume.devices[Self.main]?.level = lowered  // and back: still somebody's own choice
+                rig.engine.handleMasterVolumeDeviceChange()
+            }
+            let chosen = mainLevel(rig)
+            try formApart(rig, grouped: true)
+            try rig.engine.start()
+            XCTAssertEqual(mainLevel(rig), chosen, "noticed \(noticed)")
+            finish(rig)
+        }
+    }
+
+    func testAVolumeThatDoesNotComeBackExactlyIsPutDownAgain() async throws {
+        let cases: [(name: String, change: (inout Volume.Device) -> Void)] = [
+            ("refused", { $0.refuses = true }), ("lands short", { $0.ceiling = 0.65 }),
+            ("rounds up", { $0.roundsUp = 0.04 }),
+        ]
+        for test in cases {
+            let rig = try await turnedDown()
+            let lowered = mainLevel(rig)
+            try formApart(rig, grouped: true)
+            test.change(&rig.volume.devices[Self.main]!)
+            try rig.engine.start()
+            XCTAssertLessThanOrEqual(mainLevel(rig), lowered + 1e-9, test.name)
+            // Never tried again.
+            rig.volume.devices[Self.main] = .init(level: mainLevel(rig))
+            rig.engine.stop(cause: .stop)
+            try rig.engine.start()
+            XCTAssertLessThanOrEqual(mainLevel(rig), lowered + 1e-9, test.name)
+            finish(rig)
+        }
+    }
+
+    func testAMaximumLevelBelowTheOldVolumeKeepsItDown() async throws {
+        let rig = try await turnedDown()
+        let lowered = mainLevel(rig)
+        try formApart(rig, grouped: true)
+        try rig.engine.setVolumeLimit(-20)  // 0.667 on main, below the 0.7 it had
+        try rig.engine.start()
+        defer { finish(rig) }
+        XCTAssertLessThanOrEqual(mainLevel(rig), lowered + 1e-9)
+    }
+
+    func testTakingTheLevelOffTwiceStillGoesBackToTheFirstVolume() async throws {
+        let rig = try await turnedDown()
+        try formApart(rig, grouped: true)
+        try formApart(rig, grouped: false)
+        XCTAssertLessThanOrEqual(mainLevel(rig), Self.handedOver(0.7, app: 0.5) + 1e-9)
+        try formApart(rig, grouped: true)
+        try rig.engine.start()
+        defer { finish(rig) }
+        XCTAssertEqual(mainLevel(rig), 0.7, accuracy: 1e-9)
+        XCTAssertLessThanOrEqual(rig.level, 0.5)
+    }
+
+    func testALevelChosenForTheDeviceReplacesTheOneWaitingToGoBack() async throws {
+        let rig = try await turnedDown()
+        XCTAssertNotNil(rig.engine.masterVolume.turnedDownDevices["main"])
+        try rig.engine.setMasterVolumeLevel(0.9)
+        XCTAssertNil(rig.engine.masterVolume.turnedDownDevices["main"])
+    }
+
+    func testALeaderWithoutAVolumeStoresTheLevelItWasHeldAt() async throws {
+        let rig = try await makeRig(stored: 1, sat: 0.4)
+        rig.store.storeGroupVolumeMemory(GroupVolumeMemory(turnedDown: ["sat": TurnedDownDevice(
+            beforeLevel: 0.6, beforeDB: -24, afterLevel: 0.4, afterDB: -36, appLevel: 0.5, group: ["main", "sat"])]))
+        rig.volume.devices[Self.main]?.hasVolume = false
+        rig.engine.handleMasterVolumeDeviceChange()
+        rig.engine.setOutputGroup(Self.group)
+        XCTAssertEqual(rig.level, 0.5)
+        XCTAssertEqual(rig.store.restoredSoftwareVolume(forOutputUID: "main")?.level, 0.5, "for the next launch too")
+    }
+
+    func testAGroupLeftWhileTheOutputCannotBeReadIsStillOwed() async throws {
+        let rig = try await makeRig()
+        rig.engine.setOutputGroup(Self.group)
+        try rig.engine.setMasterVolumeLevel(0.5)
+        rig.volume.unreadable = [Self.main]
+        rig.engine.setOutputGroup(nil)
+        XCTAssertEqual(rig.store.storedGroupVolumeMemory().owed["sat"]?.level, 0.5)
+    }
+
+    func testARoutedGroupEndedWhileAnotherAppHoldsTheOutputIsStillOwed() async throws {
+        let rig = try await makeRig(stored: 0.5)
+        defer { finish(rig) }
+        try rig.engine.replaceSpeakerRoutingConfiguration(Self.routing(tweeters: "sat"))
+        try rig.engine.setMasterVolumeLevel(0.5)
+        try rig.engine.start()
+        rig.monitor.owner = getppid()
+        rig.engine.handleSelectedOutputExclusiveAccessChanged()
+        XCTAssertEqual(rig.engine.lifecycleState, .outputHeldByAnotherApp)
+        try formApart(rig, grouped: false)
+        XCTAssertEqual(rig.store.storedGroupVolumeMemory().owed["sat"]?.level, 0.5)
+    }
+
+    // MARK: Kept after the app quits (G149)
+
+    func testWhatAFormerMemberIsOwedIsRememberedAfterQuitting() async throws {
+        let first = try await makeRig()
+        first.engine.setOutputGroup(Self.group)
+        try first.engine.setMasterVolumeLevel(0.5)
+        try setMuted(true, first.engine)
+        first.engine.setOutputGroup(nil)
+        let next = try await makeRig(main: mainLevel(first), defaults: suites.last!)
+        try next.engine.selectOutput(uid: "sat")
+        XCTAssertEqual(next.volume.devices[Self.sat]!.level, Self.handedOver(0.5, app: 0.5), accuracy: 1e-9)
+        XCTAssertEqual(next.volume.devices[Self.sat]?.muted, true)
+        // Taken over once: the run after that leaves it alone.
+        let third = try await makeRig(sat: 0.5, defaults: suites.last!)
+        try third.engine.selectOutput(uid: "sat")
+        XCTAssertEqual(third.volume.devices[Self.sat]?.level, 0.5)
+    }
+
+    func testTheOldVolumeIsStillPutBackAfterQuitting() async throws {
+        let first = try await turnedDown()
+        let next = try await makeRig(stored: 0.5, main: mainLevel(first), defaults: suites.last!)
+        try formApart(next, grouped: true)
+        try next.engine.start()
+        defer { finish(next) }
+        XCTAssertEqual(mainLevel(next), 0.7, accuracy: 1e-9)
+    }
+
+    func testAStoredMemoryThatMakesNoSenseIsNeverLouder() async throws {
+        let rig = try await makeRig()
+        rig.store.storeGroupVolumeMemory(GroupVolumeMemory(
+            owed: ["sat": OwedGroupVolume(level: 7, muted: false, group: ["main", "sat"])],
+            turnedDown: ["main": TurnedDownDevice(
+                beforeLevel: 7, beforeDB: 0, afterLevel: 0.5, afterDB: -30, appLevel: 1, group: ["main", "sat"])]))
+        let read = rig.store.storedGroupVolumeMemory()
+        XCTAssertEqual(read.owed["sat"]?.level, 0)
+        XCTAssertTrue(read.turnedDown.isEmpty)
+        rig.store.defaults.set(Data("nonsense".utf8), forKey: UserDefaultsMasterVolumeStore.groupVolumeMemoryKey)
+        XCTAssertEqual(rig.store.storedGroupVolumeMemory(), GroupVolumeMemory())
+    }
+
+    func testAFailedTryIsForgottenOnceTheDeviceReadsOtherwise() async throws {
+        let rig = try await makeRig()
+        rig.engine.setOutputGroup(Self.group)
+        try rig.engine.setMasterVolumeLevel(0.5)
+        rig.volume.devices[Self.main]?.floor = 0.6
+        rig.engine.setOutputGroup(nil)
+        XCTAssertNotNil(rig.engine.masterVolume.failedHandovers["main"])
+        rig.volume.devices[Self.main]?.rangeDB = nil  // refused before it gets as far as counting
+        rig.engine.handleMasterVolumeDeviceChange()
+        XCTAssertNil(rig.engine.masterVolume.failedHandovers["main"])
     }
 }

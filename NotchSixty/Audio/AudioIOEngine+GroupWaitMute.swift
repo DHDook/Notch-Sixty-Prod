@@ -15,8 +15,13 @@ import Foundation
 //
 // Control plane, main actor; nothing here runs on an audio callback. Without a group nothing here does anything.
 extension AudioIOEngine {
+    /// A member is missing, or (G118) every member is here and the group waits for its program source.
     private var waitsForGroupMember: Bool {
-        lifecycle.state == .recoveringOutput && !absentGroupMemberUIDs().isEmpty
+        guard lifecycle.state == .recoveringOutput else { return false }
+        if !absentGroupMemberUIDs().isEmpty { return true }
+        guard activeOutputGroup != nil, let output = selectedOutputDevice,
+              case .waitForSource = programFoldBuildDecision(for: output) else { return false }
+        return true
     }
 
     /// Before the teardown that follows the loss, so the session mutes the devices after its fade.

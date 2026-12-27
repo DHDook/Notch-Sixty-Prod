@@ -155,6 +155,8 @@ extension AudioIOEngine {
         if let configuration, active { try validateSpeakerRoutingActivation(configuration) }
         guard configuration != speakerRoutingConfiguration else { return }
         let wasActive = speakerRoutingConfiguration?.enabled == true
+        // E39 S8 (G149): the routing can end a group on every path below, also where no volume sync follows.
+        defer { oweLeftGroupMembers() }
         if lifecycle.state == .outputHeldByAnotherApp {
             // E23 G90: nothing of ours plays; store it, then mute the held device if it now feeds a crossover.
             transport.setSpeakerRoutingConfiguration(configuration)

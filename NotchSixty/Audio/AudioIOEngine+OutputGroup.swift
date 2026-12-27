@@ -90,7 +90,9 @@ extension AudioIOEngine {
     func outputGroupWaitMessage() -> String? {
         let absent = absentGroupMemberUIDs()
         guard !absent.isEmpty else { return nil }
-        return "Waiting for \(absent.joined(separator: ", ")) to return. The whole output group is stopped."
+        // G117: the name it had while it was last here; only a device never seen in this run is named by its identifier.
+        let names = absent.map { recovery.groupMemberNames[$0] ?? $0 }
+        return "Waiting for \(names.formatted(.list(type: .and))) to return. The whole output group is stopped."
     }
 
     /// Start refuses, naming the first missing member, instead of playing part of a group.
@@ -130,6 +132,7 @@ extension AudioIOEngine {
                 }
             }
             running.append(device.runningAt(rate))
+            recovery.groupMemberNames[device.uid] = device.name
         }
         for follower in running.dropFirst() {
             applyLowLatencyOutputProfile(to: follower)

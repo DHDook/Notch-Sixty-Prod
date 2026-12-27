@@ -1288,6 +1288,75 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
         }
     }
 
+    /// G143: Room Correction's two sweeps go to the first two channels, so it asks the Lab's rule about those, and shows
+    /// the card where the drivers can be named. The same with the flag off.
+    func testRoomCorrectionRefusesAnUnnamedDriverOnOneDeviceAndLetsItBeNamedThere() throws {
+        for flag in [true, false] {
+            flags.setEnabled(flag, for: .multiDAC)
+            let rig = try OfflineSetupRig(rate: 48_000, seats: 1)
+            defer { rig.tearDown() }
+            rig.model.outputGroupsEnabled = flag
+            rig.chooseTwoPointOneThroughWizard()
+            var left = try speaker(.twoWay, .left, [ep(Self.first, 0), ep(Self.first, 3)])
+            left.ways[0].roleInferred = true
+            let right = try speaker(.fullRange, .right, [ep(Self.first, 1)])
+            try rig.profiles.replaceSelectedSystemSpeakerRouting(SpeakerRoutingConfiguration(speakers: [
+                left, right, speaker(.subwoofer, .sub, [ep(Self.first, 2)]),
+            ]))
+            let label = "flag \(flag)"
+            let mic = AudioInputDevice(
+                deviceID: 3, uid: "mic", name: "UMIK", nominalSampleRate: 48_000,
+                availableSampleRateRanges: [.init(minimum: 44_100, maximum: 384_000)])
+            var played = 0
+            let correction = RoomCorrectionCalibrationController(
+                engine: rig.engine, inputCatalog: Inputs([mic]),
+                permissionClient: OfflinePermission(status: .authorized),
+                transportFactory: { _, _, _, _ in
+                    played += 1
+                    throw CocoaError(.fileNoSuchFile)
+                })
+            correction.prepareForUse()
+            _ = try correction.refreshInputDevices()
+            correction.selectInput(uid: "mic")
+            XCTAssertThrowsError(try correction.beginMeasurement(), label) {
+                let reason = $0.localizedDescription
+                XCTAssertTrue(reason.contains("The driver type of \(left.name)"), "\(label): \(reason)")
+            }
+            XCTAssertEqual(played, 0, "\(label): nothing was played")
+
+            func page(_ size: CGSize) -> HostedPage {
+                HostedPage(ProductionRoomCorrectionWorkspace(
+                    engine: rig.engine, calibration: correction, projects: RoomCorrectionProjectController(profiles: rig.profiles),
+                    profiles: rig.profiles), size: size)
+            }
+            for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {
+                assertFits(page(size), size, label)
+            }
+            let tall = CGSize(width: 1_280, height: 4_000)
+            let withCard = page(tall).drawnControls.count
+            try rig.profiles.nameDriver(try XCTUnwrap(rig.profiles.labUnnamedDrivers.first), as: .woofer)
+            XCTAssertLessThan(page(tall).drawnControls.count, withCard, "\(label): the card is gone")
+            XCTAssertThrowsError(try correction.beginMeasurement(), label) { XCTAssertTrue($0 is CocoaError, "\($0)") }
+            XCTAssertEqual(played, 1, "\(label): a named woofer is swept")
+        }
+    }
+
+    /// The rule itself: only the outputs swept, never a driver named as a tweeter or midrange.
+    func testTheSweepRuleLooksOnlyAtTheOutputsSwept() throws {
+        var left = try speaker(.twoWay, .left, [ep(Self.first, 0), ep(Self.first, 3)])
+        let routing = { SpeakerRoutingConfiguration(speakers: [left]) }
+        XCTAssertNil(DriverSweepRule.refusal(behind: [ep(Self.first, 0), ep(Self.first, 1)], routing: routing()))
+        XCTAssertEqual(
+            DriverSweepRule.refusal(behind: [ep(Self.first, 3)], routing: routing())?.localizedDescription,
+            OutputGroupMeasurementIssue.activeSpeaker(left.name).localizedDescription)
+        left.ways[1].role = nil
+        XCTAssertNil(DriverSweepRule.refusal(behind: [ep(Self.first, 0), ep(Self.first, 1)], routing: routing()))
+        XCTAssertNotNil(DriverSweepRule.refusal(behind: [ep(Self.first, 3)], routing: routing()))
+        var off = routing()
+        off.enabled = false
+        XCTAssertNil(DriverSweepRule.refusal(behind: [ep(Self.first, 3)], routing: off))
+    }
+
     private func labPage(_ rig: OfflineSetupRig) -> ProductionSpeakerMeasurementLabWorkspace {
         ProductionSpeakerMeasurementLabWorkspace(engine: rig.engine, microphone: rig.microphone, profiles: rig.profiles)
     }

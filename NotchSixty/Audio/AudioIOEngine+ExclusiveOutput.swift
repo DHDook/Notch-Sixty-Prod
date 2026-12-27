@@ -282,7 +282,9 @@ extension AudioIOEngine {
     func exclusiveRestoreMessageAfterRebuild() -> String? {
         endCrossoverGap()  // E39 S6f (G61): the new session keeps other apps off the device now
         defer { recovery.leftMutedUID = nil }  // G98
-        return pendingRestoreMessage(restored: restoreExclusiveHoldProtection())
+        let restored = restoreExclusiveHoldProtection()
+        restoreTurnedDownGroupDevices()  // E39 S8 (G148): the start succeeded and every mute between sessions is off
+        return pendingRestoreMessage(restored: restored)
             ?? volumeRefusalMessage  // E30 S5
             ?? leftMutedMessage
     }
