@@ -570,8 +570,17 @@ struct SystemSetupSessionStore: Sendable {
         guard let data = try? Data(contentsOf: url(for: key)) else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        guard let session = try? decoder.decode(SystemSetupSession.self, from: data),
+        guard var session = try? decoder.decode(SystemSetupSession.self, from: data),
               session.schemaVersion <= SystemSetupSession.currentSchemaVersion else { return nil }
+        // What a session puts back is numbered as its system is (E39 S6c, G23).
+        if let snapshot = session.flow.snapshot { session.flow.rebase(on: snapshot.numberingLanesWithLFE) }
+        if var before = session.before {
+            before.setup = before.setup.numberingLanesWithLFE
+            before.stored = before.stored?.numberingLanesWithLFE
+            before.played = before.played?.map(\.numberingLanesWithLFE)
+            session.before = before
+        }
+        if let snapshot = session.parked?.snapshot { session.parked?.rebase(on: snapshot.numberingLanesWithLFE) }
         return session
     }
 

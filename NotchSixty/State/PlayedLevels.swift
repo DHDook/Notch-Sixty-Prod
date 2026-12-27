@@ -22,12 +22,12 @@ struct PlayedLevels {
         case lane(Int)
         case sub(Int)
 
-        init(_ source: RoutingSource, _ layout: OutputProgramLayout) {
+        /// `roles`: the speaker each program lane plays.
+        init(_ source: RoutingSource, _ roles: [OutputProgramRole]) {
             switch source.kind {
             case .sub: self = .sub(source.index)
             case .program:
                 // The same lane is another speaker in another layout.
-                let roles = layout.roles.filter { $0 != .lowFrequencyEffects }
                 self = roles.indices.contains(source.index) ? .speaker(roles[source.index]) : .lane(source.index)
             }
         }
@@ -80,9 +80,19 @@ struct PlayedLevels {
         self.deviceNames = deviceNames
     }
 
-    /// The layout a routing's lanes belong to. A routing alone (no profile and no arrangement) says nothing about it, so a
-    /// lane past the known layout widens it to the smallest one that has the lane (G111).
-    private static func layout(of routing: SpeakerRoutingConfiguration, known: OutputProgramLayout) -> OutputProgramLayout {
+    /// The speaker each lane of a routing plays: its own layout's, or an enabled profile's, as the graph numbers them (S6c,
+    /// G23). An earlier routing with neither left the LFE out. It says nothing about its layout when no arrangement does,
+    /// so a lane past the known one widens it to the smallest that has the lane (G111).
+    private static func roles(
+        of routing: SpeakerRoutingConfiguration, profile: OutputDeviceProfileConfiguration?, arranged: OutputProgramLayout?
+    ) -> [OutputProgramRole] {
+        if let own = routing.programLayout ?? profile?.programLayout { return own.roles }
+        return earlierLayout(of: routing, known: arranged ?? .stereo).roles.filter { $0 != .lowFrequencyEffects }
+    }
+
+    private static func earlierLayout(
+        of routing: SpeakerRoutingConfiguration, known: OutputProgramLayout
+    ) -> OutputProgramLayout {
         func lanes(_ layout: OutputProgramLayout) -> Int { layout.roles.filter { $0 != .lowFrequencyEffects }.count }
         let used = (routing.speakers.filter { $0.source.kind == .program }.map(\.source.index).max() ?? 0) + 1
         guard used > lanes(known) else { return known }
@@ -92,11 +102,10 @@ struct PlayedLevels {
     private static func outputs(of setup: SpeakerSetupState) -> [Output] {
         let profile = (setup.outputDeviceProfile.value ?? nil).flatMap { $0.enabled ? $0 : nil }
         if let routing = setup.routing.value ?? nil, routing.enabled {
-            let layout = layout(
-                of: routing, known: profile?.programLayout ?? (setup.arrangement.value ?? nil)?.layout ?? .stereo)
+            let roles = roles(of: routing, profile: profile, arranged: (setup.arrangement.value ?? nil)?.layout)
             return routing.speakers.flatMap { speaker in
                 speaker.ways.enumerated().map { index, way in
-                    Output(source: Source(speaker.source, layout), endpoint: way.endpoint, level: Level(
+                    Output(source: Source(speaker.source, roles), endpoint: way.endpoint, level: Level(
                         trimDB: way.trimDB, delayMilliseconds: way.delayMilliseconds, polarityInverted: way.polarityInverted),
                         way: way, speaker: speaker.id, index: index, isWholeSpeaker: speaker.ways.count == 1, phaseCompensation: speaker.phaseCompensation)
                 }
@@ -204,8 +213,9 @@ struct PlayedLevels {
 
     func keeping(in compiled: SpeakerRoutingConfiguration?, _ layout: OutputProgramLayout) throws -> SpeakerRoutingConfiguration? {
         guard var routing = compiled, routing.enabled else { return compiled }
+        let roles = (routing.programLayout ?? layout).roles
         for s in routing.speakers.indices {
-            let source = Source(routing.speakers[s].source, layout)
+            let source = Source(routing.speakers[s].source, roles)
             if routing.speakers[s].ways.count == 1, let same = now.first(where: {
                 $0.source == source && $0.endpoint == routing.speakers[s].ways[0].endpoint && $0.isWholeSpeaker
             }), let way = same.way {

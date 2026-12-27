@@ -33,6 +33,8 @@ struct SystemSetupMeasureStep: View {
                       systemImage: "exclamationmark.triangle")
                     .font(DesignType.label.font)
             }
+            ProductionMeasurementDriverTypeCard(  // E39 S6c (G124)
+                profiles: model.profiles, measuring: model.isMeasuring, onNamed: { model.prepareMeasure() })
             Picker("Microphones", selection: Binding(
                 get: { calibration.seatMicrophoneMode }, set: { model.setSeatMicrophoneMode($0) }
             )) {

@@ -206,14 +206,7 @@ enum SystemArrangementCompiler {
                 session: .profile, bassManagementEnabled: managed, monoBassOnPair: false,
                 outputDeviceProfile: profile, speakerRouting: nil)
         case .routing:
-            let lanes = a.layout.roles.filter { $0 != .lowFrequencyEffects }
-            let mains = assignments.compactMap { assignment -> SpeakerRoutingTemplate.Main? in
-                guard let lane = lanes.firstIndex(of: assignment.role) else { return nil }
-                return .init(lane: lane, name: assignment.role.displayName, endpoints: [assignment.destination])
-            }
-            guard let routing = SpeakerRoutingTemplate.mainsPlusSub.build(mains: mains, subs: a.subOutputs) else {
-                throw ArrangementIssue.profileRejected("The speaker routing could not be built.")
-            }
+            let routing = try routing(a, assignments.map { ($0.role, $0.destination) })
             return CompiledArrangement(
                 session: .routed, bassManagementEnabled: !a.subOutputs.isEmpty, monoBassOnPair: false,
                 outputDeviceProfile: nil, speakerRouting: routing)
@@ -250,8 +243,7 @@ extension SystemArrangementCompiler {
             }
             guard seen.insert(endpoint).inserted else { throw ArrangementIssue.duplicateEndpoint(endpoint) }
         }
-        let lanes = a.layout.roles.filter { $0 != .lowFrequencyEffects }
-        var mains: [SpeakerRoutingTemplate.Main] = []
+        var mains: [(OutputProgramRole, PhysicalOutputEndpoint)] = []
         for role in a.layout.roles {
             guard let speaker = a.speakers.first(where: { $0.role == role }) else {
                 if role == .lowFrequencyEffects && managed { continue }
@@ -260,16 +252,34 @@ extension SystemArrangementCompiler {
             guard case .direct(let endpoint) = speaker.feed else { throw ArrangementIssue.speakerNotDirect(role) }
             if role == .lowFrequencyEffects && managed { continue }
             try check(endpoint)
-            guard let lane = lanes.firstIndex(of: role) else { continue }
-            mains.append(.init(lane: lane, name: role.displayName, endpoints: [endpoint]))
+            mains.append((role, endpoint))
         }
         for endpoint in a.subOutputs { try check(endpoint) }
-        guard let routing = SpeakerRoutingTemplate.mainsPlusSub.build(mains: mains, subs: a.subOutputs) else {
-            throw ArrangementIssue.profileRejected("The speaker routing could not be built.")
-        }
         return CompiledArrangement(
             session: .routed, bassManagementEnabled: managed, monoBassOnPair: false,
-            outputDeviceProfile: nil, speakerRouting: routing)
+            outputDeviceProfile: nil, speakerRouting: try routing(a, mains))
+    }
+
+    /// One way per speaker and sub. A lane is the role's place in the layout, the LFE counted (S6c, G23); an LFE no sub
+    /// carries has its own output and is a subwoofer driver.
+    fileprivate static func routing(
+        _ a: SystemArrangement, _ outputs: [(OutputProgramRole, PhysicalOutputEndpoint)]
+    ) throws -> SpeakerRoutingConfiguration {
+        let mains = outputs.compactMap { role, endpoint in
+            a.layout.roles.firstIndex(of: role).map {
+                SpeakerRoutingTemplate.Main(lane: $0, name: role.displayName, endpoints: [endpoint])
+            }
+        }
+        guard var routing = SpeakerRoutingTemplate.mainsPlusSub.build(mains: mains, subs: a.subOutputs),
+              mains.count == outputs.count else {
+            throw ArrangementIssue.profileRejected("The speaker routing could not be built.")
+        }
+        if a.layout != .stereo { routing.programLayout = a.layout }
+        if let lfe = a.layout.roles.firstIndex(of: .lowFrequencyEffects),
+           let index = routing.speakers.firstIndex(where: { $0.source == .program(lfe) }) {
+            routing.speakers[index].ways[0].role = .subwoofer
+        }
+        return routing
     }
 }
 

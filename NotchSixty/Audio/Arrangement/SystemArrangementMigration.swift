@@ -66,11 +66,12 @@ enum SystemArrangementMigration {
               let subs = routing.subEndpoints,
               !routing.speakers.contains(where: { $0.ways.count != 1 && $0.source.kind == .program }) else { return nil }
         let mains = routing.speakers.filter { $0.source.kind == .program }.sorted { $0.source.index < $1.source.index }
-        let layoutRoles: [(OutputProgramLayout, [OutputProgramRole])] = [
-            .stereo, .threeOne, .fiveOne, .sevenOne, .fiveOneTwo, .fiveOneFour, .sevenOneFour, .nineOneSix,
-        ].map { ($0, $0.roles.filter { $0 != .lowFrequencyEffects }) }
-        guard let (layout, roles) = layoutRoles.first(where: { $0.1.count == mains.count }),
-              mains.map(\.source.index) == Array(0..<mains.count) else { return nil }
+        // Its own layout, else a profile's; without either only a pair says what it is (E39 S6c, G23).
+        let layout = routing.playedLayout(profile: state.outputDeviceProfile)
+        // The bass goes to the subs, and with it the LFE; without subs the LFE needs its own output.
+        let lanes = layout.roles.indices.filter { layout.roles[$0] != .lowFrequencyEffects || subs.isEmpty }
+        guard mains.map(\.source.index) == lanes else { return nil }
+        let roles = lanes.map { layout.roles[$0] }
         let endpoints = mains.compactMap { $0.ways.first?.endpoint }
         guard endpoints.count == mains.count,
               let uid = endpoints.first?.deviceUID,

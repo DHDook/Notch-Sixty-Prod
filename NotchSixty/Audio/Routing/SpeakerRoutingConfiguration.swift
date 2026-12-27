@@ -195,6 +195,10 @@ struct SpeakerRoutingConfiguration: Codable, Equatable, Sendable {
     /// E39 S6c (G25): what the group's stored calibration was designed from, as `calibrationSummary` is for one device's
     /// profile. Shown on the Room Treatment page; never read by the compiler, the engine or a route plan. Additive.
     var measuredCalibration: MultichannelCalibrationDeploymentSummary?
+    /// E39 S6c (G23): the program layout the lanes of a wide routing belong to: `.program(n)` is `programLayout.roles[n]`,
+    /// the LFE counted, as the graph numbers them. nil is stereo or the enabled device profile's layout. Additive; written
+    /// only for a layout other than stereo.
+    var programLayout: OutputProgramLayout?
 
     init(
         schemaVersion: Int = SpeakerRoutingConfiguration.currentSchemaVersion,
@@ -226,9 +230,62 @@ struct SpeakerRoutingConfiguration: Codable, Equatable, Sendable {
         // Only a label: one this build cannot read is dropped rather than losing the speakers.
         measuredCalibration = try? c.decodeIfPresent(
             MultichannelCalibrationDeploymentSummary.self, forKey: .measuredCalibration)
+        programLayout = try c.decodeIfPresent(OutputProgramLayout.self, forKey: .programLayout)
     }
 
     var wayCount: Int { speakers.reduce(0) { $0 + $1.ways.count } }
+}
+
+// E39 S6c (G23): one numbering of the program lanes.
+extension SpeakerRoutingConfiguration {
+    /// The layout the lanes are played in: the routing's own, else an enabled device profile's, else stereo.
+    func playedLayout(profile: OutputDeviceProfileConfiguration?) -> OutputProgramLayout {
+        programLayout ?? (profile?.enabled == true ? profile?.programLayout : nil) ?? .stereo
+    }
+
+    /// A routing compiled from `layout` before the lanes were numbered with the LFE, in today's numbers. Those had no
+    /// layout of their own and could not play, so only a stored one that names lanes past stereo is changed.
+    func numberedWithLFE(
+        in layout: OutputProgramLayout?, profile: OutputDeviceProfileConfiguration?
+    ) -> SpeakerRoutingConfiguration {
+        guard let layout, layout != .stereo, programLayout == nil, profile?.enabled != true, matrix.isEmpty else { return self }
+        let lanes = layout.roles.indices.filter { layout.roles[$0] != .lowFrequencyEffects }
+        let mains = speakers.filter { $0.source.kind == .program }
+        guard Set(mains.map(\.source.index)) == Set(lanes.indices) else { return self }
+        var next = self
+        next.programLayout = layout
+        for index in next.speakers.indices where next.speakers[index].source.kind == .program {
+            next.speakers[index].source.index = lanes[next.speakers[index].source.index]
+        }
+        return next
+    }
+}
+
+extension PlaybackSystemProfile {
+    /// The stored routing in today's lane numbers (E39 S6c, G23).
+    var numberingLanesWithLFE: PlaybackSystemProfile {
+        var next = self
+        next.state = state.numberingLanesWithLFE
+        return next
+    }
+}
+
+extension PlaybackSystemState {
+    var numberingLanesWithLFE: PlaybackSystemState {
+        var next = self
+        next.speakerRouting = speakerRouting?.numberedWithLFE(in: systemArrangement?.layout, profile: outputDeviceProfile)
+        return next
+    }
+}
+
+extension SpeakerSetupState {
+    var numberingLanesWithLFE: SpeakerSetupState {
+        guard case .captured(let stored?) = routing else { return self }
+        var next = self
+        next.routing = .captured(stored.numberedWithLFE(
+            in: (arrangement.value ?? nil)?.layout, profile: outputDeviceProfile.value ?? nil))
+        return next
+    }
 }
 
 /// The common cases. Each builds a configuration from physical endpoints; none reuses a legacy mode type.
@@ -380,8 +437,8 @@ extension SpeakerRoutingConfiguration {
         guard sampleRate.isFinite, sampleRate > 0 else { throw OutputDeviceProfileError.invalidSampleRate(sampleRate) }
         var orderedUIDs = [selectedOutputUID]
         for endpoint in endpoints where !orderedUIDs.contains(endpoint.deviceUID) { orderedUIDs.append(endpoint.deviceUID) }
-        // E39 S6c (G26): the clock leader of a group may drive no speaker; it then plays silence and gives the clock. Only
-        // a measurement asks for it; playback still refuses it (G119).
+        // E39 S6c (G26, G119): the clock leader of a group may drive no speaker; it then plays silence and gives the clock.
+        // A single device that drives none is still refused.
         guard endpoints.contains(where: { $0.deviceUID == selectedOutputUID })
                 || (allowsSilentReference && FeatureFlags.isEnabledProcessWide(.multiDAC)) else {
             throw OutputDeviceProfileError.selectedOutputNotRouted(selectedOutputUID)

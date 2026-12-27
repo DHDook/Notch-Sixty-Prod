@@ -97,14 +97,30 @@ extension ProductProfileController {
             ? .routing(engine.speakerRoutingConfiguration) : .profile(selectedSystemOutputDeviceProfile)
     }
 
-    func restoreMeasurementCalibration(_ snapshot: MeasurementCalibrationSnapshot) throws {
+    /// Puts a calibration back, and with it the room correction that belongs to it (`room`; nil leaves it). On a group both
+    /// are one write (E39 G55); on one device the calibration goes back in force when the room correction is refused.
+    func restoreMeasurementCalibration(
+        _ snapshot: MeasurementCalibrationSnapshot,
+        room: (configuration: RoomCorrectionConfiguration, summary: RoomCorrectionCalibrationSummary?)? = nil
+    ) throws {
         switch snapshot {
-        case .profile(let profile): try replaceSelectedSystemOutputDeviceProfile(profile)
+        case .profile(let profile):
+            let current = selectedSystemOutputDeviceProfile
+            try replaceSelectedSystemOutputDeviceProfile(profile)
+            guard let room else { return }
+            do {
+                try replaceSelectedSystemRoomCorrection(room.configuration, calibrationSummary: room.summary)
+            } catch {
+                try? replaceSelectedSystemOutputDeviceProfile(current)
+                throw error
+            }
         case .routing(let earlier):
             if let block = storedCrossoverBlock { throw block }
             guard let earlier, let current = engine.speakerRoutingConfiguration else { throw OutputGroupMeasurementIssue.noRouting }
-            try replaceSelectedSystemSpeakerRouting(
-                try OutputGroupMeasurement.restoringCalibration(of: earlier, in: current))
+            let routing = try OutputGroupMeasurement.restoringCalibration(of: earlier, in: current)
+            guard let room else { return try replaceSelectedSystemSpeakerRouting(routing) }
+            try replaceSelectedSystemGroupCalibration(
+                routing: routing, roomCorrection: room.configuration, summary: room.summary)
         }
     }
 }

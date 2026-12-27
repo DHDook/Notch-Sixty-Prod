@@ -53,7 +53,7 @@ enum SnapshotSideEligibility {
         // Q4 and design note 8: two snapshots for different outputs are never compared; the side must be this output's.
         if snapshot.outputDeviceUID != outputUID { return "was taken on a different output" }
         if snapshot.content.audioUnitRack != rack { return "uses a different plug-in rack" }
-        var saved = snapshot.system
+        var saved = snapshot.system.numberingLanesWithLFE  // as a restore reads it (E39 S6c, G23)
         if let correction = snapshot.correction {
             guard let resolved = resolve(correction) else {
                 if case .outOfDate(let name, let reasons)? = outOfDate(correction) {

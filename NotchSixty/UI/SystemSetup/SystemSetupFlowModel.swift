@@ -124,10 +124,10 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     /// the user keeps in the Room Correction workspace.
     let roomProjects: RoomCorrectionProjectController
     private var settingsBeforeBass: MeasurementCalibrationSnapshot?
-    /// E39 S6b: what Alignment changed, for Revert on an output group.
+    /// G50: Alignment was applied on top of the bass step, so the sub levels in force are its own, not the bass step's.
+    private var alignmentFollowsBass = false
+    /// E39 S6b: what Alignment changed, for Revert.
     var settingsBeforeAlignment: MeasurementCalibrationSnapshot?
-    /// E39 S6b: the group devices a trial was made on, kept until the speakers are applied and the trial is ended.
-    var trialDevices: Set<String>?
     /// E24 S3c: what Bass Apply replaced (the room configuration and its summary), the room-only lane design that
     /// Correction produced, and the bass design's grids; the installed `lanes` is always their composition.
     private var roomBeforeBass: (configuration: RoomCorrectionConfiguration, summary: RoomCorrectionCalibrationSummary?)?
@@ -663,59 +663,37 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
                 for: arrangement, base: base, topologyPreset: topologyPreset, allowsOutputGroups: outputGroupsEnabled)
             if let trimmed = layout.state.outputDeviceProfile.flatMap(puttingBackByEarTrims) { base.outputDeviceProfile = trimmed }
         }
-        let before = trialDevices ?? groupDeviceUIDs
-        trialDevices = before
         try SystemArrangementApplier.apply(
             arrangement, base: base, topologyPreset: topologyPreset, profiles: profiles, engine: engine,
             allowsOutputGroups: outputGroupsEnabled)
-        if !before.isEmpty || !groupDeviceUIDs.isEmpty {
-            try endGroupTrial(sameDevices: outputGroupIsMulti && before == groupDeviceUIDs)
-        }
-        trialDevices = nil
+        settingsBeforeAlignment = nil  // of the speakers before these
         try writeByEarRoutingTrims()  // E38 S53: the applier leaves one device's routing as it is
-    }
-
-    /// The devices of the output group playing now; empty for one device.
-    var groupDeviceUIDs: Set<String> { Set(engine.activeOutputGroup?.deviceUIDs ?? []) }
-
-    /// E39 S6b (G29): the speakers of a group were just written anew, or a group was joined or left, so a trial on the
-    /// old ones is over. The applier already wrote bass management, the profile and the routing: their snapshots belong
-    /// to speakers that are gone and are dropped, never restored. Only room correction is left to put back. A correction
-    /// stays when it was made for the same devices and lanes, without the bass step's grids.
-    private func endGroupTrial(sameDevices: Bool) throws {
-        let fits = roomOnlyInstall.map { room in
-            guard let layout = (try? laneLayout()) ?? nil else { return false }
-            return layout.shape.laneCount == room.programLaneCount && layout.subs == room.subwooferCount
-        } ?? true
-        let keepsCorrection = flow.choices.correctionApplied && sameDevices && fits
-        if keepsCorrection, bassLanePlan != nil, let room = roomOnlyInstall {
-            try profiles.replaceSelectedSystemRoomCorrection(
-                RoomCorrectionConfiguration(enabled: true, lanes: room), calibrationSummary: nil)
-        } else if !keepsCorrection, let snapshot = flow.snapshot,
-                  bassLanePlan != nil || roomOnlyInstall != nil || flow.choices.correctionApplied {
-            try profiles.replaceSelectedSystemRoomCorrection(
-                snapshot.roomCorrection, calibrationSummary: snapshot.roomCorrectionCalibration)
-        }
-        clearGroupTrial(keepsCorrection: keepsCorrection)
     }
 
     /// Forgets a group trial whose settings are gone from the engine.
     func clearGroupTrial(keepsCorrection: Bool) {
-        settingsBeforeBass = nil
-        settingsBeforeAlignment = nil
-        bassManagementBeforeMono = nil
+        forgetTrialValues(keepsCorrection: keepsCorrection)
         flow.choices.alignmentApplied = false
-        bassLanePlan = nil
-        roomBeforeBass = nil
         flow.choices.bassApplied = false
         guard !keepsCorrection else { return }
-        roomOnlyInstall = nil
-        abxRooms = nil
-        abxIsTimingOnly = false
         flow.choices.correctionApplied = false
         flow.choices.verificationPassed = nil
         seatPredictions = []
         correctionPrediction = nil
+    }
+
+    /// What the steps kept for their Revert, and the lanes they installed (G55): the setup they belong to is gone.
+    func forgetTrialValues(keepsCorrection: Bool) {
+        settingsBeforeBass = nil
+        settingsBeforeAlignment = nil
+        alignmentFollowsBass = false
+        bassManagementBeforeMono = nil
+        bassLanePlan = nil
+        roomBeforeBass = nil
+        guard !keepsCorrection else { return }
+        roomOnlyInstall = nil
+        abxRooms = nil
+        abxIsTimingOnly = false
     }
 
     /// E39 S4: stores `group` on the arrangement and rebuilds the arrangement across it (its leader is the selected output).
@@ -1219,6 +1197,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
                 ?? profiles.measurementCalibrationSnapshot()
             try profiles.applyMeasurementProfile(try alignment.applying(to: profile))
             settingsBeforeAlignment = before
+            alignmentFollowsBass = flow.choices.bassApplied
             flow.choices.alignmentApplied = true
             message = nil
         } catch {
@@ -1231,32 +1210,58 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         guard let snapshot = flow.snapshot else { return }
         if usesFeedSession {
             let before = snapshot.systemArrangement?.stereoAlignment
+            func putBack(_ alignment: inout StereoBassAlignment) {
+                alignment.left = before?.left ?? SpeakerFeedCalibration()
+                alignment.right = before?.right ?? SpeakerFeedCalibration()
+            }
             do {
-                try editStereoAlignment { $0.left = before?.left ?? SpeakerFeedCalibration(); $0.right = before?.right ?? SpeakerFeedCalibration() }
+                // The shared bass was designed on the aligned speakers, so it goes with them (G27).
+                if flow.choices.bassApplied {
+                    guard !bassStartIsUnknown else { return }
+                    try putBackMonoBass(also: putBack)
+                } else { try editStereoAlignment(putBack) }
                 flow.choices.alignmentApplied = false
             } catch { message = "Restoring the previous alignment failed: \(error.localizedDescription)" }
             return
         }
         do {
-            // The snapshot's wiring is from before the flow; a group's speakers stay, only their calibration goes back.
-            if engine.activeOutputGroup != nil {
-                guard let before = settingsBeforeAlignment else {
-                    message = "This alignment was applied before the setup was reopened. Cancel restores the previous settings."
-                    return
-                }
-                if flow.choices.bassApplied { revertBass() } // applied on top of the alignment
-                try profiles.restoreMeasurementCalibration(before)
-            } else {
-                try profiles.replaceSelectedSystemOutputDeviceProfile(snapshot.outputDeviceProfile)
+            // The snapshot's wiring is from before the flow; the speakers in use stay, only their calibration goes back.
+            let before = settingsBeforeAlignment
+                ?? (engine.activeOutputGroup == nil ? .profile(snapshot.outputDeviceProfile) : nil)
+            guard let before else {
+                message = Self.appliedBeforeReopening
+                return
             }
+            guard !bassStartIsUnknown else { return }
+            // Shared bass keeps its crossover on the speakers' own bass management, so it has its own way back.
+            if flow.choices.bassApplied, bassStepMode == .monoBass {
+                revertMonoBass()
+                guard !flow.choices.bassApplied else { return }
+            }
+            // The bass step was designed on the aligned speakers, so it goes with them, in the same write (G27).
+            let endsBass = flow.choices.bassApplied
+            try profiles.restoreMeasurementCalibration(before, room: endsBass ? roomWithoutBass : nil)
             settingsBeforeAlignment = nil
             flow.choices.alignmentApplied = false
+            if endsBass { bassIsOff() }
         } catch {
             message = "Restoring the previous alignment failed: \(error.localizedDescription)"
         }
     }
 
     // MARK: Bass
+
+    private static let appliedBeforeReopening = "This was applied before the setup was reopened. Choose Close and continue"
+        + " later and open the setup again to change it, or Cancel to restore the previous settings."
+
+    /// True, with the reason shown, when the app ended without Close while the bass step was on: what it replaced was not
+    /// kept, so taking it off or designing over it would leave its levels or lanes in place. Close puts all of it back.
+    private var bassStartIsUnknown: Bool {
+        guard flow.choices.bassApplied,
+              bassStepMode == .monoBass ? bassManagementBeforeMono == nil : settingsBeforeBass == nil else { return false }
+        message = Self.appliedBeforeReopening
+        return true
+    }
 
     var hasSubwoofer: Bool { flow.choices.hasDspSubwoofer }
 
@@ -1363,19 +1368,31 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     }
 
     func revertMonoBass() {
-        if refusedForAnotherSystem() { return }
+        if refusedForAnotherSystem() || bassStartIsUnknown { return }
+        do { try putBackMonoBass() } catch {
+            message = "Restoring the previous bass settings failed: \(error.localizedDescription)"
+        }
+    }
+
+    /// The crossover and the filter from before the shared bass, with `also` in the same arrangement write. All or nothing.
+    private func putBackMonoBass(also edit: (inout StereoBassAlignment) -> Void = { _ in }) throws {
         let snapshot = flow.snapshot
+        let applied = profiles.selectedSystemProfile?.state.bassManagement ?? engine.bassManagementConfiguration
+        if var restored = bassManagementBeforeMono ?? snapshot?.bassManagement {
+            restored.enabled = applied.enabled
+            try profiles.replaceSelectedSystemBassManagement(restored)
+        }
         do {
-            if let before = bassManagementBeforeMono ?? snapshot?.bassManagement {
-                var restored = before
-                restored.enabled = profiles.selectedSystemProfile?.state.bassManagement.enabled ?? before.enabled
-                try profiles.replaceSelectedSystemBassManagement(restored)
+            try editStereoAlignment {
+                $0.monoBassFilter = snapshot?.systemArrangement?.stereoAlignment?.monoBassFilter
+                edit(&$0)
             }
-            let original = snapshot?.systemArrangement?.stereoAlignment?.monoBassFilter
-            try editStereoAlignment { $0.monoBassFilter = original }
-            bassManagementBeforeMono = nil
-            flow.choices.bassApplied = false
-        } catch { message = "Restoring the previous bass settings failed: \(error.localizedDescription)" }
+        } catch {
+            try? profiles.replaceSelectedSystemBassManagement(applied)
+            throw error
+        }
+        bassManagementBeforeMono = nil
+        flow.choices.bassApplied = false
     }
 
     func applyBass() async {
@@ -1409,6 +1426,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
                 }
             }
             settingsBeforeBass = before
+            alignmentFollowsBass = false
             roomBeforeBass = roomBefore
             bassLanePlan = plan
             flow.choices.bassApplied = true
@@ -1421,26 +1439,35 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     func revertBass() {
         if refusedForAnotherSystem() { return }
         if bassStepMode == .monoBass { revertMonoBass(); return }
+        guard !bassStartIsUnknown else { return }
         do {
-            if let previous = settingsBeforeBass {
-                try profiles.restoreMeasurementCalibration(previous)
-            }
-            // The room design alone when Correction ran after the bass step; otherwise what was there before.
-            if bassLanePlan != nil {
-                if let room = roomOnlyInstall {
-                    try profiles.replaceSelectedSystemRoomCorrection(
-                        RoomCorrectionConfiguration(enabled: true, lanes: room), calibrationSummary: nil)
-                } else if let before = roomBeforeBass {
-                    try profiles.replaceSelectedSystemRoomCorrection(before.configuration, calibrationSummary: before.summary)
+            if alignmentFollowsBass {  // the levels are the alignment's by now; only the lanes are the bass step's (G50)
+                if let room = roomWithoutBass {
+                    try profiles.replaceSelectedSystemRoomCorrection(room.configuration, calibrationSummary: room.summary)
                 }
+            } else if let previous = settingsBeforeBass {
+                try profiles.restoreMeasurementCalibration(previous, room: roomWithoutBass)
             }
-            bassLanePlan = nil
-            roomBeforeBass = nil
-            settingsBeforeBass = nil
-            flow.choices.bassApplied = false
+            bassIsOff()
         } catch {
             message = "Restoring the previous bass settings failed: \(error.localizedDescription)"
         }
+    }
+
+    /// The room correction once the bass step's lanes are out: the room design alone when Correction ran after the bass
+    /// step, otherwise what was there before. nil when the bass step installed no lanes.
+    private var roomWithoutBass: (configuration: RoomCorrectionConfiguration, summary: RoomCorrectionCalibrationSummary?)? {
+        guard bassLanePlan != nil else { return nil }
+        if let room = roomOnlyInstall { return (RoomCorrectionConfiguration(enabled: true, lanes: room), nil) }
+        return roomBeforeBass
+    }
+
+    private func bassIsOff() {
+        bassLanePlan = nil
+        roomBeforeBass = nil
+        settingsBeforeBass = nil
+        alignmentFollowsBass = false
+        flow.choices.bassApplied = false
     }
 
     private var selectedRoomCorrectionSummary: RoomCorrectionCalibrationSummary? {
@@ -1541,6 +1568,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             message = reason
             return
         }
+        guard bassStepMode == .monoBass || !bassStartIsUnknown else { return }
         let run = runToken()
         do {
             try requireOwnSystem()
@@ -1585,10 +1613,10 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
                 try profiles.requireGroupCrossoverLoaded() // the system can change while the design runs
                 try requireSameRun(run)
                 try requireSameStrength()
-                roomOnlyInstall = finalRoom
-                abxRooms = nil
                 try profiles.replaceSelectedSystemRoomCorrection(
                     RoomCorrectionConfiguration(enabled: true, lanes: finalInstall), calibrationSummary: nil)
+                roomOnlyInstall = finalRoom  // only once it is in force: Revert of the bass step installs it (G58)
+                abxRooms = nil
                 flow.choices.designKind = mixed ? .mixedPhase : .minimumPhase
                 seatPredictions = []
                 if let frequencies = try? RoomCorrectionCore.gridFrequencies() {
@@ -1642,10 +1670,10 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         try profiles.requireGroupCrossoverLoaded()
         try requireSameRun(run)
         try requireSameStrength()
-        roomOnlyInstall = roomInstall
-        abxRooms = nil
         try profiles.replaceSelectedSystemRoomCorrection(
             RoomCorrectionConfiguration(enabled: true, lanes: install), calibrationSummary: nil)
+        roomOnlyInstall = roomInstall  // as above (G58)
+        abxRooms = nil
         // Mixed phase, so verification gates Save as it does for any mixed-phase design.
         flow.choices.designKind = .mixedPhase
         seatPredictions = []
@@ -1722,16 +1750,16 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
 
     func revertCorrection() {
         if refusedForAnotherSystem() { return }
-        guard let snapshot = flow.snapshot else { return }
+        guard let snapshot = flow.snapshot, bassStepMode == .monoBass || !bassStartIsUnknown else { return }
         do {
             try profiles.requireGroupCrossoverLoaded()
-            try profiles.replaceSelectedSystemRoomCorrection(
-                snapshot.roomCorrection, calibrationSummary: snapshot.roomCorrectionCalibration)
-            // Bass Apply stays in force: put its grids back on their own.
-            if let bassPlan = bassLanePlan {
+            if let bassPlan = bassLanePlan {  // Bass Apply stays in force: its grids go back on their own, in one write (G55)
                 try profiles.replaceSelectedSystemRoomCorrection(
                     RoomCorrectionConfiguration(enabled: true, lanes: try composeInstall(room: nil, bass: bassPlan)),
                     calibrationSummary: nil)
+            } else {
+                try profiles.replaceSelectedSystemRoomCorrection(
+                    snapshot.roomCorrection, calibrationSummary: snapshot.roomCorrectionCalibration)
             }
             roomOnlyInstall = nil
             abxRooms = nil
@@ -2272,9 +2300,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     /// Puts the settings from before the flow back. Returns why that failed, or nil.
     private func restore(_ snapshot: PlaybackSystemState, byEarTrims: [SystemSetupByEarTrim]? = nil) -> String? {
         if let restoreOverride { return restoreOverride(snapshot) }
-        // E39 S6b: a group's trial is over; its Revert values belong to it.
-        settingsBeforeAlignment = nil
-        trialDevices = nil
+        forgetTrialValues(keepsCorrection: false)  // the trial is over; its Revert values belong to it
         let trims = byEarTrims ?? flow.choices.byEarTrims ?? []
         if let startingSystem, profiles.selectedSystemProfileID != startingSystem.id {
             return storeEarlierSettings(snapshot, for: startingSystem, byEarTrims: trims)

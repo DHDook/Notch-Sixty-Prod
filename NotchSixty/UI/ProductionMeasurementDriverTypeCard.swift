@@ -2,10 +2,11 @@ import SwiftUI
 
 // E39 S6c (G51): a measurement through an output group refuses a driver whose type nobody named, because a full-range
 // sweep would destroy a tweeter. This card appears beside the measurement whenever that is the reason, so the type can be
-// given there; the routing editor keeps its own picker. Control plane only.
+// given there; the routing editor keeps its own picker. In the Speaker Lab the card also names the drivers of one device
+// (G125, owner 25 Dec 2026). Control plane only.
 
 /// One driver that needs its type named before a group can be measured.
-struct UnnamedGroupDriver: Identifiable, Equatable {
+struct UnnamedDriver: Identifiable, Equatable {
     var speakerID: UUID
     var wayID: UUID
     var title: String
@@ -14,26 +15,37 @@ struct UnnamedGroupDriver: Identifiable, Equatable {
     var id: UUID { wayID }
 }
 
+struct DriverTypeNotStoredError: LocalizedError, Equatable {
+    var errorDescription: String? {
+        "The driver type could not be stored while the earlier output routing is on. Choose it on the Output Routing page."
+    }
+}
+
 extension ProductProfileController {
     /// The drivers of the active output group with no type, or with one that was only guessed. Empty for one device.
-    var unnamedGroupDrivers: [UnnamedGroupDriver] {
-        guard engine.activeOutputGroup != nil, let routing = engine.speakerRoutingConfiguration, routing.enabled else { return [] }
+    var unnamedGroupDrivers: [UnnamedDriver] {
+        engine.activeOutputGroup != nil ? labUnnamedDrivers : []
+    }
+
+    /// The same for what the Speaker Lab sweeps: the group's drivers, or those of the selected system on one device.
+    var labUnnamedDrivers: [UnnamedDriver] {
+        guard let routing = labSpeakerRouting, routing.enabled else { return [] }
         return routing.speakers.flatMap { speaker in
             speaker.ways.compactMap { way in
-                guard way.role == nil || way.roleInferred == true else { return nil }
+                guard !way.isDriverTypeKnown else { return nil }
                 let name = speaker.name.isEmpty ? "Speaker" : speaker.name
-                return UnnamedGroupDriver(
+                return UnnamedDriver(
                     speakerID: speaker.id, wayID: way.id,
                     title: speaker.ways.count > 1 && !way.name.isEmpty ? "\(name), \(way.name)" : name, suggestion: way.role)
             }
         }
     }
 
-    /// Names a group driver's type, as the routing editor does (a new type drops the old one's safe frequency), and stores
+    /// Names a driver's type, as the routing editor does (a new type drops the old one's safe frequency), and stores
     /// it with the Playback System. The routing's own checks refuse a type its filters do not suit.
-    func nameGroupDriver(_ driver: UnnamedGroupDriver, as role: DriverRole) throws {
+    func nameDriver(_ driver: UnnamedDriver, as role: DriverRole) throws {
         try requireGroupCrossoverLoaded()
-        guard engine.activeOutputGroup != nil, var routing = engine.speakerRoutingConfiguration,
+        guard var routing = labSpeakerRouting, routing.enabled,
               let s = routing.speakers.firstIndex(where: { $0.id == driver.speakerID }),
               let w = routing.speakers[s].ways.firstIndex(where: { $0.id == driver.wayID })
         else { throw OutputGroupMeasurementIssue.writeBackMismatch }
@@ -41,6 +53,10 @@ extension ProductProfileController {
         routing.speakers[s].ways[w].role = role
         routing.speakers[s].ways[w].roleInferred = nil
         try replaceSelectedSystemSpeakerRouting(routing)
+        // With the old output routing still on, this routing is not the one stored: never leave the page claiming it is.
+        guard labSpeakerRouting?.speakers[s].ways[w].isDriverTypeKnown == true else {
+            throw DriverTypeNotStoredError()
+        }
     }
 }
 
@@ -48,10 +64,14 @@ struct ProductionMeasurementDriverTypeCard: View {
     @ObservedObject var profiles: ProductProfileController
     /// A sweep is playing or being read: the speakers must not change under it.
     var measuring = false
+    /// The Speaker Lab names the drivers of one device too.
+    var forLab = false
+    /// After a type was stored, for a page that caches what can be measured.
+    var onNamed: () -> Void = {}
     @State private var refusal: String?
 
     var body: some View {
-        let drivers = profiles.unnamedGroupDrivers
+        let drivers = forLab ? profiles.labUnnamedDrivers : profiles.unnamedGroupDrivers
         if !drivers.isEmpty {
             GroupBox("Driver types") {
                 VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
@@ -80,7 +100,7 @@ struct ProductionMeasurementDriverTypeCard: View {
     }
 
     @ViewBuilder
-    private func controls(_ driver: UnnamedGroupDriver) -> some View {
+    private func controls(_ driver: UnnamedDriver) -> some View {
         Text(driver.title)
         Picker("Driver type for \(driver.title)", selection: Binding(
             get: { driver.suggestion },
@@ -96,10 +116,11 @@ struct ProductionMeasurementDriverTypeCard: View {
         }
     }
 
-    private func name(_ driver: UnnamedGroupDriver, _ role: DriverRole) {
+    private func name(_ driver: UnnamedDriver, _ role: DriverRole) {
         do {
-            try profiles.nameGroupDriver(driver, as: role)
+            try profiles.nameDriver(driver, as: role)
             refusal = nil
+            onNamed()
         } catch {
             refusal = "\(driver.title): \(error.localizedDescription)"
         }

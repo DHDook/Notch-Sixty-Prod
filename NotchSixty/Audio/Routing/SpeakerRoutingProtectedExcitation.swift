@@ -35,30 +35,38 @@ extension RoutedWay {
     var isDriverTypeKnown: Bool { role != nil && roleInferred != true }
 
     /// Why a sweep must not reach this driver although it has a filter and a limiter (E39 S6c, G22): a tweeter with no
-    /// high-pass would get a sweep from 30 Hz. On an output group the high-pass must also be at or above the driver's lowest
-    /// safe frequency, for a midrange driver too; one device keeps its earlier rule for those.
-    func sweepNeedsHighPass(onOutputGroup: Bool) -> Bool {
+    /// high-pass would get a sweep from 30 Hz. With `checkingDriverType` (an output group, and the Speaker Lab on any device,
+    /// G125) the high-pass must also be at or above the driver's lowest safe frequency, for a midrange driver too.
+    func sweepNeedsHighPass(checkingDriverType: Bool) -> Bool {
         guard let corner = effectiveHighPassHz else {
-            return role == .tweeter || (onOutputGroup && (role == .midrange || effectiveLowestSafeHz != nil))
+            return role == .tweeter || (checkingDriverType && (role == .midrange || effectiveLowestSafeHz != nil))
         }
-        return onOutputGroup && corner < effectiveLowestSafeHz ?? 0
+        return checkingDriverType && corner < effectiveLowestSafeHz ?? 0
     }
 }
 
 extension RoutedWay {
     /// `samples` through this way alone, in the engine's own graph stages (crossover, EQ, trim, polarity, delay, limiter):
     /// one mono program lane feeding it, then `flushFrames` of silence. Allocates; for a worker or design task only.
-    func renderedOffline(_ samples: [Float], sampleRate: Double, flushFrames: Int) throws -> [Float] {
+    /// `asMeasuredResponse` (E39 S6c, G126): `samples` is a measured impulse response, never played. The driver FIR's
+    /// declared latency is dropped from the start, as playback delays every other output by that much, and the always-on
+    /// hard limit is left out, because a response may peak near full scale and must be filtered linearly.
+    func renderedOffline(
+        _ samples: [Float], sampleRate: Double, flushFrames: Int, asMeasuredResponse: Bool = false,
+        compensation: CrossoverPhaseCompensation? = nil, phase: RoutedPhasePolicy? = nil
+    ) throws -> [Float] {
         var isolated = self
         isolated.endpoint = PhysicalOutputEndpoint(deviceUID: "measurement", channelIndex: 0)
-        let single = SpeakerRoutingConfiguration(
-            enabled: true,
-            speakers: [RoutedSpeaker(id: id, name: "Measurement", source: .program(0), ways: [isolated])])
-        let base = UnifiedGraphConfiguration(sampleRate: sampleRate, lanes: [UnifiedGraphLane()])
-        let config = try SpeakerRoutingCompiler.compile(single, onto: base)
+        var alone = RoutedSpeaker(id: id, name: "Measurement", source: .program(0), ways: [isolated])
+        alone.phaseCompensation = compensation
+        let single = SpeakerRoutingConfiguration(enabled: true, speakers: [alone])
+        var base = UnifiedGraphConfiguration(sampleRate: sampleRate, lanes: [UnifiedGraphLane()])
+        if asMeasuredResponse { base.outputProtection = nil }
+        let config = try SpeakerRoutingCompiler.compile(single, onto: base, phase: phase)
         let host = try UnifiedGraphHost(spec: try config.makeSpec())
         defer { host.release() }
-        let total = samples.count + flushFrames
+        let skipped = asMeasuredResponse ? Int(config.routing?.outputs.first?.driverFIR?.latencyFrames ?? 0) : 0
+        let total = samples.count + flushFrames + skipped
         let block = 512
         var output: [Float] = []
         output.reserveCapacity(total)
@@ -73,6 +81,7 @@ extension RoutedWay {
             output += result[Int(host.outputChannels) - 1][0..<(end - position)]
             position = end
         }
+        if skipped > 0 { output.removeFirst(skipped) }
         return output
     }
 }

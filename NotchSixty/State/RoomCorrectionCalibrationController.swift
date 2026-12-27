@@ -86,7 +86,7 @@ final class RoomCorrectionCalibrationController: ObservableObject {
     private var activeWatch: MeasurementTakeWatch?
     private var takeAttempt = 0
     /// E39 S6c (G48): ends a take whose devices went away or stopped. `measurementClock` is replaced in tests.
-    private var progressWatch: MeasurementProgressWatch?
+    private var progressWatch: MeasurementSweepWatch?
     var measurementClock: () -> Double = MeasurementProgressWatch.uptime
     /// Makes the running measurement's transport again for a retake, on the route it started with.
     private var makeTake: (() throws -> any RoomCorrectionCalibrationTransporting)?
@@ -407,8 +407,7 @@ final class RoomCorrectionCalibrationController: ObservableObject {
             // E24 S13b (G7): the watch begins before the IOProc starts, so start-up dropouts count.
             activeWatch = dropoutWatcher.begin(ioDevice: transport.ioDeviceID)
             try transport.start()
-            progressWatch = .watching(
-                route: route, output: output, devices: engine.outputDevices, input: input, now: measurementClock())
+            progressWatch = watchSweep(route: route, output: output, inputs: [input])
 
             try stateMachine.transition(to: .measuring)
             publishState()
@@ -441,7 +440,7 @@ final class RoomCorrectionCalibrationController: ObservableObject {
     func finishMeasurementIfComplete() throws -> Bool {
         guard state == .measuring, let transport = activeTransport else { return false }
         guard let snapshot = transport.snapshot(), snapshot.complete else {
-            if let interruption = interruption(cursor: UInt64(transport.snapshot()?.frameCursor ?? 0)) {
+            if let interruption = progressWatch?.interruption(cursor: UInt64(transport.snapshot()?.frameCursor ?? 0)) {
                 recordFailure(interruption)
                 throw interruption
             }
@@ -462,12 +461,8 @@ final class RoomCorrectionCalibrationController: ObservableObject {
         return true
     }
 
-    private func interruption(cursor: UInt64) -> MeasurementInterruption? {
-        progressWatch?.check(
-            cursor: cursor, at: measurementClock(), outputUIDs: Set(engine.outputDevices.map(\.uid)),
-            freshOutputUIDs: { (try? engine.refreshOutputDevices()).map { Set($0.map(\.uid)) } },
-            inputUIDs: { (try? inputCatalog.inputDevices()).map { Set($0.map(\.uid)) } })
-    }
+    /// The microphones connected now; nil when the list cannot be read.
+    func connectedInputUIDs() -> Set<String>? { (try? inputCatalog.inputDevices()).map { Set($0.map(\.uid)) } }
 
     /// Left and right through the output group's speakers when one is active (E39 S6b), else today's stereo transport.
     private func transportMaker(
@@ -502,7 +497,7 @@ final class RoomCorrectionCalibrationController: ObservableObject {
             // E24 S13b (G7): the watch begins before the IOProc starts, so start-up dropouts count.
             activeWatch = dropoutWatcher.begin(ioDevice: next.ioDeviceID)
             try next.start()
-            progressWatch?.restart(now: measurementClock())
+            progressWatch?.restart()
         } catch {
             activeWatch = nil
             activeTransport?.cancel()

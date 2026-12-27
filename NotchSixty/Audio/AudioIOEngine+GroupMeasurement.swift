@@ -5,10 +5,9 @@ import Foundation
 // kept out of `AudioIOEngine.swift`. Every member is nil or empty without an active group (`e39.multi-dac` off, or one
 // device), so a single device keeps its own measurement path.
 extension AudioIOEngine {
-    /// The program layout a routed session plays: an enabled output device profile's, else stereo.
+    /// The program layout a routed session plays: the routing's own, else an enabled output device profile's, else stereo.
     var routedProgramLayout: OutputProgramLayout {
-        guard let profile = outputDeviceProfileConfiguration, profile.enabled else { return .stereo }
-        return profile.programLayout
+        (speakerRoutingConfiguration ?? SpeakerRoutingConfiguration()).playedLayout(profile: outputDeviceProfileConfiguration)
     }
 
     /// The profile the measurement path runs on, derived from the live routing. nil without a group; throws the reason
@@ -98,13 +97,15 @@ extension AudioIOEngine {
         guard activeOutputGroup != nil else { return .none }
         var correction = deviceOffset(
             ofPhysicalChannel: channel, routePlan: routePlan, sampleRate: sampleRate, latencySeconds: latencySeconds)
-        if forDesign { correction.keptEQ = keptEQ(ofPhysicalChannel: channel, routePlan: routePlan) }
+        if forDesign { correction.keptEQ = keptEQ(ofPhysicalChannel: channel, routePlan: routePlan, sampleRate: sampleRate) }
         return correction
     }
 
-    private func keptEQ(ofPhysicalChannel channel: UInt32, routePlan: LiveNChannelOutputRoutePlan) -> KeptWayEQ? {
+    private func keptEQ(
+        ofPhysicalChannel channel: UInt32, routePlan: LiveNChannelOutputRoutePlan, sampleRate: Double
+    ) -> KeptWayEQ? {
         let source: MultichannelCalibrationSource
-        // Subs first: an LFE lane that has no output of its own can name a sub's channel.
+        // Subs first: a managed LFE lane has no output of its own and can name a sub's channel.
         if let sub = routePlan.subwooferPhysicalChannels.firstIndex(of: channel) {
             source = .subwoofer(UInt32(sub))
         } else if let lane = routePlan.programPhysicalChannels.firstIndex(of: channel),
@@ -116,7 +117,11 @@ extension AudioIOEngine {
         guard let routing = speakerRoutingConfiguration,
               let speaker = OutputGroupMeasurement.speaker(for: source, in: routing, layout: routePlan.programLayout)
         else { return nil }
-        return OutputGroupMeasurement.keptEQ(of: speaker)
+        guard var kept = OutputGroupMeasurement.keptEQ(of: speaker) else { return nil }
+        if let policy = routedPhasePolicy(bass: bassManagementConfiguration, sampleRate: sampleRate), !policy.videoMode {
+            kept.phase = KeptWayEQ.Phase(budget: policy.budget, restoreFrames: policy.restoreFrames)
+        }
+        return kept
     }
 
     private func deviceOffset(

@@ -26,7 +26,8 @@
       }
     },
     "outputBindings": { "type": "object" },
-    "storesCrossovers": { "type": "boolean" }
+    "storesCrossovers": { "type": "boolean" },
+    "deviceOffsets": { "type": "object" }
   },
   "$defs": {
     "uuid": { "type": "string", "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$" },
