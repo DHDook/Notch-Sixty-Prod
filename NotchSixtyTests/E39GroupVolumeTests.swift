@@ -50,6 +50,7 @@ final class E39GroupVolumeTests: XCTestCase {
         var gain: () -> Float = { 1 }
         var unreadable: Set<AudioDeviceID> = []
         var keepsMute: Set<AudioDeviceID> = []
+        var willWriteLevel: (AudioDeviceID) -> Void = { _ in }
 
         func inspect(deviceID: AudioDeviceID) throws -> MasterVolumeDeviceSnapshot {
             if unreadable.contains(deviceID) { throw CocoaError(.fileReadUnknown) }
@@ -65,6 +66,7 @@ final class E39GroupVolumeTests: XCTestCase {
             (devices[deviceID] ?? Device()).rangeDB.map { max(0, 1 + decibels / $0) }
         }
         func setVolume(_ level: Double, deviceID: AudioDeviceID) throws {
+            willWriteLevel(deviceID)
             levelWrites.append((deviceID, level, gain()))
             let device = devices[deviceID] ?? Device()
             if !device.refuses {
@@ -757,6 +759,19 @@ final class E39GroupVolumeTests: XCTestCase {
         XCTAssertEqual(rig.gain, Self.taper(0.5))
     }
 
+    func testTheContourHearsOfTheLouderVolumeBeforeTheDeviceGetsIt() async throws {
+        let rig = try await turnedDown()
+        try formApart(rig, grouped: true)
+        var heard: [Double?] = []
+        rig.volume.willWriteLevel = { [weak engine = rig.engine] _ in
+            MainActor.assumeIsolated { heard.append(engine?.seatDeviceVolumeDB) }
+        }
+        try rig.engine.start()
+        defer { finish(rig) }
+        XCTAssertEqual(heard.count, 1)
+        XCTAssertEqual(try XCTUnwrap(heard.first ?? nil), (0.7 - 1) * 60, accuracy: 1e-9)
+    }
+
     func testAQuieterAppLevelKeepsTheVolumeComingBackAndALouderOneDoesNot() async throws {
         for (level, restored) in [(0.3, true), (0.8, false)] {
             let rig = try await turnedDown()
@@ -865,6 +880,19 @@ final class E39GroupVolumeTests: XCTestCase {
         try rig.engine.setMasterVolumeLevel(0.5)
         rig.volume.unreadable = [Self.main]
         rig.engine.setOutputGroup(nil)
+        XCTAssertEqual(rig.store.storedGroupVolumeMemory().owed["sat"]?.level, 0.5)
+    }
+
+    func testARoutedGroupEndedWhileAnotherAppHoldsTheOutputIsStillOwed() async throws {
+        let rig = try await makeRig(stored: 0.5)
+        defer { finish(rig) }
+        try rig.engine.replaceSpeakerRoutingConfiguration(Self.routing(tweeters: "sat"))
+        try rig.engine.setMasterVolumeLevel(0.5)
+        try rig.engine.start()
+        rig.monitor.owner = getppid()
+        rig.engine.handleSelectedOutputExclusiveAccessChanged()
+        XCTAssertEqual(rig.engine.lifecycleState, .outputHeldByAnotherApp)
+        try formApart(rig, grouped: false)
         XCTAssertEqual(rig.store.storedGroupVolumeMemory().owed["sat"]?.level, 0.5)
     }
 

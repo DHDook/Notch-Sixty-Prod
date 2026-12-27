@@ -2444,7 +2444,8 @@ final class SetupChangeGapTests: XCTestCase {
         XCTAssertFalse(hardware.isSilent(72), "no crossover, no mute")
         app.engine.performRecoveryAttempt(generation: app.engine.recoveryGeneration)
         let text = app.engine.lastErrorDescription ?? ""
-        XCTAssertTrue(text.contains("dac is muted until then"), text)
+        XCTAssertTrue(text.contains("dac and other are muted until then"), text)
+        XCTAssertTrue(hardware.isSilent(71))
         app.engine.stop()
         XCTAssertFalse(hardware.isSilent(70))
         XCTAssertEqual(hardware.levels, [70: 0.4, 71: 0.6, 72: 0.5])

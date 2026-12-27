@@ -34,15 +34,18 @@ extension AudioIOEngine {
     /// The group's membership changed: settle the volume before the next build, and show the right controls while stopped.
     func resyncVolumeAfterGroupChange(from before: OutputGroup?) {
         guard activeOutputGroup != before else { return }
-        // G149: owed from the change itself; the sync below may not be possible now.
-        if let covered = masterVolume.groupVolumeUIDs {
-            for uid in covered.subtracting(activeOutputGroup?.deviceUIDs ?? []) {
-                masterVolume.owe(masterVolumeConfiguration, to: uid, from: covered)
-            }
-        }
+        oweLeftGroupMembers()  // the sync below may not be possible now
         guard let output = selectedOutputDevice, outputDevices.contains(where: { $0.uid == output.uid }),
               lifecycle.state != .outputHeldByAnotherApp, !exclusiveRestorePendingForSelectedOutput else { return }
         do { try syncMasterVolumeMonitorToSelectedOutput() } catch { setLastError(error.localizedDescription) }
+    }
+
+    /// G149: whoever app volume covers and the group no longer has is owed the level from the change itself.
+    func oweLeftGroupMembers() {
+        guard let covered = masterVolume.groupVolumeUIDs else { return }
+        for uid in covered.subtracting(activeOutputGroup?.deviceUIDs ?? []) {
+            masterVolume.owe(masterVolumeConfiguration, to: uid, from: covered)
+        }
     }
 
     /// The volume a group takes on a sync; nil where the ordinary rules apply. `device` is the selected output as read,

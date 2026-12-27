@@ -64,12 +64,26 @@ extension AudioIOEngine {
                   !(uid == selectedOutputDevice?.uid && exclusiveHoldProtectsSelectedOutput),
                   let device = outputDevices.first(where: { $0.uid == uid }),
                   let snapshot = try? masterVolumeController.inspect(deviceID: device.deviceID) else { continue }
-            masterVolume.setTurnedDown(nil, for: uid)
             let limit = volumeLimitLevel(output: device, controlMode: .device) ?? 1
             guard isUntouched(snapshot, since: record), masterVolumeConfiguration.level <= record.appLevel,
-                  record.beforeLevel <= limit + VolumeSafetyState.deviceTolerance else { continue }
-            putBack(record, on: device)
-            if uid == selectedOutputDevice?.uid {
+                  record.beforeLevel <= limit + VolumeSafetyState.deviceTolerance else {
+                masterVolume.setTurnedDown(nil, for: uid)
+                continue
+            }
+            let selected = uid == selectedOutputDevice?.uid
+            if selected {
+                // E30 S5: the contour's boost comes down for the louder volume before the device gets there.
+                var louder = snapshot
+                louder.levelDB = record.beforeDB
+                recordDeviceVolume(louder, outputUID: uid)
+                refreshSeatLevelContour()
+            }
+            // A contour that could not follow: the device stays down, and the record waits for a later start.
+            if !selected || seatLevel.retryTarget == nil {
+                masterVolume.setTurnedDown(nil, for: uid)
+                putBack(record, on: device)
+            }
+            if selected {
                 recordDeviceVolume(try? masterVolumeController.inspect(deviceID: device.deviceID), outputUID: uid)
                 refreshSeatLevelContour()
             }
