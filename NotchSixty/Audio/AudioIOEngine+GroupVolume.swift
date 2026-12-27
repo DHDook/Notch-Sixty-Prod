@@ -52,7 +52,7 @@ extension AudioIOEngine {
         if entering, deviceOwnedIt || (synchronized == nil && device.capabilities.controlMode == .device) {
             volume.level = stored?.level ?? 1
             volume.muted = (synchronized != nil && current.muted) || stored?.muted == true
-        } else if changedOutput {
+        } else if changedOutput || (synchronized == nil && !entering && volumeSafety.awaitedOutputUID.map { $0 != output.uid } == true) {
             volume.level = min(current.level, stored?.level ?? current.level)
             volume.muted = current.muted || stored?.muted == true
         } else if !(entering && synchronized != nil) {
@@ -126,10 +126,10 @@ extension AudioIOEngine {
               (latest.loudestLevel ?? level) - level <= VolumeSafetyState.deviceTolerance,
               let appDB = MasterVolumeConfiguration.softwareTaperDB(forLevel: volume.level) else { return refusedHandover(output) }
         // After a try that did not work, the level is still counted from the earlier reading only while the device reads what
-        // that try left it at, or what it was asked for (a write that landed late). Anyone else's change counts from now.
+        // that try left it at. Any other reading counts from now: a write that landed late reads like the user turning the
+        // device down, so it takes the level off again (quieter) rather than risk a rise.
         let deviceDB = masterVolume.failedHandovers[output.uid].flatMap { failed in
-            abs(readingDB - failed.readDB) <= Self.sameReadingDB || abs(readingDB - failed.goalDB) <= Self.handoverToleranceDB
-                ? failed.baselineDB : nil
+            abs(readingDB - failed.readDB) <= Self.sameReadingDB ? failed.baselineDB : nil
         } ?? readingDB
         let goalDB = deviceDB + appDB
         guard let target = masterVolumeController.volumeLevel(forDecibels: goalDB, deviceID: output.deviceID), target.isFinite
@@ -140,8 +140,7 @@ extension AudioIOEngine {
         guard (latest.loudestLevel ?? latest.level ?? 1) <= goal + VolumeSafetyState.deviceTolerance,
               let nowDB = latest.levelDB, nowDB <= goalDB + Self.handoverToleranceDB else {
             if let readDB = latest.levelDB {
-                masterVolume.setFailedHandover(
-                    FailedHandover(baselineDB: deviceDB, readDB: readDB, goalDB: goalDB), for: output.uid)
+                masterVolume.setFailedHandover(FailedHandover(baselineDB: deviceDB, readDB: readDB), for: output.uid)
             }
             return refusedHandover(output)
         }

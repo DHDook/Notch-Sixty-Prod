@@ -354,6 +354,22 @@ final class E39GroupVolumeTests: XCTestCase {
         XCTAssertFalse(rig.engine.usesAppVolumeForGroup)
     }
 
+    /// The crossover gap mutes the device itself while the session is rebuilt, and takes that mute off again.
+    func testLeavingAMutedGroupWhilePlayingStaysSilentThroughTheCrossoverGap() async throws {
+        let rig = try await makeRig()
+        try rig.engine.replaceSpeakerRoutingConfiguration(Self.routing(tweeters: "sat"))
+        try rig.engine.start()
+        defer { finish(rig) }
+        try rig.engine.setMasterVolumeLevel(0.5)
+        try setMuted(true, rig.engine)
+        try rig.engine.replaceSpeakerRoutingConfiguration(Self.routing(tweeters: "main"))
+        try await waitForRunning(rig, sessions: 2)
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(rig.engine.masterVolumeConfiguration.muted)
+        XCTAssertTrue(rig.gain == 0 || rig.volume.devices[Self.main]?.muted == true)
+        XCTAssertTrue(rig.sessions.built.dropFirst().allSatisfy { $0.gain <= Self.taper(0.5) })
+    }
+
     func testAnotherOutputAfterAGroupKeepsItsOwnVolume() async throws {
         let rig = try await makeRig()
         rig.engine.setOutputGroup(Self.group)
@@ -438,6 +454,7 @@ final class E39GroupVolumeTests: XCTestCase {
         let cases: [(name: String, refuses: Bool, floor: Double, turnedTo: Double?)] = [
             ("unchanged", true, 0, nil), ("turned down", true, 0, 0.5), ("turned up", true, 0, 0.9),
             ("partial write, turned down", false, 0.6, 0.55), ("partial write, turned up", false, 0.6, 0.9),
+            ("turned down to what was asked", true, 0, Self.handedOver(0.7, app: 0.5)),
         ]
         for test in cases {
             for stillRefused in [false, true] {
@@ -474,8 +491,30 @@ final class E39GroupVolumeTests: XCTestCase {
         XCTAssertThrowsError(try rig.engine.start())
         XCTAssertTrue(rig.sessions.built.isEmpty, "a session here would play at full app gain")
         rig.volume.unreadable = []
+        rig.engine.stop(cause: .stop)  // out of the failed state
         try rig.engine.start()
         XCTAssertEqual(rig.sessions.built.map(\.gain), [Self.taper(0.5)])
+    }
+
+    func testANewLeaderThatCannotBeReadOrWasNotThereDoesNotRaiseTheGroup() async throws {
+        for leaderGoes in [false, true] {
+            let rig = try await makeRig()
+            rig.store.storeSoftwareVolume(MasterVolumeConfiguration(level: 1, muted: false), forOutputUID: "sat")
+            rig.engine.setOutputGroup(Self.group)
+            try rig.engine.setMasterVolumeLevel(0.2)
+            if leaderGoes {
+                rig.catalog.devices = rig.catalog.devices.filter { $0.uid != "main" }
+                rig.engine.handleDeviceListChanged()
+            } else {
+                rig.volume.unreadable = [Self.sat]
+            }
+            rig.engine.setOutputGroup(OutputGroup(members: Self.group.members, leaderUID: "sat"))
+            XCTAssertEqual(rig.level, 0.2, "\(leaderGoes)")
+            XCTAssertEqual(rig.gain, Self.taper(0.2), "\(leaderGoes)")
+            rig.volume.unreadable = []
+            rig.engine.handleMasterVolumeDeviceChange()
+            XCTAssertEqual(rig.level, 0.2, "\(leaderGoes)")
+        }
     }
 
     // MARK: Hardware mutes
@@ -605,7 +644,7 @@ final class E39GroupVolumeTests: XCTestCase {
         let rig = try await startedGroup()
         defer { finish(rig) }
         rig.engine.stop(cause: .stop)
-        rig.engine.setOutputGroup(nil)
+        try rig.engine.replaceSpeakerRoutingConfiguration(Self.routing(tweeters: "main"))
         let expected = Self.handedOver(0.7, app: 0.5)
         for _ in 0..<2 {
             try? rig.engine.start()
@@ -625,10 +664,12 @@ final class E39GroupVolumeTests: XCTestCase {
         XCTAssertEqual(rig.level, 0.5)
         XCTAssertEqual(rig.gain, Self.taper(0.5))
         XCTAssertTrue(rig.volume.levelWrites.isEmpty)
-        rig.engine.setOutputGroup(nil)
-        XCTAssertEqual(rig.volume.devices[Self.sat]!.level, Self.handedOver(0.5, app: 0.5), accuracy: 1e-9)
-        try rig.engine.selectOutput(uid: "main")
+        rig.engine.setOutputGroup(nil)  // "main" is the selection again; "sat" led only while the group stood
+        XCTAssertEqual(rig.engine.selectedOutputDevice?.uid, "main")
         XCTAssertEqual(rig.volume.devices[Self.main]!.level, Self.handedOver(0.7, app: 0.5), accuracy: 1e-9)
+        XCTAssertEqual(rig.volume.devices[Self.sat]!.level, 0.5, "handed over when it is next selected")
+        try rig.engine.selectOutput(uid: "sat")
+        XCTAssertEqual(rig.volume.devices[Self.sat]!.level, Self.handedOver(0.5, app: 0.5), accuracy: 1e-9)
     }
 
     func testALeaderThatPlaysNothingKeepsItsOwnVolumeInARoutedGroup() async throws {

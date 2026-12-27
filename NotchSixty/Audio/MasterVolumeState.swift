@@ -11,8 +11,6 @@ struct FailedHandover: Equatable, Codable, Sendable {
     var baselineDB: Double
     /// What it read after the last try.
     var readDB: Double
-    /// What was asked of it.
-    var goalDB: Double
 }
 
 @MainActor
