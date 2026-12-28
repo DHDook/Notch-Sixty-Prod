@@ -42,7 +42,8 @@ final class DashboardRedrawTests: XCTestCase {
     }
 
     /// The bodies evaluated while `change` runs and SwiftUI applies it. The faceplate's readout rows are left out: any
-    /// relayout of the page re-measures the faceplate's `ViewThatFits` alternatives, which evaluates them again.
+    /// relayout of the page re-measures the faceplate's `ViewThatFits` alternatives, which evaluates them again. The same
+    /// goes for the Input line inside the Playback row's `ViewThatFits` (`inputLine.body`, E23 G128).
     private func bodies(_ page: HostedPage, _ change: () -> Void) async throws -> [String: Int] {
         ViewBodyProbe.counts = [:]
         change()
@@ -58,7 +59,7 @@ final class DashboardRedrawTests: XCTestCase {
         let live = DashboardLiveFigures()
         let page = HostedPage(ProductionStatusDashboardView(
             engine: engine, profiles: product.profiles, navigation: ProductionNavigation(), failsafeMessage: nil,
-            resume: product.resume, live: live, history: history), size: CGSize(width: 1_280, height: 800))
+            resume: product.resume, inputPath: product.audioInputPath, live: live, history: history), size: CGSize(width: 1_280, height: 800))
         try await settle(page)
         observe()
         live.apply(telemetry(load: 0.05))

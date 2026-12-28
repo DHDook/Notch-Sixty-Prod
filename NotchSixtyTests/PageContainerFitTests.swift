@@ -17,7 +17,7 @@ final class PageContainerFitTests: XCTestCase {
         return [
             ("Dashboard", AnyView(ProductionDashboardView(engine: engine))),
             ("Status dashboard", AnyView(ProductionStatusDashboardView(
-                engine: engine, profiles: product.profiles, navigation: ProductionNavigation(), failsafeMessage: nil, resume: product.resume))),
+                engine: engine, profiles: product.profiles, navigation: ProductionNavigation(), failsafeMessage: nil, resume: product.resume, inputPath: product.audioInputPath))),
             ("Meters", AnyView(ProductionMetersView(engine: engine, assistant: product.headroomAssistant, startPlayback: { try await product.startProcessing() }))),
             ("Headphones", AnyView(ProductionHeadphoneWorkspace(
                 engine: engine, profiles: product.profiles, calibration: product.multichannelCalibration))),

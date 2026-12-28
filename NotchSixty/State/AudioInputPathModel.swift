@@ -82,6 +82,19 @@ struct AudioInputPathPresentation: Equatable {
     static let downloadUnavailable = "The download page is not published yet."
 }
 
+/// E36 G57: the Dashboard's display-only Input line (E38 G100: no picker there; Settings has the switch).
+struct DashboardInputPresentation: Equatable {
+    let text: String
+    let help: String
+
+    init(driverInUse: Bool) {
+        text = driverInUse ? "System audio (virtual audio driver)" : "System audio (process tap)"
+        help = driverInUse
+            ? "Notch Sixty hears the audio your apps send to the virtual audio driver, which is the Mac's sound output while the driver is in use."
+            : "Notch Sixty hears the audio your apps send to the selected output."
+    }
+}
+
 /// Drives the "Audio input path" Settings section. The status comes from an injected closure (the read-only driver probe in
 /// production, a fake in tests). With a `coordinator` (E36 S5) the switch goes through `switchingInput`, the default-output
 /// takeover and the lease; without one (S4 tests) it only calls `onSwitch`.
@@ -126,6 +139,12 @@ final class AudioInputPathModel: ObservableObject {
 
     var presentation: AudioInputPathPresentation { AudioInputPathPresentation(status: status) }
     var canOpenDownloadPage: Bool { downloadURL != nil }
+    /// E36 G57: the driver is really carrying the audio, not merely chosen, waiting beside the tap or refused.
+    var driverInUse: Bool {
+        guard selectedPath == .virtualDriver, waitingMessage == nil, case .inUse = status else { return false }
+        return true
+    }
+    var dashboardInput: DashboardInputPresentation { DashboardInputPresentation(driverInUse: driverInUse) }
     /// Every driver-only feature with its availability and "Needs the driver" note (E36 S6a; one registry).
     var unlocks: [DriverUnlockPresentation] { DriverUnlockRegistry.presentation(path: selectedPath, status: status) }
 

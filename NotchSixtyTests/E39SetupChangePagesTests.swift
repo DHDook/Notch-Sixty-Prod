@@ -1050,7 +1050,7 @@ final class E39SetupChangePagesTests: XCTestCase {
         let app = try await app(.activeGroup)
         for width in [1_280.0, 1_920] {
             let hosted = HostedPage(
-                ProductionPlaybackControlsRow(engine: app.engine, profiles: app.profiles), size: CGSize(width: width, height: 400))
+                ProductionPlaybackControlsRow(engine: app.engine, inputPath: .tapOnly(), profiles: app.profiles), size: CGSize(width: width, height: 400))
             func widest(_ view: NSView) -> CGFloat {
                 ([view.convert(view.bounds, to: hosted.hosting).maxX] + view.subviews.map(widest)).max() ?? 0
             }

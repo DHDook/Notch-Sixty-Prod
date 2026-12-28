@@ -686,6 +686,7 @@ struct ProductionRootView: View {
                         engine: engine, profiles: product.profiles, navigation: navigation,
                         failsafeMessage: failsafeText,
                         resume: product.resume,
+                        inputPath: product.audioInputPath,
                         acoustics: AcousticsStatusSource(
                             ambient: product.ambientCompensation, quietZone: product.activeQuietZone,
                             microphone: product.calibration, mimoTreatment: product.mimoTreatment),

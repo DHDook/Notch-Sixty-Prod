@@ -154,6 +154,8 @@ struct ProductionStatusDashboardView: View {
     @ObservedObject var navigation: ProductionNavigation
     var failsafeMessage: String?
     @ObservedObject var resume: ResumeProcessingCoordinator
+    /// E36 G57: handed to the Playback row's Input line; this page does not observe it (E23 G127).
+    let inputPath: AudioInputPathModel
     /// E12 S22: read-only status for Playback Adaptation and Quiet Zone. Nil in tests that do not need it.
     @ObservedObject var acoustics = AcousticsStatusSource()
     /// E23 S7c: the overload step-down; its notice becomes an attention item. Nil in tests that do not need it.
@@ -210,7 +212,7 @@ struct ProductionStatusDashboardView: View {
                 entryCard
                 StereoSignatureVUMeterPanel(engine: engine)
                 if !FeatureFlags().isEnabled(.vuFaceplate) { DashboardLoudnessLine(live: live) }
-                ProductionPlaybackControlsRow(engine: engine, profiles: profiles, rateModel: rateModel)
+                ProductionPlaybackControlsRow(engine: engine, inputPath: inputPath, profiles: profiles, rateModel: rateModel)
                 healthStrip
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: DesignSpacing.l.pt)], spacing: DesignSpacing.l.pt) {
                     ForEach(DashboardModel.cards(inputs)) { card in cardView(card) }

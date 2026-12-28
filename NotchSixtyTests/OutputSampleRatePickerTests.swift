@@ -119,7 +119,7 @@ final class OutputSampleRatePickerTests: XCTestCase {
         let product = ProductController(audioEngine: engine)
         for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {
             let page = HostedPage(
-                ProductionStatusDashboardView(engine: engine, profiles: product.profiles, navigation: ProductionNavigation(), failsafeMessage: nil, resume: product.resume),
+                ProductionStatusDashboardView(engine: engine, profiles: product.profiles, navigation: ProductionNavigation(), failsafeMessage: nil, resume: product.resume, inputPath: product.audioInputPath),
                 size: size)
             XCTAssertLessThanOrEqual(page.hosting.fittingSize.width, size.width + 0.5, "no horizontal growth at \(size.width)")
             for control in page.controls {
