@@ -12,7 +12,7 @@ import Security
 // reset: the reader re-primes on attach, epoch change and underrun).
 
 /// What a session needs to build the ring source. Nil `current` means the process tap, which is the default.
-/// `@unchecked Sendable`: `lock` guards the request, the only state.
+/// `@unchecked Sendable`: `lock` guards the request and the open source, the only state.
 final class DriverCaptureSelection: @unchecked Sendable {
     struct Request {
         var plugIn: AudioObjectID
@@ -22,12 +22,17 @@ final class DriverCaptureSelection: @unchecked Sendable {
         var scheduler: any LeaseScheduler = DispatchLeaseScheduler()
         /// The rates the DAC offers; the default reads Core Audio.
         var dacRates: (AudioDeviceID, Double) -> [Double] = DriverCaptureAttachment.availableRates
+        /// Whether automatic rate following is on, read at each open (a session rebuild reuses the request).
+        var followsPlayerRate: () -> Bool = { false }
+        /// Told of each source that opens, so a later switch of rate following reaches it.
+        var didOpen: (VirtualDeviceCaptureSource) -> Void = { _ in }
     }
 
     static let shared = DriverCaptureSelection()
 
     private let lock = NSLock()
     private var request: Request?
+    private weak var openSource: VirtualDeviceCaptureSource?
 
     var current: Request? {
         lock.lock(); defer { lock.unlock() }
@@ -37,6 +42,19 @@ final class DriverCaptureSelection: @unchecked Sendable {
     func set(_ request: Request?) {
         lock.lock(); defer { lock.unlock() }
         self.request = request
+    }
+
+    func opened(_ source: VirtualDeviceCaptureSource) {
+        lock.lock(); defer { lock.unlock() }
+        openSource = source
+    }
+
+    /// Automatic rate following was switched: the open session's source, if any, rewrites the driver's rate list.
+    func setFollowsPlayerRate(_ follows: Bool) {
+        lock.lock()
+        let source = openSource
+        lock.unlock()
+        source?.setFollowsPlayerRate(follows)
     }
 }
 
@@ -153,7 +171,7 @@ final class DriverCaptureAttachment {
         self.outputClientData = UnsafeMutableRawPointer(pump)
     }
 
-    /// Maps the ring, pins the driver to the DAC's rate and layout, and starts steering. `clientData`, `captureProc` and
+    /// Maps the ring, moves the driver to the DAC's rate and layout, and starts steering. `clientData`, `captureProc` and
     /// `outputProc` are the session's own bridge and IOProcs.
     static func open(
         _ request: DriverCaptureSelection.Request, outputUID: String, outputDeviceID: AudioDeviceID, dacRate: Double,
@@ -167,7 +185,8 @@ final class DriverCaptureAttachment {
         let callbackFrames = Swift.max(maxCallbackFrames, 64)
         let configuration = VirtualDeviceCaptureSource.Configuration(
             outputUID: outputUID, dacRate: dacRate, dacRates: request.dacRates(outputDeviceID, dacRate), layout: layout,
-            maxCallbackFrames: callbackFrames, appGroupID: request.appGroupID, plugIn: request.plugIn)
+            maxCallbackFrames: callbackFrames, appGroupID: request.appGroupID, plugIn: request.plugIn,
+            followsPlayerRate: request.followsPlayerRate())
         do {
             try source.open(configuration, clientData: clientData, captureProc: captureProc, outputProc: outputProc)
         } catch {
@@ -175,6 +194,7 @@ final class DriverCaptureAttachment {
         }
         guard let pump = source.pump else { throw DriverCaptureError.open("no pump") }
         source.startSteering(scheduler: request.scheduler)
+        request.didOpen(source)
         return DriverCaptureAttachment(
             source: source, layout: layout, pump: pump,
             primeFrames: VirtualDeviceCaptureSource.primeFrames(maxCallbackFrames: callbackFrames))

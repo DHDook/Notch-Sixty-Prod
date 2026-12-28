@@ -15,7 +15,11 @@
 //   only after the gain has slewed to zero, so Start (the bridge fading in) and a volume change never click. The routes are
 //   a fixed array set before IO starts. A callback larger than `maxFrames` (never expected: the session passes the DAC
 //   buffer size) forwards chunk by chunk without the bridge for that callback.
-//   Reset: the reader re-primes on attach, epoch change and underrun; Destroy frees the scratch.
+//   Rate check: a ring whose header rate is not the DAC's (a player moved the driver and the DAC has not followed yet) is
+//   read as silence, never played at the wrong speed. The callback loads the header's rate and write position atomically,
+//   and holds the reader at the live edge and not running, so it re-primes when the rates agree and the control plane sees
+//   no running reads to steer on. `ringRate` is set before IO starts.
+//   Reset: the reader re-primes on attach, epoch change, underrun and after a rate mismatch; Destroy frees the scratch.
 #include "N60VirtualRingPump.h"
 
 #include "n60/vd_forward.h"
@@ -59,6 +63,7 @@ struct N60VirtualRingPump {
     float *scratch;
     uint32_t maxFrames;
     uint32_t channels;
+    uint32_t ringRate;            /* the DAC's rate in Hz, 0 until configured; set before IO starts */
     _Atomic float forwardTarget;  /* < 0: not forwarding */
     n60_vd_forward forward;       /* DAC callback only */
     _Atomic float forwardApplied; /* mirror of forward.gain for the control thread */
@@ -116,7 +121,10 @@ void N60VirtualRingPumpDestroy(N60VirtualRingPump *pump) {
 void N60VirtualRingPumpConfigureForward(N60VirtualRingPump *pump, double sampleRate) {
     if (pump == NULL) return;
     const float step = n60_vd_forward_step_per_frame(sampleRate);
-    if (step > 0.0f) pump->forwardStep = step;
+    if (step > 0.0f) {  // a finite, positive rate
+        pump->forwardStep = step;
+        pump->ringRate = (uint32_t)(sampleRate + 0.5);
+    }
 }
 
 void N60VirtualRingPumpSetForwardGain(N60VirtualRingPump *pump, float gain) {
@@ -144,6 +152,20 @@ uint32_t N60VirtualRingPumpForwardRouteCount(const N60VirtualRingPump *pump) {
     return pump == NULL ? 0u : atomic_load_explicit((_Atomic uint32_t *)&pump->forwardRouteCount, memory_order_acquire);
 }
 
+/* Fills `frames` of the scratch from the ring, or with silence while the ring runs at another rate than the DAC. */
+static void readRing(N60VirtualRingPump *pump, uint32_t frames) {
+    const n60_vd_ring_header *header = (const n60_vd_ring_header *)pump->reader.base;
+    const uint32_t rate = atomic_load_explicit((const _Atomic uint32_t *)&header->sampleRate, memory_order_relaxed);
+    if (pump->ringRate == 0u || rate == pump->ringRate) {
+        n60_vd_ring_read(&pump->reader, pump->scratch, frames, pump->channels);
+        return;
+    }
+    pump->reader.running = 0u;
+    pump->reader.readPos = atomic_load_explicit((const _Atomic uint64_t *)&header->writeFrames, memory_order_acquire);
+    atomic_store_explicit((_Atomic uint32_t *)&pump->reader.fillFrames, 0u, memory_order_relaxed);
+    memset(pump->scratch, 0, (size_t)frames * pump->channels * sizeof(float));
+}
+
 /* One callback in forward mode. The bridge runs first on the real buffers (its output is under the processing-off hold and
  * is overwritten), then the ring block it was fed is routed to the output at the slewed gain. */
 static void forwardCallback(
@@ -164,7 +186,7 @@ static void forwardCallback(
         uint32_t done = 0;
         while (done < frames) {
             const uint32_t chunk = (frames - done) < pump->maxFrames ? (frames - done) : pump->maxFrames;
-            n60_vd_ring_read(&pump->reader, pump->scratch, chunk, pump->channels);
+            readRing(pump, chunk);
             n60_vd_forward_mix_routed(&pump->forward, target, pump->forwardStep, pump->scratch, pump->channels,
                                       pump->forwardRoutes, routeCount, buffers, out->mNumberBuffers, done, chunk);
             done += chunk;
@@ -177,7 +199,7 @@ N60_RT_NONBLOCKING_C void N60VirtualRingPumpProcess(N60VirtualRingPump *pump, ui
     if (pump == NULL) return;
     while (frames > 0) {
         const uint32_t chunk = frames < pump->maxFrames ? frames : pump->maxFrames;
-        n60_vd_ring_read(&pump->reader, pump->scratch, chunk, pump->channels);
+        readRing(pump, chunk);
         AudioBufferList list;
         list.mNumberBuffers = 1;
         list.mBuffers[0].mNumberChannels = pump->channels;

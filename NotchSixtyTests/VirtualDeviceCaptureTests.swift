@@ -93,11 +93,155 @@ final class VirtualDeviceCaptureTests: XCTestCase {
         XCTAssertEqual(source.captureDeviceID, AudioDeviceID(kAudioObjectUnknown), "no input stream, no capture device")
         let rates = plugIn.writes.first { $0.selector == N60_VD_PROP_DAC_RATES }!.data
         let decoded = rates.withUnsafeBytes { Array($0.bindMemory(to: Double.self)) }
-        XCTAssertEqual(decoded, Self.rates, "ascending and de-duplicated, the DAC's own rate included")
+        XCTAssertEqual(decoded, [384_000], "rate following is off: only the DAC's rate is offered")
         let layout = plugIn.writes.first { $0.selector == N60_VD_PROP_LAYOUT }!.data
         XCTAssertEqual(layout.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }, N60_VD_LAYOUT_7_1_4)
         XCTAssertThrowsError(try source.open(configuration(), bridge: bridge)) {
             XCTAssertEqual($0 as? VirtualDeviceCaptureSource.OpenError, .alreadyOpen)
+        }
+    }
+
+    /// Moves its rate as the real driver does: it keeps the current one while that is in the written list, and otherwise
+    /// takes the nearest. A fresh driver runs at 48 kHz and offers the standard rates.
+    final class RateDriver: DriverPluginAccess {
+        var rate = 48_000.0
+        var offered = VirtualDeviceCaptureTests.rates
+        func pluginObject(forBundleID bundleID: String) -> AudioObjectID? { 77 }
+        func readUInt32(object: AudioObjectID, selector: UInt32) -> (status: OSStatus, value: UInt32) { (noErr, N60_VD_PROTOCOL_VERSION) }
+        func writeData(object: AudioObjectID, selector: UInt32, data: Data) -> OSStatus {
+            guard selector == N60_VD_PROP_DAC_RATES else { return noErr }
+            offered = stride(from: 0, to: data.count, by: 8).map { offset in
+                data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: Double.self) }
+            }
+            if !offered.contains(rate) { rate = offered.min { abs($0 - rate) < abs($1 - rate) }! }
+            return noErr
+        }
+    }
+
+    func testAFreshDriverMovesToTheDACRateAtEveryRate() throws {
+        let bridge = N60RealtimeAudioBridgeCreate(4096)!
+        defer { N60RealtimeAudioBridgeDestroy(bridge) }
+        for rate in Self.rates {
+            for follows in [false, true] {
+                let driver = RateDriver()
+                let source = VirtualDeviceCaptureSource(mapper: FakeMapper(ring: MemoryRing(channels: 2, rate: rate)), access: driver)
+                defer { source.close() }
+                var chosen = configuration(rate: rate)
+                chosen.followsPlayerRate = follows
+                try source.open(chosen, bridge: bridge)
+                XCTAssertEqual(driver.rate, rate, "following \(follows)")
+                XCTAssertEqual(driver.offered, follows ? Self.rates : [rate], "\(rate) Hz, following \(follows)")
+            }
+        }
+    }
+
+    /// The switch in Settings reaches the open session: the model, the engine switcher, the selection, the source.
+    @MainActor
+    func testTogglingRateFollowingWhileOpenRewritesTheList() throws {
+        final class Store: RateFollowingStore { var isEnabled = false }
+        let driver = RateDriver()
+        let selection = DriverCaptureSelection()
+        let switcher = DriverEngineSwitcher(selection: selection, request: {
+            DriverCaptureSelection.Request(
+                plugIn: 77, appGroupID: "ABCDE12345.group.n60vd", access: driver,
+                mapper: FakeMapper(ring: MemoryRing(channels: 2, rate: 96_000)), scheduler: QuietScheduler(),
+                dacRates: { _, _ in Self.rates })
+        })
+        switcher.hooks.applySource(.virtualDriver)
+        var token = 0
+        let proc: AudioDeviceIOProc = { _, _, _, _, _, _, _ in noErr }
+        let attachment = try DriverCaptureAttachment.open(
+            try XCTUnwrap(selection.current), outputUID: "dac", outputDeviceID: 5, dacRate: 96_000, maxCallbackFrames: 512,
+            channelCount: 2, clientData: &token, captureProc: proc, outputProc: proc)
+        defer { attachment.close() }
+        XCTAssertEqual(driver.offered, [96_000])
+        let model = AudioInputPathModel(probe: { .inUse(version: 1) }, downloadURL: nil, openURL: { _ in })
+        model.engineSwitcher = switcher
+        model.rateFollower = DriverRateFollower(store: Store(), ports: DriverRatePorts(
+            playerRate: { driver.rate }, dacRate: { 96_000 }, dacRates: { Self.rates }, setDACRate: { _ in false }))
+        model.setRateFollowing(true)
+        XCTAssertEqual(driver.offered, Self.rates)
+        XCTAssertEqual(driver.rate, 96_000, "the longer list does not move the driver")
+        driver.rate = 44_100  // a player picks another rate
+        model.setRateFollowing(false)
+        XCTAssertEqual(driver.offered, [96_000])
+        XCTAssertEqual(driver.rate, 96_000, "the driver is brought back to the DAC")
+
+        // Following on, and the DAC refuses the player's rate: the driver goes back to the DAC's, following stays on.
+        model.select(.virtualDriver)
+        model.setRateFollowing(true)
+        driver.rate = 44_100
+        model.refresh(); model.refresh()
+        XCTAssertEqual(driver.rate, 96_000, "not left apart from the DAC")
+        XCTAssertEqual(driver.offered, Self.rates)
+    }
+
+    private final class QuietScheduler: LeaseScheduler {
+        final class Timer: LeaseTimer { func cancel() {} }
+        func schedule(everyMs interval: UInt32, _ handler: @escaping @Sendable () -> Void) -> any LeaseTimer { Timer() }
+    }
+
+    /// Records what the session's capture proc is handed. Plain statics: the callback is a C function pointer.
+    private enum Heard {
+        nonisolated(unsafe) static var samples: [Float] = []
+    }
+
+    /// While a player holds the driver at another rate than the DAC's, the DAC gets silence, nothing steers, and when the
+    /// rates agree again the reader primes afresh, with none of the audio written at the wrong rate.
+    func testARingAtAnotherRateIsSilenceThenACleanRestart() throws {
+        let capture: AudioDeviceIOProc = { _, _, input, _, _, _, _ in
+            let buffer = input.pointee.mBuffers
+            let samples = buffer.mData!.assumingMemoryBound(to: Float.self)
+            Heard.samples.append(contentsOf: UnsafeBufferPointer(start: samples, count: Int(buffer.mDataByteSize) / 4))
+            return noErr
+        }
+        for rate in Self.rates {
+            let other = rate == 48_000 ? 44_100.0 : 48_000.0
+            let ring = MemoryRing(channels: 2, rate: rate)
+            let plugIn = FakePlugIn()
+            let source = VirtualDeviceCaptureSource(mapper: FakeMapper(ring: ring), access: plugIn)
+            var token = 0
+            try source.open(configuration(rate: rate), clientData: &token, captureProc: capture, outputProc: capture)
+            defer { source.close() }
+            let pump = try XCTUnwrap(source.pump)
+            func run(blocks: Int, value: Float) {
+                for _ in 0..<blocks {
+                    ring.write(frames: 512, channels: 2, value: value)
+                    N60VirtualRingPumpProcess(pump, 512)
+                }
+            }
+            func restart(at rate: Double) {
+                XCTAssertEqual(n60_vd_ring_writer_init(ring.storage, ring.bytes, 2, UInt32(rate)), N60_VD_OK)
+            }
+
+            Heard.samples = []
+            ring.write(frames: 1024, channels: 2, value: 0.25)  // the cushion, so the fill after each read is the target
+            run(blocks: 8, value: 0.25)
+            XCTAssertEqual(Heard.samples.last, 0.25, "\(rate) Hz plays")
+            XCTAssertNotNil(source.steerOnce(dt: 0.25))
+
+            restart(at: other)
+            Heard.samples = []
+            run(blocks: 200, value: 0.5)
+            XCTAssertEqual(Heard.samples.count, 200 * 512 * 2, "the bridge still gets full blocks")
+            XCTAssertTrue(Heard.samples.allSatisfy { $0 == 0 }, "\(other) Hz ring on a \(rate) Hz DAC")
+            XCTAssertEqual(source.counters?.underrunFrames, 0)
+            XCTAssertEqual(source.counters?.fillFrames, 0)
+            XCTAssertNil(source.steerOnce(dt: 0.25), "nothing to steer on")
+
+            // The rates agree again in the same ring (no restart): the backlog written meanwhile is not played.
+            UnsafeMutableRawPointer(ring.storage).storeBytes(
+                of: UInt32(rate), toByteOffset: MemoryLayout.offset(of: \n60_vd_ring_header.sampleRate)!, as: UInt32.self)
+            Heard.samples = []
+            run(blocks: 1, value: 0.25)
+            ring.write(frames: 1024, channels: 2, value: 0.25)
+            run(blocks: 8, value: 0.25)
+            XCTAssertEqual(Heard.samples.first, 0, "primes afresh")
+            XCTAssertEqual(Heard.samples.last, 0.25)
+            XCTAssertFalse(Heard.samples.contains(0.5), "\(rate) Hz: no audio from the other rate")
+            XCTAssertEqual(source.counters?.underrunFrames, 512, "one priming block, no more")
+            XCTAssertEqual(source.counters?.droppedFrames, 0)
+            XCTAssertEqual(try XCTUnwrap(source.steerOnce(dt: 0.25)), 1, accuracy: 2e-4, "\(rate) Hz: no windup")
         }
     }
 

@@ -47,7 +47,10 @@ The bytes inside the CFData. Native-endian, one property call per value; `N60Vir
 - `n6cs` clock scalar: float64, the factor the driver multiplies its clock by. 1.0 nominal, always within 1 +- 0.001
   (`N60_VD_CLOCK_SCALAR_MAX_PPM`). The app writes it every 250 ms with the lease while the driver path is on.
 - `n6dr` DAC rates: float64 array, 1 to 32 entries, ascending, Hz. The rates the driver offers; the app writes the DAC's
-  rates up to 384 kHz, and a one-entry list pins the device to one rate.
+  rates up to 384 kHz, and a one-entry list pins the device to one rate. The driver keeps its current rate while that
+  rate is in the list and otherwise moves to the nearest one, so a longer list does not move it: the app always writes the
+  DAC's rate alone first, and leaves the longer list only while automatic rate following is on. The ring header's rate is
+  restarted by the driver at StartIO; the app plays a ring at another rate than the DAC's as silence.
 - `n6ly` layout: uint32 code, `N60_VD_LAYOUT_STEREO` (1, 2 channels), `_5_1` (2, 6), `_7_1` (3, 8), `_5_1_4` (4, 10),
   `_7_1_4` (5, 12).
 - Ring channel order, as the driver writes it (driver repository `core/include/n60vd/channel_order.hpp`, X2; checked by `testAppLabelsMatchTheDriversChannelOrderTable`). Core Audio channel labels by ring index: stereo 1, 2 (L, R); 5.1 adds 3, 4, 5, 6 (C, LFE, Ls, Rs); 7.1 adds 33, 34 (Lrs, Rrs); 5.1.4 is 5.1 then 13, 15, 52, 54 (Ltf, Rtf, Ltr, Rtr); 7.1.4 is 7.1 then 13, 15, 52, 54. Earlier wording (S3b, the driver must write it): L, R, C, LFE, Ls, Rs, then 7.1 adds Lrs, Rrs; 5.1.4 adds Ltf, Rtf, Ltr, Rtr after Rs; 7.1.4 is 7.1 then Ltf, Rtf, Ltr, Rtr. The app labels the ring's channels in this order (`VirtualDeviceLayout.channelLabels`).

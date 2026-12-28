@@ -134,12 +134,17 @@ final class AudioInputPathModel: ObservableObject {
     func setRateFollowing(_ enabled: Bool) {
         rateFollower?.isEnabled = enabled
         rateFollowingEnabled = rateFollower?.isEnabled ?? false
+        engineSwitcher?.setFollowsPlayerRate(rateFollowingEnabled)
     }
 
     func refresh() {
         refreshStatusAndPath()
         // After the status and path are current, so a driver that just went away stops following at once.
-        rateFollower?.tick(driverInUse: rateFollowingAvailable)
+        // A DAC that refuses the player's rate leaves the two apart, which plays as silence: bring the driver back.
+        if case .failed? = rateFollower?.tick(driverInUse: rateFollowingAvailable) {
+            engineSwitcher?.setFollowsPlayerRate(false)
+            engineSwitcher?.setFollowsPlayerRate(rateFollowingEnabled)
+        }
     }
 
     private func refreshStatusAndPath() {
@@ -207,7 +212,9 @@ final class AudioInputPathModel: ObservableObject {
             lease: DriverLeaseWriter(access: access))
         let switcher = DriverEngineSwitcher(request: {
             guard let plugIn = driver.plugIn, let group = DriverCaptureAttachment.appGroupID() else { return nil }
-            return DriverCaptureSelection.Request(plugIn: plugIn, appGroupID: group, access: access)
+            return DriverCaptureSelection.Request(
+                plugIn: plugIn, appGroupID: group, access: access,
+                followsPlayerRate: { UserDefaultsRateFollowingStore().isEnabled })
         })
         let coordinator = DriverInputCoordinator(
             driver: driver, output: CoreAudioSystemOutputController(), store: UserDefaultsPreviousOutputStore(),

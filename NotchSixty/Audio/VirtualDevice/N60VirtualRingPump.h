@@ -35,7 +35,8 @@ N60VirtualRingPump * _Nullable N60VirtualRingPumpCreateWithProcs(
     uint32_t channels, const void * _Nonnull ringBase, size_t ringBytes, uint32_t primeFrames, uint32_t maxFrames);
 void N60VirtualRingPumpDestroy(N60VirtualRingPump * _Nullable pump);
 
-/// Control plane (E36 S8). The DAC rate the forward gain slews at (20 ms for a full-scale change); call before IO starts.
+/// Control plane. The DAC's rate; call before IO starts. The forward gain slews at it (E36 S8: 20 ms for a full-scale
+/// change), and a ring whose header carries another rate is read as silence until the two agree.
 void N60VirtualRingPumpConfigureForward(N60VirtualRingPump * _Nullable pump, double sampleRate);
 /// Control plane (E36 S8b, G30). Where the forward writes: the session's output channel map as routes (n60/vd_forward.h).
 /// Call before IO starts; Create sets the stereo default (front pair to channels 0 and 1). Zero routes forward silence.
@@ -50,7 +51,7 @@ void N60VirtualRingPumpSetForwardGain(N60VirtualRingPump * _Nullable pump, float
 float N60VirtualRingPumpForwardGain(const N60VirtualRingPump * _Nullable pump);
 
 /// Realtime. Reads `frames` from the ring and hands them to N60CaptureIOProc exactly as the tap's capture IOProc would.
-/// Silence while the ring primes or after an underrun, so the bridge always receives a full block.
+/// Silence while the ring primes, after an underrun or while its rate is not the DAC's, so the bridge always receives a full block.
 N60_RT_NONBLOCKING_C void N60VirtualRingPumpProcess(N60VirtualRingPump * _Nonnull pump, uint32_t frames);
 
 /// The DAC's IOProc for the driver path: pumps the ring into the bridge, then runs N60OutputIOProc on the same buffers.

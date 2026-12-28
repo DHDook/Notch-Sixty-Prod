@@ -57,6 +57,9 @@ final class DriverEngineSwitcher {
     /// The same engine as the rate-following port (E36 S6b), when it offers one.
     var rateFollowingEngine: (any RateFollowingEngine)? { engine as? any RateFollowingEngine }
 
+    /// The open driver session offers players every DAC rate, or only the current one.
+    func setFollowsPlayerRate(_ follows: Bool) { selection.setFollowsPlayerRate(follows) }
+
     var hooks: InputSwitchHooks {
         InputSwitchHooks(
             fadeOut: { [weak self] in self?.fadeOut() },
@@ -77,12 +80,13 @@ final class DriverEngineSwitcher {
         switch path {
         case .processTap: selection.set(nil)
         case .virtualDriver:
-            guard let built = request() else {
+            guard var built = request() else {
                 selection.set(nil)
                 failure = "The virtual audio driver is not ready (no app group or driver object)."
                 if wasRunning { retry = .afterFade }
                 return
             }
+            built.didOpen = { [selection] source in selection.opened(source) }
             selection.set(built)
         }
         guard let engine else { return }

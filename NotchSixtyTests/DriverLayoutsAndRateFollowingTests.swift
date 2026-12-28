@@ -207,6 +207,43 @@ final class DriverLayoutsAndRateFollowingTests: XCTestCase {
         XCTAssertEqual(follower.tick(driverInUse: true), .noPlayerRate)
     }
 
+    /// The DAC is moved (Dashboard picker) while the virtual device still reads the old rate: the follower must not move it
+    /// back, and a later choice by the player is still followed.
+    func testADACChangeIsNotUndoneByAStalePlayerRate() {
+        for rate in Self.rates {
+            let old = rate == 48_000 ? 44_100.0 : 48_000.0
+            let world = World()
+            world.player = old
+            world.dac = old
+            let follower = DriverRateFollower(store: MemoryStore(), ports: world.ports)
+            follower.isEnabled = true
+            XCTAssertEqual(follower.tick(driverInUse: true), .alreadyAtTarget)
+            world.dac = rate
+            XCTAssertEqual(follower.tick(driverInUse: true), .settling(old), "\(rate) picked, player rate stale")
+            world.player = rate  // the session reopens and puts the driver on the DAC's rate
+            XCTAssertEqual(follower.tick(driverInUse: true), .alreadyAtTarget)
+            XCTAssertTrue(world.writes.isEmpty, "\(rate) Hz")
+            world.player = old
+            XCTAssertEqual(follower.tick(driverInUse: true), .settling(old))
+            XCTAssertEqual(follower.tick(driverInUse: true), .changed(old))
+            XCTAssertEqual(world.writes, [old])
+        }
+    }
+
+    final class SessionEngine: RateFollowingEngine {
+        var rateFollowingOutputDeviceID: AudioDeviceID? { nil }
+        var rateFollowingSessionActive = false
+    }
+
+    /// With no session open the virtual device's rate is whatever it was left at (a fresh driver: 48 kHz), not a choice.
+    func testThePlayerRateIsReadOnlyWhileASessionIsOpen() {
+        let engine = SessionEngine()
+        let ports = DriverRateFollowingSystem.ports(engine: { engine }, virtualRate: { 48_000 })
+        XCTAssertNil(ports.playerRate())
+        engine.rateFollowingSessionActive = true
+        XCTAssertEqual(ports.playerRate(), 48_000)
+    }
+
     func testModelFollowsOnlyWhileTheDriverIsInUse() {
         let world = World()
         world.player = 96_000

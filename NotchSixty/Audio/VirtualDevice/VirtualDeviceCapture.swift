@@ -6,7 +6,9 @@ import Foundation
 // indicator and asks for no microphone permission. Everything in this file is control plane: it maps, attaches, writes the
 // protocol properties and steers the clock on a timer. The realtime part is `N60VirtualRingPump` and `n60/vd_ring.h`.
 //
-// Rates: the source follows the DAC's rate (any, to 384 kHz); the driver is told the DAC's rates and runs at its rate.
+// Rates: the source follows the DAC's rate (any, to 384 kHz). The driver keeps its rate while that rate is in the list it is
+// given, so open first writes the DAC's rate alone (which moves it there), and offers the DAC's other rates only while
+// automatic rate following is on. A ring at another rate than the DAC's plays as silence (N60VirtualRingPump).
 // Channels: the ring carries the layout's channels; the stereo bridge takes the first two (surround folding is S6b).
 // Reset: `close()` stops steering, destroys the pump, then unmaps, in that order.
 
@@ -121,7 +123,7 @@ final class VirtualDeviceCaptureSource: CaptureSource, @unchecked Sendable {
 
     struct Configuration {
         var outputUID: String
-        /// The DAC's current rate and every rate it offers (the driver is told both, ascending).
+        /// The DAC's current rate and every rate it offers (`offeredRates` is what the driver is left with).
         var dacRate: Double
         var dacRates: [Double]
         var layout: VirtualDeviceLayout = .stereo
@@ -129,6 +131,14 @@ final class VirtualDeviceCaptureSource: CaptureSource, @unchecked Sendable {
         var maxCallbackFrames: UInt32 = 4096
         var appGroupID: String
         var plugIn: AudioObjectID
+        /// Automatic rate following: on offers players every DAC rate, off only the DAC's current one.
+        var followsPlayerRate = false
+
+        /// The list the driver is left with. Rates above the supported maximum are not offered.
+        var offeredRates: [Double] {
+            guard followsPlayerRate else { return [dacRate] }
+            return dacRates.filter { $0 <= RateCapacity.supportedMaximumSampleRate } + [dacRate]
+        }
     }
 
     private let mapper: any VirtualRingMapper
@@ -143,6 +153,7 @@ final class VirtualDeviceCaptureSource: CaptureSource, @unchecked Sendable {
     private var openPump: OpaquePointer?
     private var clockScalar = 1.0
     private var clockScalarStatus: OSStatus = noErr
+    private var openConfiguration: Configuration?
 
     /// The ring reader while the source is open (the IOProc's client data). It lives until `close`.
     var pump: OpaquePointer? { lock.lock(); defer { lock.unlock() }; return openPump }
@@ -166,7 +177,7 @@ final class VirtualDeviceCaptureSource: CaptureSource, @unchecked Sendable {
         return openPump != nil
     }
 
-    /// Maps the ring, pins the driver to the DAC's rate and layout, and attaches the reader to the bridge. The IOProc to
+    /// Maps the ring, moves the driver to the DAC's rate and layout, and attaches the reader to the bridge. The IOProc to
     /// register on the DAC is `N60VirtualRingOutputIOProc` with `pump` as its client data.
     func open(_ configuration: Configuration, bridge: OpaquePointer) throws {
         try open(configuration, clientData: UnsafeMutableRawPointer(bridge), captureProc: N60CaptureIOProc, outputProc: N60OutputIOProc,
@@ -182,12 +193,13 @@ final class VirtualDeviceCaptureSource: CaptureSource, @unchecked Sendable {
         guard !VirtualDeviceOutputGuard.refuses(outputUID: configuration.outputUID) else { throw OpenError.outputIsVirtualDevice }
         guard let name = VirtualRingNaming.shmName(appGroupID: configuration.appGroupID) else { throw OpenError.ringNameInvalid }
 
-        // Rate pinning: the driver follows the DAC, so tell it the DAC's rates first, with its own rate included.
-        let rates = configuration.dacRates + [configuration.dacRate]
-        for status in [control.writeDACRates(plugIn: configuration.plugIn, rates),
-                       control.writeLayout(plugIn: configuration.plugIn, configuration.layout)] where status != noErr {
-            throw OpenError.controlFailed(status)
+        // The driver changes rate only when its own is not in the list: the DAC's rate alone first, then what stays offered.
+        var status = control.writeDACRates(plugIn: configuration.plugIn, [configuration.dacRate])
+        if status == noErr, configuration.followsPlayerRate {
+            status = control.writeDACRates(plugIn: configuration.plugIn, configuration.offeredRates)
         }
+        if status == noErr { status = control.writeLayout(plugIn: configuration.plugIn, configuration.layout) }
+        guard status == noErr else { throw OpenError.controlFailed(status) }
 
         let mapped: any VirtualRingMapping
         switch mapper.map(name: name) {
@@ -203,11 +215,21 @@ final class VirtualDeviceCaptureSource: CaptureSource, @unchecked Sendable {
         mapping = mapped
         openPump = created
         plugIn = configuration.plugIn
+        openConfiguration = configuration
         N60VirtualRingPumpConfigureForward(created, configuration.dacRate)
         n60_vd_steer_init(&steer, configuration.dacRate, prime)
         previousSum = 0
         previousSamples = 0
         clockScalar = 1.0
+    }
+
+    /// The automatic-rate-following switch moved while the source is open: offer every DAC rate, or only the current one
+    /// (which also brings a driver a player had moved back to the DAC's rate). Control plane; no effect when closed.
+    func setFollowsPlayerRate(_ follows: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        guard openPump != nil, var configuration = openConfiguration, configuration.followsPlayerRate != follows else { return }
+        configuration.followsPlayerRate = follows
+        if control.writeDACRates(plugIn: configuration.plugIn, configuration.offeredRates) == noErr { openConfiguration = configuration }
     }
 
     /// One steering step: mean fill since the last step in, the clock scalar out and written to the driver. Control plane.
@@ -268,6 +290,7 @@ final class VirtualDeviceCaptureSource: CaptureSource, @unchecked Sendable {
         steerTimer = nil
         let oldPump = openPump
         openPump = nil
+        openConfiguration = nil
         let driver = plugIn
         let oldMapping = mapping
         mapping = nil

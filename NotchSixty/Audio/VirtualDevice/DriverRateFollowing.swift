@@ -69,6 +69,7 @@ final class DriverRateFollower {
     private let ports: DriverRatePorts
     private var pending: Double?
     private var lastHandledPlayerRate: Double?
+    private var lastDACRate: Double?
     private(set) var lastOutcome: Outcome = .disabled
 
     init(store: any RateFollowingStore, ports: DriverRatePorts) {
@@ -84,7 +85,7 @@ final class DriverRateFollower {
         }
     }
 
-    func reset() { pending = nil; lastHandledPlayerRate = nil }
+    func reset() { pending = nil; lastHandledPlayerRate = nil; lastDACRate = nil }
 
     @discardableResult
     func tick(driverInUse: Bool) -> Outcome {
@@ -96,13 +97,26 @@ final class DriverRateFollower {
         guard store.isEnabled else { return .disabled }
         guard driverInUse else { reset(); return .inactive }
         guard let player = ports.playerRate(), player > 0 else { return .noPlayerRate }
+        let dac = ports.dacRate()
+        let dacMoved = dac.flatMap { now in lastDACRate.map { abs(now - $0) >= DriverRateFollowPolicy.tolerance } } ?? false
+        lastDACRate = dac ?? lastDACRate
+        // The DAC's rate changed since the last poll (the Dashboard picker, another app, or this follower). The player rate
+        // just read may predate it, so nothing acted on or seen before counts: a difference has to settle again.
+        if dacMoved {
+            pending = nil
+            lastHandledPlayerRate = nil
+            guard let dac, let target = DriverRateFollowPolicy.target(playerRate: player, dacRates: ports.dacRates()),
+                  abs(dac - target) < DriverRateFollowPolicy.tolerance else { return .settling(player) }
+            lastHandledPlayerRate = player
+            return .alreadyAtTarget
+        }
         // A rate already acted on is not retried every poll; a new player rate is.
         if let handled = lastHandledPlayerRate, abs(handled - player) < DriverRateFollowPolicy.tolerance { return lastOutcome }
         guard let target = DriverRateFollowPolicy.target(playerRate: player, dacRates: ports.dacRates()) else {
             lastHandledPlayerRate = player
             return .unsupported(playerRate: player)
         }
-        if let dac = ports.dacRate(), abs(dac - target) < DriverRateFollowPolicy.tolerance {
+        if let dac, abs(dac - target) < DriverRateFollowPolicy.tolerance {
             lastHandledPlayerRate = player
             return .alreadyAtTarget
         }
@@ -120,11 +134,15 @@ final class DriverRateFollower {
 @MainActor
 protocol RateFollowingEngine: AnyObject {
     var rateFollowingOutputDeviceID: AudioDeviceID? { get }
+    /// Whether a session is open. With none, the virtual device's rate is not a player's choice worth moving the DAC for
+    /// (a fresh driver reads 48 kHz), and the next open puts the driver on the DAC's rate anyway.
+    var rateFollowingSessionActive: Bool { get }
 }
 
 @MainActor
 extension AudioIOEngine: RateFollowingEngine {
     var rateFollowingOutputDeviceID: AudioDeviceID? { selectedOutputDevice?.deviceID }
+    var rateFollowingSessionActive: Bool { transportActive }
 }
 
 enum DriverRateFollowingSystem {
@@ -143,9 +161,12 @@ enum DriverRateFollowingSystem {
     }
 
     @MainActor
-    static func ports(engine: @escaping () -> (any RateFollowingEngine)?) -> DriverRatePorts {
+    static func ports(
+        engine: @escaping () -> (any RateFollowingEngine)?,
+        virtualRate: @escaping () -> Double? = { virtualDevice().flatMap(NominalSampleRateWriter.read) }
+    ) -> DriverRatePorts {
         DriverRatePorts(
-            playerRate: { virtualDevice().flatMap(NominalSampleRateWriter.read) },
+            playerRate: { engine()?.rateFollowingSessionActive == true ? virtualRate() : nil },
             dacRate: { engine()?.rateFollowingOutputDeviceID.flatMap(NominalSampleRateWriter.read) },
             dacRates: {
                 guard let dac = engine()?.rateFollowingOutputDeviceID else { return [] }
