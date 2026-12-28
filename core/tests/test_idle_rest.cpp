@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <thread>
 #include <vector>
@@ -303,13 +304,37 @@ void wakeCost(double rate) {
 
 }  // namespace
 
-// argv[1] (optional): only cases whose name contains it.
+// No arguments: every case at every rate, then the wake cost. ctest splits the same work into entries (core/CMakeLists.txt):
+//   cases <first> <last> <firstRate> <lastRate>   those cases (last -1: to the end) at those indices of kRates
+//   wake                                          the wake cost alone
 int main(int argc, char **argv) {
-    for (const Case &c : cases()) {
-        if (argc > 1 && std::strstr(c.name, argv[1]) == nullptr) continue;
-        Result results[std::size(kRates)];
+    const std::vector<Case> all = cases();
+    long first = 0, last = -1, rateFirst = 0, rateLast = static_cast<long>(std::size(kRates)) - 1;
+    bool wake = true;
+    const bool wakeOnly = argc == 2 && std::strcmp(argv[1], "wake") == 0;
+    if (argc == 6 && std::strcmp(argv[1], "cases") == 0) {
+        first = std::strtol(argv[2], nullptr, 10);
+        last = std::strtol(argv[3], nullptr, 10);
+        rateFirst = std::strtol(argv[4], nullptr, 10);
+        rateLast = std::strtol(argv[5], nullptr, 10);
+        wake = false;
+    } else if (argc != 1 && !wakeOnly) {
+        std::fprintf(stderr, "usage: test_idle_rest [wake | cases <first> <last> <firstRate> <lastRate>]\n");
+        return 2;
+    }
+    if (last < 0) last = static_cast<long>(all.size()) - 1;
+    if (first < 0 || first > last || last >= static_cast<long>(all.size()) || rateFirst < 0 || rateFirst > rateLast ||
+        rateLast >= static_cast<long>(std::size(kRates))) {
+        std::fprintf(stderr, "no such case or rate\n");
+        return 2;
+    }
+    if (wakeOnly) first = last + 1;
+    for (long n = first; n <= last; ++n) {
+        const Case &c = all[static_cast<size_t>(n)];
+        std::vector<Result> results(static_cast<size_t>(rateLast - rateFirst + 1));
         std::vector<std::thread> threads;
-        for (size_t i = 0; i < std::size(kRates); ++i) threads.emplace_back([&, i] { results[i] = run(c, kRates[i]); });
+        for (size_t i = 0; i < results.size(); ++i)
+            threads.emplace_back([&, i] { results[i] = run(c, kRates[static_cast<size_t>(rateFirst) + i]); });
         for (std::thread &t : threads) t.join();
         float worst = 0, readout = 0;
         double restLo = 1e9, restHi = 0, settle = 0;
@@ -327,8 +352,10 @@ int main(int argc, char **argv) {
             check(settle > 200.0, c.name, "the control state still has minutes to settle", 0, settle);
         }
     }
-    wakeCost(48000);
-    wakeCost(384000);
+    if (wake) {
+        wakeCost(48000);
+        wakeCost(384000);
+    }
     if (failures.load() != 0) { std::printf("%d failure(s)\n", failures.load()); return 1; }
     std::puts("n60core idle rest: ok");
     return 0;
