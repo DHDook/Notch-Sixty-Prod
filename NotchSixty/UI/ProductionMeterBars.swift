@@ -396,10 +396,20 @@ enum MultichannelMeterChannels {
 
 @MainActor
 final class ProductionMeterWindowVisibility: MeterVisibilityProviding {
-    var metersAreVisible: Bool {
-        NSApp.windows.contains { window in
+    var metersAreVisible: Bool { Self.anyShowsMeters(NSApp.windows) }
+
+    static func anyShowsMeters(_ windows: [NSWindow]) -> Bool {
+        windows.contains { window in
             window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
+                && canShowMeters(window)
         }
+    }
+
+    /// E23 (G127): false for the menu bar icon's own window, which stays visible and unoccluded while the app is
+    /// hidden. It is at the status bar level and never takes the keyboard; the app's windows and the open menu bar
+    /// panel fail at least one of those, so they count.
+    static func canShowMeters(_ window: NSWindow) -> Bool {
+        !(window.level == .statusBar && !window.canBecomeKey)
     }
 }
 
@@ -419,6 +429,10 @@ enum ProductionMeterHub {
     /// E33 S16 (behind `e33.page-enhancements`): the session event log and session dropout counter. The hub's poll
     /// feeds it, so it fills while any meter reader is polling, whichever page is open.
     static let eventHistory = SessionEventHistory(store: SessionEventStore(url: SessionEventStore.defaultURL()))
+
+    /// E23 (G127): with no window on screen the hub still reads this often, so the session totals and event times stay
+    /// right and nothing is lost when processing stops while hidden. Under the event log's merge window.
+    static let hiddenPollInterval: TimeInterval = 1.5
 
     /// The read-back rate while the overload step-down has paused anything (E23 S9 part 2, G93). The poll is slowed, not
     /// stopped: the event history's dropout and clip counts come from it.
@@ -452,6 +466,7 @@ enum ProductionMeterHub {
             }
         )
         created.maximumHertz = stepDownThrottled ? stepDownHertz : nil
+        created.hiddenPollInterval = hiddenPollInterval
         hub = created
         return created
     }

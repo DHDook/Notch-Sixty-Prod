@@ -150,7 +150,8 @@ struct MeterChannelReading: Equatable, Sendable {
         MeterChannelReading(
             peakLinear: max(peakLinear, other.peakLinear),
             rmsLinear: max(rmsLinear, other.rmsLinear),
-            overRangeSamples: other.overRangeSamples ?? overRangeSamples,
+            // E23 (G127): counts are "since the last read", so a later clean read must not erase clips not yet taken.
+            overRangeSamples: [overRangeSamples, other.overRangeSamples].compactMap { $0 }.max(),
             truePeakLinear: {
                 switch (truePeakLinear, other.truePeakLinear) {
                 case let (a?, b?): return max(a, b)
@@ -225,6 +226,10 @@ final class MeterReadbackHub<Context> {
     /// The poll keeps running under the cap because it also feeds the session event history.
     var maximumHertz: Double?
 
+    /// E23 (G127): the seconds between reads while no window is on screen; nil reads nothing then.
+    var hiddenPollInterval: TimeInterval?
+    private var lastReadAt: TimeInterval?
+
     /// The rate the poll loop uses: the fastest subscriber (8 Hz with none), capped by `maximumHertz`.
     var effectiveHertz: Double {
         let hertz = currentHertz > 0 ? currentHertz : 8
@@ -268,10 +273,25 @@ final class MeterReadbackHub<Context> {
     /// One poll: reads the source once and fans the frame out. Returns false when polling is not allowed.
     @discardableResult
     func pollOnce() -> Bool {
-        guard shouldPoll, let frame = source() else { return false }
+        guard shouldPoll else { return false }
+        return read()
+    }
+
+    /// E23 (G127): the slow read with no window on screen. The source feeds the session totals; subscribers keep the
+    /// maxima for when they next take.
+    @discardableResult
+    func pollWhileHiddenIfDue() -> Bool {
+        guard let hiddenPollInterval, !subscribers.isEmpty, !isWindowVisible, isProcessing() else { return false }
+        if let lastReadAt, now() - lastReadAt < hiddenPollInterval { return false }
+        return read()
+    }
+
+    private func read() -> Bool {
+        guard let frame = source() else { return false }
         pollCount += 1
         latestContext = frame.context
         latestContextAt = now()
+        lastReadAt = latestContextAt
         for token in subscribers.keys {
             guard var subscriber = subscribers[token] else { continue }
             for (id, reading) in frame.channels {
@@ -286,6 +306,8 @@ final class MeterReadbackHub<Context> {
         return true
     }
 
+    private static var hiddenWakeNanoseconds: UInt64 { 250_000_000 }
+
     private var pollInterval: UInt64 {
         UInt64(1_000_000_000.0 / max(effectiveHertz, 1))
     }
@@ -295,8 +317,9 @@ final class MeterReadbackHub<Context> {
         pollTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                self.pollOnce()
-                try? await Task.sleep(nanoseconds: self.pollInterval)
+                if !self.pollOnce() { self.pollWhileHiddenIfDue() }
+                // Hidden: wake only often enough to resume promptly.
+                try? await Task.sleep(nanoseconds: self.isWindowVisible ? self.pollInterval : Self.hiddenWakeNanoseconds)
             }
         }
     }

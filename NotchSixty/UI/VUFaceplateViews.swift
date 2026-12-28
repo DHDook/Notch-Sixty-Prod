@@ -280,9 +280,6 @@ struct VUFaceplateLeftWing: View {
 // MARK: Right wing: loudness displays, lamps and the meters lever
 
 struct VUFaceplateStatus: Equatable {
-    var integratedLUFS: Double?
-    var peakOutputLinear: Float = 0
-    var headroomDB: Double?
     var dspOn = false
     var limiterBrightness = 0.0
     var clipLit = false
@@ -290,6 +287,7 @@ struct VUFaceplateStatus: Equatable {
 
 struct VUFaceplateRightWing: View {
     let status: VUFaceplateStatus
+    let live: DashboardLiveFigures
     let palette: StereoSignatureVUPalette
     var scopePoints: VUScopeTrail = VUScopeTrail()
     let clearClip: () -> Void
@@ -300,9 +298,9 @@ struct VUFaceplateRightWing: View {
             VUScope(trail: scopePoints, palette: palette, diameter: VUFaceplateLayout.scopeDiameter)
                 .frame(height: VUFaceplateLayout.scopeBlockHeight)
             VStack(spacing: VUFaceplateLayout.rowGap) {
-                row("LUFS-I", VUFaceplateText.lufs(status.integratedLUFS), label: "Integrated loudness, LUFS")
-                row("PEAK", VUFaceplateText.truePeak(linearPeak: status.peakOutputLinear), label: "True peak, dBTP")
-                row("HEADROOM", VUFaceplateText.headroom(status.headroomDB), label: "Headroom, dB")
+                VUFaceplateFigureRow(caption: "LUFS-I", live: live, figure: \.faceplateLUFS, label: "Integrated loudness, LUFS")
+                VUFaceplateFigureRow(caption: "PEAK", live: live, figure: \.faceplatePeak, label: "True peak, dBTP")
+                VUFaceplateFigureRow(caption: "HEADROOM", live: live, figure: \.faceplateHeadroom, label: "Headroom, dB")
             }
             HStack(spacing: 0) {
                 Spacer(minLength: 0)
@@ -325,9 +323,27 @@ struct VUFaceplateRightWing: View {
         .frame(width: VUFaceplateLayout.rightWingWidth, alignment: .center)
     }
 
-    /// One dark cell with an amber outline: the label on the left, the value right-aligned in amber mono.
-    private func row(_ caption: String, _ value: String, label: String) -> some View {
-        HStack(spacing: 4) {
+    private func lampRow(_ title: String, brightness: Double, color: Color) -> some View {
+        HStack(spacing: 3) {
+            VULamp(brightness: brightness, color: color, diameter: 8)
+            Text(title).vuEngraved(palette).font(.system(size: 7, weight: .semibold, design: .rounded)).tracking(0.6)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// One dark cell with an amber outline: the label on the left, the value right-aligned in amber mono. Redraws only when
+/// its own value changes.
+private struct VUFaceplateFigureRow: View {
+    let caption: String
+    let live: DashboardLiveFigures
+    let figure: KeyPath<DashboardLiveFigures, String>
+    let label: String
+
+    var body: some View {
+        let value = live[keyPath: figure]
+        let _ = ViewBodyProbe.tick("faceplate.\(caption)")
+        return HStack(spacing: 4) {
             Text(caption)
                 .font(.system(size: 8, weight: .semibold, design: .rounded)).tracking(0.5)
                 .foregroundStyle(Color(red: 0.659, green: 0.604, blue: 0.518))      // #A89A84
@@ -346,14 +362,6 @@ struct VUFaceplateRightWing: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label)
         .accessibilityValue(value)
-    }
-
-    private func lampRow(_ title: String, brightness: Double, color: Color) -> some View {
-        HStack(spacing: 3) {
-            VULamp(brightness: brightness, color: color, diameter: 8)
-            Text(title).vuEngraved(palette).font(.system(size: 7, weight: .semibold, design: .rounded)).tracking(0.6)
-        }
-        .accessibilityElement(children: .combine)
     }
 }
 

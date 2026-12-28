@@ -161,9 +161,12 @@ struct ProductionStatusDashboardView: View {
     /// E38 I6: the processing-off status line under Now playing. Nil in tests that do not need it.
     var processingOff: ProcessingOffSilenceCoordinator?
     var entryCard = AnyView(EmptyView())
+    /// E23 (G127): the readings that move with the audio. This page's body reads none of them (the tiles, the loudness
+    /// line and the attention list do), so a changed figure redraws only the element showing it.
+    @State var live = DashboardLiveFigures()
+    /// The session totals; the hub's own unless a test gives its own.
+    var history = ProductionMeterHub.eventHistory
     @State private var overloadNotice: String?
-    @Environment(\.openSignalPath) private var openSignalPath
-    @ObservedObject private var history = ProductionMeterHub.eventHistory
     @AppStorage(PreferenceKeys.Application.volumeStepResolution, store: ProductProcessEnvironment.preferences)
     private var storedVolumeStepResolution = ApplicationVolumeStepResolution.standard.rawValue
     /// E38 S26: the newest event dismissed from the events banner; 0 means none. Kept in preferences so it survives a relaunch.
@@ -173,13 +176,13 @@ struct ProductionStatusDashboardView: View {
     @AppStorage(PreferenceKeys.Application.softwareVolumeWarningDismissedUID,
         store: ProductProcessEnvironment.preferences)
     private var dismissedVolumeWarningUID = ""
-    @State private var telemetry = DashboardTelemetry()
     /// Shared by the Playback row and the attention list, so both go by one reading of the rate (E30 G40).
     @State private var rateModel = OutputSampleRatePickerModel()
 
-    private var state: DashboardState {
-        DashboardModel.make(DashboardInputs.make(
-            engine: engine, profiles: profiles, history: history, telemetry: telemetry, rateModel: rateModel,
+    /// Everything but the live readings; the events fields in it are replaced by the attention list itself.
+    private var inputs: DashboardInputs {
+        DashboardInputs.make(
+            engine: engine, profiles: profiles, history: history, telemetry: DashboardTelemetry(), rateModel: rateModel,
             failsafeMessage: failsafeMessage,
             resumeNote: resume.skippedReason?.message,
             overloadNotice: overloadNotice ?? overload?.status.notice,
@@ -187,29 +190,34 @@ struct ProductionStatusDashboardView: View {
             processingOff: FeatureFlags().isEnabled(.silenceWhenOff) ? processingOff?.status : nil,
             usesDecibels: ApplicationVolumeStepResolution(storedValue: storedVolumeStepResolution)?.usesDecibels == true,
             eventsDismissedThrough: eventsDismissedThrough > 0 ? eventsDismissedThrough : nil,
-            dismissedVolumeWarningUID: dismissedVolumeWarningUID))
+            dismissedVolumeWarningUID: dismissedVolumeWarningUID)
     }
 
     var body: some View {
-        let state = self.state
+        let _ = ViewBodyProbe.tick("dashboard.root")
+        // Rarely change, and the engine does not announce them.
+        let _ = (live.clockDriftAlarm, live.softwareVolumeWarning)
+        let inputs = self.inputs
+        let nowPlaying = DashboardModel.nowPlaying(inputs)
         ProductionPageContainer {
             VStack(alignment: .leading, spacing: DesignSpacing.xl.pt) {
-                if state.needsOutput {
+                if inputs.outputName == nil {
                     Text("Choose an output in the menu bar panel to begin.").foregroundStyle(.secondary)
                 }
-                if !state.attention.isEmpty { attentionArea(state.attention) }
-                nowPlayingRow(state.nowPlaying)
+                DashboardAttentionLeaf(inputs: inputs, live: live) { attentionArea($0) }
+                nowPlayingRow(nowPlaying)
                 if engine.activeOutputGroup != nil { OutputGroupHealthCard { engine.outputGroupDeviceHealth } }
                 entryCard
                 StereoSignatureVUMeterPanel(engine: engine)
-                if !FeatureFlags().isEnabled(.vuFaceplate) { loudnessLine }
+                if !FeatureFlags().isEnabled(.vuFaceplate) { DashboardLoudnessLine(live: live) }
                 ProductionPlaybackControlsRow(engine: engine, profiles: profiles, rateModel: rateModel)
-                healthStrip(state.health)
+                healthStrip
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: DesignSpacing.l.pt)], spacing: DesignSpacing.l.pt) {
-                    ForEach(state.cards) { card in cardView(card) }
+                    ForEach(DashboardModel.cards(inputs)) { card in cardView(card) }
                 }
             }
         }
+        .onAppear { live.follow(history) }
         .task(id: engine.lifecycleState) { await runTelemetryLoop() }
         .onReceive(overload?.$status.map(\.notice).eraseToAnyPublisher() ?? Empty<String?, Never>().eraseToAnyPublisher()) { overloadNotice = $0 }
     }
@@ -303,49 +311,18 @@ struct ProductionStatusDashboardView: View {
         .accessibilityIdentifier("dashboard.nowPlaying")
     }
 
-    private var loudnessLine: some View {
-        let peak = history.health.peakOutputLinear
-        let peakDB: Double? = peak > 0 ? 20 * log10(Double(peak)) : nil
-        return Text("Integrated \(DashboardModel.lufsText(telemetry.integratedLUFS)) · Peak \(DashboardModel.truePeakText(peakDB)) since start")
-            .font(DesignType.caption.font.monospacedDigit()).foregroundStyle(.secondary)
-            .accessibilityIdentifier("dashboard.loudness")
-    }
-
-    private func healthStrip(_ items: [DashboardHealthItem]) -> some View {
+    private var healthStrip: some View {
         VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
             Text("Health").font(DesignType.sectionTitle.font)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: DesignSpacing.m.pt)], spacing: DesignSpacing.m.pt) {
-                ForEach(items) { item in
-                    healthTile(item)
-                }
+                ForEach(Self.healthTiles, id: \.self) { figure in DashboardHealthTile(live: live, figure: figure) }
             }
         }
     }
 
-    /// E31 S2: the latency item opens the Signal path page (Playback, expert mode) when `e31.signal-path` is on.
-    @ViewBuilder private func healthTile(_ item: DashboardHealthItem) -> some View {
-        let tile = VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
-            Text(item.title).font(DesignType.caption.font).foregroundStyle(.secondary)
-            Text(item.value).font(DesignType.body.font.monospacedDigit())
-                .foregroundStyle(item.state == .warning ? Color.orange : Color.primary)
-            if let detail = item.detail {
-                Text(detail).font(DesignType.caption.font).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(DesignSpacing.m.pt)
-        .designSurface(.medium)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("dashboard.health.\(item.id)")
-        if item.id == "latency", let openSignalPath {
-            Button { openSignalPath() } label: { tile.contentShape(Rectangle()) }
-                .buttonStyle(.plain)
-                .accessibilityHint("Opens Signal path")
-        } else {
-            tile
-        }
-    }
+    private static let healthTiles: [KeyPath<DashboardLiveFigures, DashboardHealthItem>] = [
+        \.clipping, \.limiter, \.headroom, \.load, \.dropouts, \.latency,
+    ]
 
     private func cardView(_ card: DashboardCard) -> some View {
         Button { go(card.destination) } label: {
@@ -373,11 +350,13 @@ struct ProductionStatusDashboardView: View {
     // MARK: Telemetry
 
     /// A low-rate loop: keeps the shared meter hub polling (it feeds the session totals), and reads load, latency,
-    /// room-treatment state and integrated loudness. Idle unless processing runs. Control plane only.
+    /// room-treatment state and integrated loudness. Idle unless processing runs and a window is on screen. Control
+    /// plane only.
     @MainActor
     private func runTelemetryLoop() async {
+        live.follow(history)
         guard engine.lifecycleState == .running else {
-            telemetry = DashboardTelemetry()
+            live.apply(DashboardTelemetry())
             return
         }
         let ledger = ProductionMetersView.analysisDemandLedger(for: engine)
@@ -389,6 +368,10 @@ struct ProductionStatusDashboardView: View {
             ledger.release(demand)
         }
         while !Task.isCancelled && engine.lifecycleState == .running {
+            guard hub.isWindowVisible else {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                continue
+            }
             _ = hub.take(token)
             var next = DashboardTelemetry()
             if let context = hub.latestContext {
@@ -414,9 +397,77 @@ struct ProductionStatusDashboardView: View {
             }
             next.integratedLUFS = engine.productionAnalysisSnapshot().loudnessOutput?.integrated
             if FeatureFlags().isEnabled(.signalPath) { next.lipSync = await engine.lipSyncTotalsOffMain() }
-            if next != telemetry { telemetry = next }
+            // Assigns only what would be shown differently; also ages the events out of the last-day count.
+            live.apply(next, clockDriftAlarm: engine.clockDriftAlarm, softwareVolumeWarning: engine.softwareVolumeWarning)
             try? await Task.sleep(nanoseconds: 500_000_000)
         }
-        telemetry = DashboardTelemetry()
+        live.apply(DashboardTelemetry())
+    }
+}
+
+/// The attention list: the page's inputs plus the live count of events.
+private struct DashboardAttentionLeaf<Content: View>: View {
+    let inputs: DashboardInputs
+    let live: DashboardLiveFigures
+    let content: ([DashboardAttentionItem]) -> Content
+
+    init(inputs: DashboardInputs, live: DashboardLiveFigures, @ViewBuilder content: @escaping ([DashboardAttentionItem]) -> Content) {
+        self.inputs = inputs
+        self.live = live
+        self.content = content
+    }
+
+    var body: some View {
+        let _ = ViewBodyProbe.tick("dashboard.attention")
+        var inputs = self.inputs
+        inputs.eventsInLastDay = live.events.count
+        inputs.newestEventTime = live.events.newest
+        let items = DashboardModel.attention(inputs)
+        return Group { if !items.isEmpty { content(items) } }
+    }
+}
+
+private struct DashboardLoudnessLine: View {
+    let live: DashboardLiveFigures
+
+    var body: some View {
+        let _ = ViewBodyProbe.tick("dashboard.loudness")
+        Text(live.loudnessLine)
+            .font(DesignType.caption.font.monospacedDigit()).foregroundStyle(.secondary)
+            .accessibilityIdentifier("dashboard.loudness")
+    }
+}
+
+/// One health figure; redraws only when its own shown value changes.
+/// E31 S2: the latency item opens the Signal path page (Playback, expert mode) when `e31.signal-path` is on.
+private struct DashboardHealthTile: View {
+    let live: DashboardLiveFigures
+    let figure: KeyPath<DashboardLiveFigures, DashboardHealthItem>
+    @Environment(\.openSignalPath) private var openSignalPath
+
+    var body: some View {
+        let item = live[keyPath: figure]
+        let _ = ViewBodyProbe.tick("dashboard.health.\(item.id)")
+        let tile = VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
+            Text(item.title).font(DesignType.caption.font).foregroundStyle(.secondary)
+            Text(item.value).font(DesignType.body.font.monospacedDigit())
+                .foregroundStyle(item.state == .warning ? Color.orange : Color.primary)
+            if let detail = item.detail {
+                Text(detail).font(DesignType.caption.font).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(DesignSpacing.m.pt)
+        .designSurface(.medium)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("dashboard.health.\(item.id)")
+        if item.id == "latency", let openSignalPath {
+            Button { openSignalPath() } label: { tile.contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens Signal path")
+        } else {
+            tile
+        }
     }
 }

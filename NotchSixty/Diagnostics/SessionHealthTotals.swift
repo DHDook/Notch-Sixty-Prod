@@ -24,6 +24,12 @@ struct SessionHealthTotals: Equatable, Sendable {
 
     mutating func reset() { self = SessionHealthTotals() }
 
+    /// Whether every shown total is the same; the two poll counts are shown nowhere.
+    func showsSame(as other: SessionHealthTotals) -> Bool {
+        clippedSamples == other.clippedSamples && peakLimiterReductionDB == other.peakLimiterReductionDB
+            && peakOutputLinear == other.peakOutputLinear
+    }
+
     /// Room left under full scale in dB (positive); nil until a signal has been seen.
     var remainingHeadroomDB: Double? {
         guard peakOutputLinear > 0 else { return nil }
