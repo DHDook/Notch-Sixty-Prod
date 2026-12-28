@@ -35,6 +35,9 @@ final class SystemSetupPresentationTests: XCTestCase {
         let output = AudioOutputDevice(
             deviceID: 41, uid: "dac", name: "Desk DAC", nominalSampleRate: 48_000,
             availableSampleRateRanges: [AudioSampleRateRange(minimum: 44_100, maximum: 384_000)], outputChannelCount: 2)
+        // The event history is shared by the whole test process: another test's event adds a notice that
+        // pushes the setup card down.
+        ProductionMeterHub.eventHistory.clear()
         engine = AudioIOEngine(
             deviceCatalog: OfflineOutputCatalog(devices: [output]), masterVolumeController: NoDeviceVolume())
         _ = try engine.refreshOutputDevices()
