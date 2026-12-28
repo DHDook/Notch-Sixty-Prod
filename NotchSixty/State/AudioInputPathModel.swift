@@ -150,21 +150,26 @@ final class AudioInputPathModel: ObservableObject {
         }
     }
 
+    /// Assigns only a different value, so the two-second poll announces nothing while nothing changes.
+    private func set<Value: Equatable>(_ keyPath: ReferenceWritableKeyPath<AudioInputPathModel, Value>, _ value: Value) {
+        if self[keyPath: keyPath] != value { self[keyPath: keyPath] = value }
+    }
+
     private func refreshStatusAndPath() {
-        status = probe()
+        set(\.status, probe())
         if let coordinator {
             coordinator.reconcile()
             publish(coordinator)
             return
         }
         // A driver that went away or became unusable cannot stay selected in the UI.
-        if selectedPath == .virtualDriver, !status.isUsable { selectedPath = .processTap }
+        if selectedPath == .virtualDriver, !status.isUsable { set(\.selectedPath, .processTap) }
     }
 
     /// The choice stands while waiting; only the coordinator takes the driver path back.
     private func publish(_ coordinator: DriverInputCoordinator) {
-        waitingMessage = coordinator.statusMessage
-        selectedPath = coordinator.path
+        set(\.waitingMessage, coordinator.statusMessage)
+        set(\.selectedPath, coordinator.path)
         onPathActivity?()
     }
 
@@ -172,7 +177,7 @@ final class AudioInputPathModel: ObservableObject {
     func defaultOutputChanged() {
         guard let coordinator else { return }
         coordinator.defaultOutputChanged()
-        status = probe()
+        set(\.status, probe())
         publish(coordinator)
     }
 

@@ -272,7 +272,8 @@ struct VUScopeTrail: Equatable {
     mutating func push(_ points: [ProductionGoniometerPoint]) {
         let silent = points.isEmpty || !points.contains { abs($0.x) > 1.0e-4 || abs($0.y) > 1.0e-4 }
         if silent {
-            emptyRun += 1
+            // Capped, so a long silence leaves the trail equal to itself and redraws nothing.
+            emptyRun = min(emptyRun + 1, Self.silenceHold + 1)
             if emptyRun > Self.silenceHold { frames.removeAll() }
             return
         }

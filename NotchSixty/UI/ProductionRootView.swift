@@ -1207,7 +1207,7 @@ struct StereoSignatureVUMeterPanel: View {
         defer { hub.unsubscribe(token) }
         while !Task.isCancelled && engine.lifecycleState == .running && vuMetersEnabled {
             let readings = hub.take(token)
-            if let left = readings["output.L"], let right = readings["output.R"] {
+            if hub.isWindowVisible, let left = readings["output.L"], let right = readings["output.R"] {
                 leftVU = ProductionVUScale.smoothed(
                     current: leftVU,
                     target: ProductionVUScale.vu(fromLinearRMS: left.rmsLinear)

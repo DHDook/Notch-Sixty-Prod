@@ -22,7 +22,8 @@ struct VUFaceplatePanel: View {
     @State private var rightOver = VUFadingLamp(fadeSeconds: 2.5)
     @State private var limiter = VUFadingLamp(fadeSeconds: 0.4)
     @State private var clip = VUClipLamp()
-    @State private var integratedLUFS: Double?
+    /// E23 (G127): the three readouts; this panel's body reads none of them, their rows do.
+    @State var live = DashboardLiveFigures()
     @State private var scope = VUScopeTrail()
     @State private var fader = CGRect.zero
     @State private var stack = CGRect.zero
@@ -30,7 +31,6 @@ struct VUFaceplatePanel: View {
     @AppStorage(PreferenceKeys.vuFaceplateStyle,
         store: ProductProcessEnvironment.preferences)
     private var faceplateStyle = ""
-    @ObservedObject private var history = ProductionMeterHub.eventHistory
     @Environment(\.colorScheme) private var colorScheme
 
     private var faceplateDark: Bool { VUFaceplateStyle.isDark(appDark: colorScheme == .dark, stored: faceplateStyle) }
@@ -38,9 +38,6 @@ struct VUFaceplatePanel: View {
 
     private var status: VUFaceplateStatus {
         VUFaceplateStatus(
-            integratedLUFS: integratedLUFS,
-            peakOutputLinear: history.health.peakOutputLinear,
-            headroomDB: history.health.remainingHeadroomDB,
             dspOn: engine.lifecycleState == .running,
             limiterBrightness: limiter.brightness,
             clipLit: clip.isLit)
@@ -54,6 +51,7 @@ struct VUFaceplatePanel: View {
     }
 
     var body: some View {
+        let _ = ViewBodyProbe.tick("faceplate.panel")
         let palette = self.palette
         let meters = VStack(spacing: 0) {
             meterView(palette: palette)
@@ -80,7 +78,7 @@ struct VUFaceplatePanel: View {
         .frame(maxWidth: VUFaceplateLayout.meterWidth)
         let left = VUFaceplateLeftWing(engine: engine, palette: palette, onFaderFrame: { fader = $0; reportWings() },
                                        onReadoutFrame: { onReadoutFrame?($0) })
-        let right = VUFaceplateRightWing(status: status, palette: palette, scopePoints: scope, clearClip: { clip.clear() },
+        let right = VUFaceplateRightWing(status: status, live: live, palette: palette, scopePoints: scope, clearClip: { clip.clear() },
                                          onStackFrame: { stack = $0; reportWings() })
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 0) { left; meters; right }
@@ -101,6 +99,7 @@ struct VUFaceplatePanel: View {
             .modifier(housed(palette))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onAppear { live.follow(ProductionMeterHub.eventHistory) }
         .task(id: "\(engine.lifecycleState.rawValue)|\(vuMetersEnabled)") { await runMeterLoop() }
     }
 
@@ -146,6 +145,16 @@ struct VUFaceplatePanel: View {
         var polls = 0
         while !Task.isCancelled && engine.lifecycleState == .running && vuMetersEnabled {
             let readings = hub.take(token)
+            guard hub.isWindowVisible else {
+                // Nothing is drawn: only the clip lamp still latches, from the hub's slow read.
+                if let left = readings["output.L"], let right = readings["output.R"] {
+                    let truePeak = readings["output.truePeak"]?.truePeakLinear ?? left.truePeakLinear ?? right.truePeakLinear
+                    clip.update(overRangeCounts: [left.overRangeSamples, right.overRangeSamples],
+                                truePeakDBTP: truePeak.flatMap { $0 > 0 ? 20 * log10(Double($0)) : nil })
+                }
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                continue
+            }
             if let left = readings["output.L"], let right = readings["output.R"] {
                 leftVU = ProductionVUScale.smoothed(current: leftVU, target: ProductionVUScale.vu(fromLinearRMS: left.rmsLinear))
                 rightVU = ProductionVUScale.smoothed(current: rightVU, target: ProductionVUScale.vu(fromLinearRMS: right.rmsLinear))
@@ -164,10 +173,12 @@ struct VUFaceplatePanel: View {
                 // The core's goniometer points, as the Stereo page reads them; this only draws them.
                 let snapshot = engine.productionAnalysisSnapshot()
                 // The core's peak follower gives the display gain; Swift only multiplies the points it draws.
-                scope.push(scopeGain.apply(snapshot.goniometer))
+                var trail = scope
+                trail.push(scopeGain.apply(snapshot.goniometer))
+                if trail != scope { scope = trail }
                 if polls % 10 == 0 {
                     let value = snapshot.loudnessOutput?.integrated
-                    if value != integratedLUFS { integratedLUFS = value }
+                    live.setFaceplateLUFS(value)
                 }
             }
             polls += 1
@@ -181,7 +192,7 @@ struct VUFaceplatePanel: View {
         leftOver.clear()
         rightOver.clear()
         limiter.clear()
-        integratedLUFS = nil
+        live.setFaceplateLUFS(nil)
         scope.clear()
         scopeGain.reset()
     }

@@ -231,6 +231,11 @@ struct DropoutCounter: Equatable, Sendable {
     private var lastUnderrun: UInt64?
     private var lastOverrun: UInt64?
 
+    /// Whether the card and the Dashboard would show the same thing; the last counter readings are not shown.
+    func showsSame(as other: DropoutCounter) -> Bool {
+        events == other.events && frames == other.frames && lastEvent == other.lastEvent
+    }
+
     mutating func observe(underrunFrames: UInt64, overrunFrames: UInt64, now: Date) {
         defer { lastUnderrun = underrunFrames; lastOverrun = overrunFrames }
         guard let lastUnderrun, let lastOverrun else { return }

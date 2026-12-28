@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 // E33 S16 (behind `e33.page-enhancements`): timestamped session events built from counters the meter hub already
@@ -297,19 +298,23 @@ struct SessionEventStore: Sendable {
 }
 
 /// The meter hub's owner of the log, the previous session, the session dropout counter and persistence.
+/// E23 (G127): a poll announces a change only when something a view shows has changed. The bookkeeping (the last
+/// counter values, the open episodes, the poll counts) is kept and stays readable, but announces nothing.
 @MainActor
 final class SessionEventHistory: ObservableObject {
     static let saveInterval: TimeInterval = 5
 
-    @Published private(set) var log: SessionEventLog
-    @Published private(set) var previous: [SessionEvent]
+    private(set) var log: SessionEventLog
+    let previous: [SessionEvent]
     /// Counts from session start (closes E33 G8): it lives here, not in a page's view state.
-    @Published private(set) var dropouts = DropoutCounter()
+    private(set) var dropouts = DropoutCounter()
     /// E12 S12: clip, limiter and headroom totals from session start, for the Dashboard health strip.
-    @Published private(set) var health = SessionHealthTotals()
+    private(set) var health = SessionHealthTotals()
     private let store: SessionEventStore?
     private var lastSave: Date?
     private var dirty = false
+    /// Sent after a shown value has changed and is stored.
+    let changed = PassthroughSubject<Void, Never>()
     private var sessionActive = false
 
     /// A launch begins a new session: the stored current session becomes the previous one.
@@ -323,20 +328,16 @@ final class SessionEventHistory: ObservableObject {
     /// E33 S10: input overs from the Levels page poll (the detector runs only while that page is shown).
     func observeInputOvers(counts: [UInt64], now: Date) {
         sessionActive = true
-        let before = log.events.last
-        let n = log.events.count
-        log.observeInputOvers(counts: counts, at: now)
-        if log.events.count != n || log.events.last != before { dirty = true }
+        update { log, _, _ in log.observeInputOvers(counts: counts, at: now) }
     }
 
     func observe(_ sample: SessionEventSample) {
         sessionActive = true
-        let before = log.events.count
-        let beforeLast = log.events.last
-        log.observe(sample)
-        if log.events.count != before || log.events.last != beforeLast { dirty = true }
-        dropouts.observe(underrunFrames: sample.underrunFrames, overrunFrames: sample.overrunFrames, now: sample.now)
-        health.observe(sample)
+        update { log, dropouts, health in
+            log.observe(sample)
+            dropouts.observe(underrunFrames: sample.underrunFrames, overrunFrames: sample.overrunFrames, now: sample.now)
+            health.observe(sample)
+        }
         saveIfDue(now: sample.now)
     }
 
@@ -345,32 +346,47 @@ final class SessionEventHistory: ObservableObject {
     func noteStopped() {
         guard sessionActive else { return }
         sessionActive = false
-        log.rebaseline()
-        dropouts.reset()
-        health.reset()
+        update { log, dropouts, health in
+            log.rebaseline()
+            dropouts.reset()
+            health.reset()
+        }
         saveIfDue(now: Date(), force: true)
     }
 
-    func resetDropouts() { dropouts.reset() }
+    func resetDropouts() { update { _, dropouts, _ in dropouts.reset() } }
 
     /// E12 S20: Active Acoustics arm, disarm, guard trip and bypass, in plain words.
     func noteTreatment(_ sentence: String, now: Date = Date()) {
-        log.note(sentence, at: now)
-        dirty = true
+        update { log, _, _ in log.note(sentence, at: now) }
         saveIfDue(now: now)
     }
 
     /// E23 S7c: an overload step (or the user's Restore all), in plain words.
     func noteStepDown(_ sentence: String, now: Date = Date()) {
-        log.noteStepDown(sentence, at: now)
-        dirty = true
+        update { log, _, _ in log.noteStepDown(sentence, at: now) }
         saveIfDue(now: now)
     }
 
     func clear() {
-        log.clear()
+        update { log, _, _ in log.clear() }
         dirty = true
         saveIfDue(now: Date(), force: true)
+    }
+
+    /// Applies `body` to copies, announces only if a shown value differs, then stores them. A changed event list is
+    /// also what is saved.
+    private func update(_ body: (inout SessionEventLog, inout DropoutCounter, inout SessionHealthTotals) -> Void) {
+        var nextLog = log, nextDropouts = dropouts, nextHealth = health
+        body(&nextLog, &nextDropouts, &nextHealth)
+        let eventsChanged = nextLog.events != log.events
+        let shown = eventsChanged || !nextDropouts.showsSame(as: dropouts) || !nextHealth.showsSame(as: health)
+        if shown { objectWillChange.send() }
+        if eventsChanged { dirty = true }
+        log = nextLog
+        dropouts = nextDropouts
+        health = nextHealth
+        if shown { changed.send() }
     }
 
     func eventsSince(_ date: Date) -> [SessionEvent] { log.events(since: date) }
