@@ -44,6 +44,12 @@ public:
     void process(const float *reference, float *left, float *right, std::uint32_t frames) noexcept;
     void reset() noexcept;
     N60FeedForwardLiveStatus status() const noexcept;
+    // Audio thread only (gain_ is audio state).
+    bool quiescent() const noexcept {
+        return !armRequested_.load(std::memory_order_acquire) && !referenceLost_.load(std::memory_order_acquire)
+            && state_.load(std::memory_order_acquire) != N60FeedForwardLiveArmed && gain_ <= 0.0f
+            && echo_->status().state == N60FeedForwardLiveEchoOff;
+    }
 
 private:
     // One weight set, already split. The head is stored reversed for a contiguous dot product,

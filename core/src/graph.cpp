@@ -1271,11 +1271,13 @@ n60_status n60_graph_set_external_processor(n60_graph *g, n60_external_process_f
     if (g == nullptr) return N60_STATUS_BAD_ARGUMENT;
     if (process == nullptr) {
         g->external.fn.store(nullptr, std::memory_order_release);
+        g->external.quiescent.store(nullptr, std::memory_order_release);
         return N60_STATUS_OK;
     }
     if (channels == 0 || channels > N60_GRAPH_MAX_CHANNELS || channels > g->outputChannels) return N60_STATUS_BAD_ARGUMENT;
     n60::ExternalSlot &x = g->external;
     x.fn.store(nullptr, std::memory_order_release);
+    x.quiescent.store(nullptr, std::memory_order_release);  // a query belongs to the processor it was registered for
     if (x.delta == nullptr || x.channels < channels) {
         float *fresh = new (std::nothrow) float[static_cast<size_t>(channels) * g->maxBlockFrames]();
         if (fresh == nullptr) return N60_STATUS_OUT_OF_MEMORY;
@@ -1288,6 +1290,13 @@ n60_status n60_graph_set_external_processor(n60_graph *g, n60_external_process_f
     x.calls.store(0, std::memory_order_relaxed);
     x.faults.store(0, std::memory_order_relaxed);
     x.fn.store(process, std::memory_order_release);
+    return N60_STATUS_OK;
+}
+
+n60_status n60_graph_set_external_quiescence(n60_graph *g, n60_external_quiescent_fn quiescent) {
+    if (g == nullptr) return N60_STATUS_BAD_ARGUMENT;
+    if (quiescent != nullptr && g->external.fn.load(std::memory_order_acquire) == nullptr) return N60_STATUS_BAD_ARGUMENT;
+    g->external.quiescent.store(quiescent, std::memory_order_release);
     return N60_STATUS_OK;
 }
 

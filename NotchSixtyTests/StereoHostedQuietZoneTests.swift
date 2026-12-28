@@ -15,19 +15,6 @@ final class StereoHostedQuietZoneTests: XCTestCase {
         return c
     }
 
-    private func install(_ feed: ProfileAncFeed, on host: UnifiedGraphHost) throws {
-        let raw = try XCTUnwrap(host.rawGraph)
-        let process = unsafeBitCast(
-            N60AncLaneFeedProcess as @convention(c) (
-                UnsafeMutableRawPointer?, UnsafePointer<UnsafePointer<Float>>, UnsafePointer<UnsafeMutablePointer<Float>>,
-                UInt32, UInt32
-            ) -> Int32,
-            to: n60_external_process_fn.self)
-        XCTAssertEqual(n60_graph_set_external_processor(
-            OpaquePointer(raw), process, UnsafeMutableRawPointer(feed.pointer), feed.channels), N60_STATUS_OK)
-        host.retainedResource = feed
-    }
-
     private func tonal(rate: Double) -> N60ActiveQuietZoneSnapshot {
         var snapshot = N60ActiveQuietZoneSnapshotMakeBypassed()
         var tone = N60ActiveQuietZoneToneSnapshot()
@@ -80,7 +67,7 @@ final class StereoHostedQuietZoneTests: XCTestCase {
         for rate in rates {
             let host = try UnifiedGraphHost(spec: try config(rate: rate).makeSpec())
             let feed = try XCTUnwrap(ProfileAncFeed(stereoSampleRate: rate, peakLimit: 1, fadeInSeconds: 0.02))
-            try install(feed, on: host)
+            XCTAssertTrue(feed.bind(to: host))
             let block = 480
             let tone = (0..<block).map { 0.1 * sin(Float($0) * 0.05) }
 
@@ -119,7 +106,7 @@ final class StereoHostedQuietZoneTests: XCTestCase {
         for rate in rates {
             let host = try UnifiedGraphHost(spec: try config(rate: rate).makeSpec())
             let feed = try XCTUnwrap(ProfileAncFeed(stereoSampleRate: rate))
-            try install(feed, on: host)
+            XCTAssertTrue(feed.bind(to: host))
             let inner: N60AncLaneFeedInnerFn = { _, input, output, count, frames in
                 for c in 0..<min(2, Int(count)) {
                     for n in 0..<Int(frames) { output[c][n] = input[c][n] * 0.5 }

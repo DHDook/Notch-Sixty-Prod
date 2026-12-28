@@ -35,7 +35,7 @@ extern "C" {
 #endif
 
 /* Bumped on any incompatible change to a struct or function below. */
-#define N60_GRAPH_ABI_VERSION 75u
+#define N60_GRAPH_ABI_VERSION 76u
 
 typedef struct n60_graph n60_graph; /* opaque */
 
@@ -550,6 +550,12 @@ typedef struct n60_upmix_readback {
  * incoming one passes audio through until it becomes live. */
 typedef int (*n60_external_process_fn)(void *context, const float *const *in, float *const *out, uint32_t channels,
                                        uint32_t frames);
+/* ABI v76. Optional companion of an external processor: may this silent block be skipped? Non-zero only when process,
+ * called with exact-zero input, would output exact zeros on every lane it writes, nothing it drives has to advance with
+ * the frames, and nobody is reading what it records. Asked on the realtime thread (so it must obey the realtime rules,
+ * and must not change state) on every block of exact-zero input while the idle policy is on, idle blocks included: the
+ * first block that answers 0 renders in full and calls process. Without a query the processor always blocks idle. */
+typedef int (*n60_external_quiescent_fn)(void *context);
 
 /* Stereo crossover (ABI v12). Pair stage (laneA, laneB). params: [0] frequency Hz (>0, below Nyquist),
  * [1] topology 0 LR24 or 1 LR48, [2] monitor mode 0 recombined, 1 mains only, 2 sub only, [3] sub gain (linear,
@@ -1772,6 +1778,11 @@ void n60_graph_retire(n60_graph *graph);
  * only while the realtime thread is not inside n60_graph_process, or clear it before the context is freed. */
 n60_status n60_graph_set_external_processor(n60_graph *graph, n60_external_process_fn process, void *context,
                                             uint32_t channels);
+/* ABI v76. Control thread, after n60_graph_set_external_processor: registers (or clears, NULL) the processor's
+ * quiescence query; it is called with the processor's context. Registering or clearing the processor clears it.
+ * BAD_ARGUMENT for a query with no processor registered. Same threading rule as the processor: change it only while the
+ * realtime thread is not inside n60_graph_process, or clear it before the context is freed. */
+n60_status n60_graph_set_external_quiescence(n60_graph *graph, n60_external_quiescent_fn quiescent);
 /* Calls made to the callback and failures (callback returned 0) since registration. Safe at any time. */
 void n60_graph_external_stats(const n60_graph *graph, uint64_t *calls, uint64_t *faults);
 
@@ -1947,13 +1958,14 @@ void n60_layout_graph_free(n60_layout_graph *graph); /* NULL allowed */
  * input has been exact digital zero (every sample +0 or -0; NaN and Inf are not silent) for max(graph tail, 100 ms)
  * with no blocker, and the last rendered block peaked at or below 2^-24 (or the dither step when a DITHER stage is
  * present; the dither noise floor is therefore absent while idle: idle output is exact zero, a deliberate choice). Idle blocks write zeros to the output lanes and run only the keep-running stages (meters, input-over
- * detector, analyser taps, the thermal limiter and, since E14 S4, the upmix, whose tail holds entry until its output is
+ * detector, analyser taps, the thermal limiter, the howl guard (v76) and, since E14 S4, the upmix, whose tail holds entry until its output is
  * exact zero, so it keeps its frame grid in step). The first block with a non-zero input sample renders in full in that same call. Any applied
  * parameter record, adopted snapshot or rebuild restarts the silence count. A graph that is not idle behaves exactly as before. The
  * policy defaults to off and is never read by the graph for anything else.
  * Blockers (idle is refused while any holds): an active generator or probe feed, an authorised ANC injection or capture,
- * an ANC guard, a MIMO stage that is armed, tripped, leased or still fading, a bound EXTERNAL processor, a stage kind the
- * idle table has not audited, a gain rider that was switched off and still lets go (ABI v69), and a rebuild in progress. */
+ * an ANC guard with an error or reference lane (ABI v76: a guard over the anti-noise lane alone keeps running while idle), a
+ * MIMO stage that is armed, tripped, leased or still fading, a bound EXTERNAL processor that has no quiescence query or
+ * whose query says no (ABI v76), a stage kind the idle table has not audited, a gain rider that was switched off and still lets go (ABI v69), and a rebuild in progress. */
 #define N60_IDLE_BLOCK_GENERATOR 0x01u
 #define N60_IDLE_BLOCK_ANC 0x02u
 #define N60_IDLE_BLOCK_MIMO 0x04u

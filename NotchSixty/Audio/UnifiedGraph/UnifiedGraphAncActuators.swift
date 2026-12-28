@@ -18,6 +18,18 @@ struct UnifiedGraphAncActuators: Equatable, Sendable {
         var gainDB: Float = 0
     }
 
+    /// What a live stereo session puts on its graph when it hosts the feed: the two mains, direct stereo, guards with no
+    /// error input. Control thread.
+    static func stereoHosted(
+        sampleRate: Double, authorised: Bool, rearmRevision: UInt32, rackLatencyFrames: Int?, hasRack: Bool
+    ) -> UnifiedGraphAncActuators {
+        let frames = UInt32(min(Double(N60_GRAPH_MAX_DELAY_FRAMES), max(1, (sampleRate * 0.1).rounded())))
+        return UnifiedGraphAncActuators(
+            actuators: [.init(targetLane: 0), .init(targetLane: 1)], authorised: authorised, captureFrames: frames,
+            hostFed: true, rearmRevision: rearmRevision, stereoDirect: true,
+            externalLatencyFrames: UInt32(clamping: max(rackLatencyFrames ?? 0, 0)), feedHasInnerRack: hasRack)
+    }
+
     static let maxActuators = 6
     static let guardParameterCount = 28
     static let guardStageBase: UInt32 = 700

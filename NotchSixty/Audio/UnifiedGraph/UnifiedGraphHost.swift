@@ -164,7 +164,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
     /// holds a strong reference to it while it works.
     var retainedResource: AnyObject? {
         get { lock.lock(); defer { lock.unlock() }; return retained }
-        set { lock.lock(); defer { lock.unlock() }; retained = newValue; refreshIdlePolicyLocked() }
+        set { lock.lock(); defer { lock.unlock() }; retained = newValue }
     }
     private var retained: AnyObject?
 
@@ -186,10 +186,10 @@ final class UnifiedGraphHost: @unchecked Sendable {
         refreshIdlePolicyLocked()
     }
 
-    /// The value last posted to the core: flag on, opted in, no ANC lane feed bound.
+    /// The value last posted to the core: flag on and opted in.
     var idlePolicyOn: Bool {
         lock.lock(); defer { lock.unlock() }
-        return IdleRenderPolicy.policy(flag: IdleRenderPolicy.isEnabled, optedIn: idleOptedIn, ancFeedBound: retained != nil)
+        return IdleRenderPolicy.policy(flag: IdleRenderPolicy.isEnabled, optedIn: idleOptedIn)
     }
 
     /// The core's idle counters (control thread, any time). Nil when the graph is released.
@@ -204,7 +204,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
 
     private func refreshIdlePolicyLocked() {
         guard let graph else { return }
-        let on = IdleRenderPolicy.policy(flag: IdleRenderPolicy.isEnabled, optedIn: idleOptedIn, ancFeedBound: retained != nil)
+        let on = IdleRenderPolicy.policy(flag: IdleRenderPolicy.isEnabled, optedIn: idleOptedIn)
         n60_graph_set_idle_policy(graph, on ? 1 : 0)
     }
 

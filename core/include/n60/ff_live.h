@@ -196,6 +196,9 @@ N60FeedForwardLiveEchoStatus N60FeedForwardLiveGetEchoStatus(const N60FeedForwar
 
 /* Audio thread, or control thread only while Process is not running (it clears audio state). */
 void N60FeedForwardLiveReset(N60FeedForwardLive * N60_FFL_NONNULL live);
+/* Audio thread (between Process calls). True when skipping Process changes nothing that matters: not armed, no arm or
+   reference-lost request pending, the fade at zero and the echo stage off. Reads only. */
+bool N60FeedForwardLiveIsQuiescent(const N60FeedForwardLive * N60_FFL_NONNULL live);
 N60FeedForwardLiveStatus N60FeedForwardLiveGetStatus(const N60FeedForwardLive * N60_FFL_NONNULL live);
 
 #ifdef __cplusplus

@@ -66,6 +66,7 @@ struct StageRec {
 // ABI v13. The host callback of the EXTERNAL stage, owned by the graph handle (snapshots hold a pointer to it).
 struct ExternalSlot {
     std::atomic<n60_external_process_fn> fn{nullptr};
+    std::atomic<n60_external_quiescent_fn> quiescent{nullptr};  // ABI v76: may the graph skip fn on a silent block?
     void *context = nullptr;      // written before fn is stored
     uint32_t channels = 0;
     float *delta = nullptr;       // channels * deltaStride floats: the processor's effect on the live block

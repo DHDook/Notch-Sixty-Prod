@@ -150,6 +150,16 @@ bool N60AncLaneFeedConfigIsValid(const N60AncLaneFeedConfig * N60_ALF_NULLABLE c
 N60AncLaneFeed * N60_ALF_NULLABLE N60AncLaneFeedCreate(const N60AncLaneFeedConfig * N60_ALF_NULLABLE config);
 void N60AncLaneFeedDestroy(N60AncLaneFeed * N60_ALF_NULLABLE feed);
 
+/* E23 (graph ABI v76): the feed's n60_external_quiescent_fn (context = the feed), so a disarmed feed lets the graph
+ * idle. Audio thread; reads only. Non-zero only when all of these hold: no inner processor; disarmed; the fade gain is
+ * exactly zero; no live lease (and its expiry has been counted); no reference tap demand; no tonal snapshot pending or
+ * enabled (the telemetry consumer); the feed-forward filter is disarmed with no arm or trip request pending, its fade at
+ * zero and its echo stage off; and no pushed reference waits to be consumed.
+ * While the graph idles the feed is not called, so its frame count (lease deadlines, the reference read index, telemetry
+ * spacing, drive anchors) does not advance. All of those are relative to that count, and each thing that depends on it
+ * ends quiescence first. Splitter and filter state is at rest after the graph's 100 ms minimum hold. */
+int N60AncLaneFeedQuiescent(void * N60_ALF_NULLABLE context);
+
 /* Audio thread (the graph's EXTERNAL callback). Reads the programme lanes, writes the three source lanes; the
    other channels are left alone. in and out may be the same pointers. Returns non-zero on success. */
 int N60AncLaneFeedProcess(void * N60_ALF_NULLABLE context, const float * N60_ALF_NONNULL const * N60_ALF_NONNULL in,
@@ -227,7 +237,7 @@ void N60AncLaneFeedSetProgrammeScale(N60AncLaneFeed * N60_ALF_NONNULL feed, floa
 /* Matches the bridge's host-time sink signature: context is the feed. Audio thread. */
 void N60AncLaneFeedHostTimeSink(void * N60_ALF_NULLABLE context, uint64_t hostTime);
 
-/* Audio thread, or control thread only while Process is not running. The tap rings are also cleared, so the control
+/* Audio thread, or control thread only while Process and Quiescent are not running. The tap rings are also cleared, so the control
    thread must not be inside TapRead/TapDiscard (the host stops the reference readers first). Readers should drain
    at 10 Hz or faster: the tap rings hold 0.34 s and the drive ring 0.68 s at 384 kHz. */
 void N60AncLaneFeedReset(N60AncLaneFeed * N60_ALF_NONNULL feed);

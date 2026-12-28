@@ -1239,19 +1239,10 @@ final class CoreAudioNChannelTransportSession {
                 host.release()
                 return .failure(.specRejected)
             }
-            let process = unsafeBitCast(
-                N60AncLaneFeedProcess as @convention(c) (
-                    UnsafeMutableRawPointer?, UnsafePointer<UnsafePointer<Float>>, UnsafePointer<UnsafeMutablePointer<Float>>,
-                    UInt32, UInt32
-                ) -> Int32,
-                to: n60_external_process_fn.self)
-            guard n60_graph_set_external_processor(
-                OpaquePointer(raw), process, UnsafeMutableRawPointer(feed.pointer), ProfileAncFeed.channelCount
-            ) == N60_STATUS_OK else {
+            guard feed.bind(to: host) else {
                 host.release()
                 return .failure(.graphBuildFailed)
             }
-            host.retainedResource = feed
         }
         guard N60LiveNChannelBridgeAttachGraph(
             bridge, raw, UInt32(configuration.channelCount), configuration.maxBlockFrames

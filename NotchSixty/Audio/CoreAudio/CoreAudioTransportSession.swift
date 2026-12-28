@@ -1111,12 +1111,10 @@ final class CoreAudioTransportSession {
                 eqDemand: analyserTapDemand & 1 != 0, dynDemand: analyserTapDemand & 2 != 0)
         }
         if hosting {
-            let frames = UInt32(min(Double(N60_GRAPH_MAX_DELAY_FRAMES), max(1, (outputFormat.sampleRate * 0.1).rounded())))
-            configuration.ancActuators = UnifiedGraphAncActuators(
-                actuators: [.init(targetLane: 0), .init(targetLane: 1)], authorised: wantAuthorised, captureFrames: frames,
-                hostFed: true, rearmRevision: ancHostState.rearmRevision, stereoDirect: true,
-                externalLatencyFrames: UInt32(clamping: max(audioUnitRack?.latencyFrames ?? 0, 0)),
-                feedHasInnerRack: audioUnitRack != nil)
+            configuration.ancActuators = .stereoHosted(
+                sampleRate: outputFormat.sampleRate, authorised: wantAuthorised,
+                rearmRevision: ancHostState.rearmRevision,
+                rackLatencyFrames: audioUnitRack?.latencyFrames, hasRack: audioUnitRack != nil)
         }
         guard var spec = try? configuration.makeSpec() else { return refuse(.specRejected) }
         var earDelayFrames: [UInt32] = [0, 0]
@@ -1164,7 +1162,7 @@ final class CoreAudioTransportSession {
                     throw UnifiedGraphError.unsupportedConfiguration("Quiet Zone feed")
                 }
                 unifiedGraphHost = created
-                created.enableIdleRender()  // E23 S5b: the live stereo transport opts in (flag and ANC feed still decide)
+                created.enableIdleRender()  // E23 S5b: the live stereo transport opts in (the flag decides; the core asks the feed)
                 OutputDitherFollower.attach(to: created, device: selectedOutput, laneCount: Int(created.outputChannels))
             }
             guard let host = unifiedGraphHost, let raw = host.rawGraph else { return refuse(.attachFailed) }
@@ -1230,18 +1228,8 @@ final class CoreAudioTransportSession {
     /// Registers the stereo feed as the graph's EXTERNAL processor (control thread, IO stopped, once per graph). The host
     /// keeps it alive until the graph is retired.
     private func installQuietZoneFeed(on host: UnifiedGraphHost) -> Bool {
-        guard let raw = host.rawGraph, let feed = ProfileAncFeed(stereoSampleRate: outputFormat.sampleRate) else { return false }
-        let process = unsafeBitCast(
-            N60AncLaneFeedProcess as @convention(c) (
-                UnsafeMutableRawPointer?, UnsafePointer<UnsafePointer<Float>>, UnsafePointer<UnsafeMutablePointer<Float>>,
-                UInt32, UInt32
-            ) -> Int32,
-            to: n60_external_process_fn.self)
-        guard n60_graph_set_external_processor(
-            OpaquePointer(raw), process, UnsafeMutableRawPointer(feed.pointer), feed.channels
-        ) == N60_STATUS_OK else { return false }
-        host.retainedResource = feed
-        return true
+        guard let feed = ProfileAncFeed(stereoSampleRate: outputFormat.sampleRate) else { return false }
+        return feed.bind(to: host)
     }
 
     /// The feed, while this session's graph carries it and renders (nil when the kernel renders).

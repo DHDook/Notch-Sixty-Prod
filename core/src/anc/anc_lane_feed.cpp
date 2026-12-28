@@ -463,6 +463,26 @@ int N60AncLaneFeedProcess(void *context, const float *const *in, float *const *o
     return 1;
 }
 
+int N60AncLaneFeedQuiescent(void *context) {
+    const auto *f = static_cast<const N60AncLaneFeed *>(context);
+    if (f == nullptr) return 0;
+    if (f->inner != nullptr) return 0;  // a hosted plug-in can make sound by itself
+    if (f->armed.load(std::memory_order_acquire) || f->gain != 0.0) return 0;
+    const uint64_t deadline = f->leaseDeadline.load(std::memory_order_acquire);
+    if (f->leaseWasActive || (deadline != 0u && f->rendered.load(std::memory_order_relaxed) < deadline)) return 0;
+    if (f->tapAmbient.demand.load(std::memory_order_acquire) || f->tapQuietZone.demand.load(std::memory_order_acquire)
+        || f->tapDrive.demand.load(std::memory_order_acquire)) {
+        return 0;
+    }
+    if ((f->snapshots.middle.load(std::memory_order_acquire) & 4u) != 0u) return 0;  // not adopted yet
+    if (f->haveSnapshot && f->snapshots.slots[f->snapshots.readSlot].enabled) return 0;
+    if (f->ff != nullptr) {
+        if (!N60FeedForwardLiveIsQuiescent(f->ff)) return 0;
+        if (f->refWrite.load(std::memory_order_acquire) > f->refRead.load(std::memory_order_relaxed)) return 0;
+    }
+    return 1;
+}
+
 bool N60AncLaneFeedSetInnerProcessor(N60AncLaneFeed *feed, N60AncLaneFeedInnerFn process, void *context) {
     if (feed == nullptr) return false;
     if (process != nullptr && (feed->config.programmeLeft != 0u || feed->config.programmeRight != 1u)) return false;
