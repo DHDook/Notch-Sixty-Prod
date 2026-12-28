@@ -118,6 +118,20 @@ final class ProfileAncFeed: @unchecked Sendable {
         channels = Self.channelCount
     }
 
+    /// E23 G129: the last snapshot a graph publish handed over was a disabled one. Read and written only by the owning
+    /// session's publish, under its graph refresh lock.
+    private var holdsDisabledTonal = false
+
+    /// A stereo graph publish's tonal snapshot. A disabled one after a disabled one changes nothing and is not handed
+    /// over: the feed counts as busy until the audio thread adopts a snapshot, which would restart the idle hold on every
+    /// republish of an unchanged graph. An enabled snapshot is always handed over.
+    func publishTonal(_ snapshot: inout N60ActiveQuietZoneSnapshot) -> Bool {
+        if !snapshot.enabled, holdsDisabledTonal { return true }
+        guard N60AncLaneFeedSetTonalSnapshot(pointer, &snapshot) else { return false }
+        holdsDisabledTonal = !snapshot.enabled
+        return true
+    }
+
     deinit { N60AncLaneFeedDestroy(pointer) }
 }
 

@@ -1202,7 +1202,7 @@ final class CoreAudioTransportSession {
             }
             if hosting, let feed = host.retainedResource as? ProfileAncFeed {
                 N60AncLaneFeedSetProgrammeScale(feed.pointer, programmeScale)
-                if !N60AncLaneFeedSetTonalSnapshot(feed.pointer, &tonal) {
+                if !feed.publishTonal(&tonal) {
                     return refuse(.specRejected)
                 }
                 armHostedQuietZoneFeed(feed, authorised: wantAuthorised)
