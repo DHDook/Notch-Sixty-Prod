@@ -46,7 +46,8 @@ struct ProductionPlaybackControlsRow: View {
         }
         return followingMacOS ? "Following macOS: change the output in System Settings."
             : "The output device Notch Sixty plays to; your Mac's sound output moves with it. While processing runs, "
-                + "it fades out, stays silent while it moves, and starts again."
+                + "it fades out, stays silent while it moves, and starts again. While processing is off and your Mac is "
+                + "kept silent, it stays silent and processing stays off."
     }
 
     private func chooseOutput(_ uid: String?) {

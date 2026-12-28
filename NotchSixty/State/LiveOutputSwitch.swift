@@ -12,6 +12,11 @@ protocol OutputSwitchTransport: AnyObject {
     var selectedOutputUID: String? { get }
     /// Processing has failed while it was switched off, so a new output must not start it.
     var mustStayStopped: Bool { get }
+    /// E36 G64: processing is off and the Mac is being kept silent. The switch moves the silent session and starts
+    /// nothing; a Stop changes nothing.
+    var staysOff: Bool { get }
+    /// E36 G64: with `staysOff`, silencing has been turned off since the switch began, so nothing is left to keep muted.
+    var silencingWithdrawn: Bool { get }
     /// UID and display name of every output the engine currently lists. Never reads the macOS default output.
     var availableOutputs: [(uid: String, name: String)] { get }
     /// Why no switch may begin now (a switch or a setup or rate change is under way); nil when one may.
@@ -28,6 +33,11 @@ protocol OutputSwitchTransport: AnyObject {
     func selectOutput(uid: String?) throws
     /// The normal start path, including the active-speaker failsafe and the first-start routing check.
     func startProcessing() async throws
+}
+
+extension OutputSwitchTransport {
+    var staysOff: Bool { false }
+    var silencingWithdrawn: Bool { false }
 }
 
 enum OutputSwitchOutcome: Equatable {
@@ -70,6 +80,7 @@ final class LiveOutputSwitch {
         let errorDescription: String?
         static let move = Step(errorDescription: "macOS did not move the sound output to it.")
         static let notRunning = Step(errorDescription: "Processing did not start on it.")
+        static let notSilenced = Step(errorDescription: "Notch Sixty could not silence it.")
         static let changed = Step(errorDescription: "The output or the setup changed while it was being switched.")
     }
 
@@ -106,14 +117,17 @@ final class LiveOutputSwitch {
 
         let mustStayStopped = transport.mustStayStopped
         let stops = transport.userStopCount
-        /// Stop or Quit since the switch began: nothing more is started.
-        func abandoned() -> Bool { transport.userStopCount != stops || protection?.isShutDown == true }
+        /// Stop, Quit or (while off) silencing turned off since the switch began: nothing more is started.
+        func abandoned() -> Bool {
+            transport.userStopCount != stops || protection?.isShutDown == true || transport.silencingWithdrawn
+        }
         if !mustStayStopped, let protection, !(await protection.raise()) {
             return .refused(reason: "Notch Sixty could not silence other apps first, so the output was not changed.")
         }
         if abandoned() {
+            let reason = transport.silencingWithdrawn ? "Silencing was turned off" : "Processing was stopped"
             protection?.releaseNow()
-            return .refused(reason: "Processing was stopped, so the output was not changed.")
+            return .refused(reason: reason + ", so the output was not changed.")
         }
 
         transport.stopProcessing()
@@ -125,8 +139,11 @@ final class LiveOutputSwitch {
             try await transport.startProcessing()
             if let protection {
                 if abandoned() { return stoppedSelected(uid, name: name(uid)) }
-                guard await transport.waitUntilRunning() else { throw Step.notRunning }
-                guard await protection.release(onto: uid) else { throw Step.changed }
+                guard await transport.waitUntilRunning() else {
+                    if transport.staysOff, abandoned() { return stoppedSelected(uid, name: name(uid)) }
+                    throw transport.staysOff ? Step.notSilenced : Step.notRunning
+                }
+                guard await protection.release(onto: uid, whileOff: transport.staysOff) else { throw Step.changed }
             }
             return .switched(name: name(uid))
         } catch {
@@ -150,7 +167,7 @@ final class LiveOutputSwitch {
         transport.stopProcessing()
         func kept(_ text: String) -> OutputSwitchOutcome {
             // A Stop asked for on the way back releases, as it does everywhere.
-            if abandoned() { protection?.releaseNow() } else { protection?.keep() }
+            if abandoned() { protection?.releaseNow() } else { protection?.keep(whileOff: transport.staysOff) }
             return .stoppedAfterFailure(reason: text)
         }
         let movedBack = await protection?.moveBack() ?? true
@@ -175,7 +192,7 @@ final class LiveOutputSwitch {
                     return .stoppedAfterFailure(reason: reason)
                 }
                 guard await transport.waitUntilRunning() else { throw Step.notRunning }
-                guard await protection.release(onto: previous ?? "") else { throw Step.changed }
+                guard await protection.release(onto: previous ?? "", whileOff: transport.staysOff) else { throw Step.changed }
             }
             return .rolledBack(reason: reason + " Back on the previous output.")
         } catch {
@@ -195,6 +212,8 @@ final class OutputSwitchEngineTransport: OutputSwitchTransport {
     private let start: (() async throws -> Void)?
     private var userStops = 0
     private var stopped = false
+    /// Decided as the switch begins, before the hold is raised.
+    private var latchedStaysOff: Bool?
 
     /// `start` replaces the product start path in tests of the adapter itself.
     init(engine: AudioIOEngine, start: (() async throws -> Void)? = nil) {
@@ -202,8 +221,22 @@ final class OutputSwitchEngineTransport: OutputSwitchTransport {
         self.start = start
     }
 
-    var userStopCount: Int { engine.transport.userStops }
+    var staysOff: Bool { latchedStaysOff ?? Self.keepsMacSilentWhileOff(engine) }
+    var silencingWithdrawn: Bool {
+        staysOff && !engine.transport.processingOffHoldAllowed && engine.lifecycleState == .idle
+    }
+
+    /// E36 G64: processing off with the Mac kept silent, by the silent session (running, starting or recovering) or by
+    /// the hold a failed change left. Not with the driver as input: the Mac plays into it wherever Notch Sixty plays.
+    static func keepsMacSilentWhileOff(_ engine: AudioIOEngine) -> Bool {
+        guard let hold = engine.transport.macOutputHold, !hold.driverHoldsMacOutput || hold.isKeeping,
+              engine.transport.processingOffHoldAllowed, engine.lifecycleState == .idle else { return false }
+        return engine.processingOffHoldBuilt || engine.transport.processingOffStartInFlight || hold.isKeptWhileOff
+    }
+
+    var userStopCount: Int { staysOff ? 0 : engine.transport.userStops }  // a Stop while off is no news
     func waitUntilRunning() async -> Bool {
+        if staysOff { return await waitUntilSilent() }
         let end = ContinuousClock.now + (engine.transport.macOutputHold?.timing.running ?? .seconds(5))
         while engine.lifecycleState != .running {
             // A Stop or a Quit ends the wait: nothing more is going to reach running.
@@ -213,7 +246,26 @@ final class OutputSwitchEngineTransport: OutputSwitchTransport {
         }
         return true
     }
+    /// The silent session on the new output, or the processing a Start asked for meanwhile. Gives up at once when none
+    /// is running or coming.
+    private func waitUntilSilent() async -> Bool {
+        let timing = engine.transport.macOutputHold?.timing
+        let began = ContinuousClock.now
+        let end = began + (timing?.running ?? .seconds(5))
+        // A silent start still under way (a plug-in rack takes a while) gets the slow-start limit, as the warning does.
+        let slowEnd = began + (timing?.slowStart ?? .seconds(30))
+        while !engine.transportRunning {
+            let nothingComing = engine.lifecycleState == .idle && !engine.processingOffHoldBuilt
+                && !engine.transport.processingOffStartInFlight
+            let now = ContinuousClock.now
+            if now >= slowEnd || (now >= end && !engine.transport.processingOffStartInFlight) || nothingComing || engine.lifecycleState == .failed
+                || engine.transport.macOutputHold?.isShutDown == true { return false }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return true
+    }
     var isProcessing: Bool {
+        if staysOff { return true }  // the protected order, not a plain pick
         // A Mac kept silent after a failed change is still mid-change: the next pick runs the protected switch.
         if engine.transport.macOutputHold?.isKeeping == true { return true }
         switch engine.lifecycleState {
@@ -232,6 +284,7 @@ final class OutputSwitchEngineTransport: OutputSwitchTransport {
         return engine.transport.macOutputHold?.blocker
     }
     func beginSwitch() {
+        latchedStaysOff = Self.keepsMacSilentWhileOff(engine)
         engine.transport.setOutputSwitchInProgress(true)
         userStops = engine.transport.userStops
     }
@@ -241,11 +294,19 @@ final class OutputSwitchEngineTransport: OutputSwitchTransport {
         engine.transport.setOutputSwitchInProgress(false)
     }
     func stopProcessing() {
+        if staysOff { return }  // selecting rebuilds the silent session by itself
         stopped = true
         engine.stopForSetupChange(cause: .stop)
     }
     func selectOutput(uid: String?) throws { try engine.selectOutput(uid: uid) }
     func startProcessing() async throws {
+        if staysOff {
+            // The engine's rebuild has asked for the silent session; ask again where a refused one left nothing.
+            if engine.lifecycleState == .idle, !engine.processingOffHoldBuilt, !engine.transport.processingOffStartInFlight {
+                engine.transport.processingOffRestart?()
+            }
+            return
+        }
         if stopped { engine.extendCrossoverGap() }  // the outputs only the new setup feeds
         if let start { return try await start() }
         // `ProductController`'s start, with its failsafe and first-start routing checks; without a product (previews and
@@ -292,11 +353,13 @@ enum DashboardOutputChoice {
         }
         let group = profiles != nil && engine.activeOutputGroup != nil
         // A group cannot be left inside the protected order, so on the tap path it is changed while stopped.
-        if group, transport.isProcessing, movesMac {
+        if group, transport.isProcessing, !transport.staysOff, movesMac {
             finished(Self.groupRefusal)
             return
         }
-        if group || !transport.isProcessing {
+        // No Output while the Mac is kept silent has nothing to move.
+        let clearsWhileOff = uid == nil && transport.staysOff && hold?.isKeeping != true
+        if group || !transport.isProcessing || clearsWhileOff {
             do {
                 if let profiles { leaveGroup(try profiles.chooseOutput(uid)) } else { try engine.selectOutput(uid: uid) }
                 // Only what was applied: a group may still be asking.
