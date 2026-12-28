@@ -230,9 +230,43 @@ struct ProductionDashboardView: View {
 
     private var playsGroup: Bool { profiles != nil && engine.activeOutputGroup != nil }
 
-    private func chooseOutput(_ uid: String?) throws {
-        guard let profiles else { return try engine.selectOutput(uid: uid) }
-        leavingGroup = try profiles.chooseOutput(uid)
+    private func chooseOutput(_ uid: String?) {
+        Self.chooseOutput(uid, engine: engine, profiles: profiles, leaveGroup: { leavingGroup = $0 }) {
+            actionError = $0
+        }
+    }
+
+    /// With the Mac kept silent the Mac's output moves behind the holding tap (E36 G71). A group only asks here; leaving
+    /// it is protected by the dialog.
+    @discardableResult
+    static func chooseOutput(
+        _ uid: String?, engine: AudioIOEngine, profiles: ProductProfileController?,
+        leaveGroup: @escaping (OutputGroupLeave?) -> Void, finished: @escaping (String?) -> Void
+    ) -> Task<Void, Never>? {
+        let change: () throws -> OutputGroupLeave? = {
+            guard let profiles else {
+                try engine.selectOutput(uid: uid)
+                return nil
+            }
+            return try profiles.chooseOutput(uid)
+        }
+        let report: (Result<OutputGroupLeave?, Error>) -> Void = { result in
+            switch result {
+            case .success(let question):
+                // No Output has nothing to move, and releases a Mac kept silent.
+                if uid == nil, engine.routeConfiguration.selectedOutputUID == nil {
+                    engine.transport.macOutputHold?.userStopped()
+                }
+                if profiles != nil { leaveGroup(question) }
+                finished(nil)
+            case .failure(let error): finished(error.localizedDescription)
+            }
+        }
+        guard engine.activeOutputGroup == nil else {
+            report(Result { try change() })
+            return nil
+        }
+        return SilentOutputChange.run(to: uid, engine: engine, pick: true, change: change, finished: report)
     }
 
     private var audioControls: some View {
@@ -248,7 +282,7 @@ struct ProductionDashboardView: View {
             HStack(spacing: DesignSpacing.m.pt) {
                 Picker("Output Device", selection: Binding(
                     get: { engine.routeConfiguration.selectedOutputUID },
-                    set: { uid in perform { try chooseOutput(uid) } }
+                    set: { uid in chooseOutput(uid) }
                 )) {
                     Text("No Output").tag(String?.none)
                     ForEach(engine.outputDevices) { device in

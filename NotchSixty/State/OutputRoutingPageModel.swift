@@ -56,17 +56,26 @@ final class OutputRoutingPageModel: ObservableObject {
     private let confirmedStore: ((OutputSetupDocument) throws -> Void)?
     private let legacy: () -> LegacyRoutingNotice?
     private let resetNote: () -> String?
+    private let behindHold: BehindHold
+
+    /// Runs a store, at once unless the Mac is kept silent and the document moves the output (E36 G71).
+    typealias BehindHold = (
+        _ next: OutputSetupDocument, _ change: @escaping () throws -> Void,
+        _ finished: @escaping (Result<Void, Error>) -> Void
+    ) -> Void
 
     init(
         load: @escaping () -> OutputSetupDocument?, store: @escaping (OutputSetupDocument) throws -> Void,
         confirmedStore: ((OutputSetupDocument) throws -> Void)? = nil,
-        legacy: @escaping () -> LegacyRoutingNotice? = { nil }, resetNote: @escaping () -> String? = { nil }
+        legacy: @escaping () -> LegacyRoutingNotice? = { nil }, resetNote: @escaping () -> String? = { nil },
+        behindHold: @escaping BehindHold = { _, change, finished in finished(Result { try change() }) }
     ) {
         self.load = load
         self.store = store
         self.confirmedStore = confirmedStore
         self.legacy = legacy
         self.resetNote = resetNote
+        self.behindHold = behindHold
     }
 
     /// Re-reads the shared document and the device list (the page calls this when it appears and when either changes).
@@ -428,23 +437,29 @@ final class OutputRoutingPageModel: ObservableObject {
     }
 
     private func write(
-        _ next: OutputSetupDocument, with store: (OutputSetupDocument) throws -> Void, whenStored: @escaping () -> Void
+        _ next: OutputSetupDocument, with store: @escaping (OutputSetupDocument) throws -> Void,
+        whenStored: @escaping () -> Void
     ) {
         if let issue = next.issue { return fail(issue) }
-        var stored = false
-        do {
-            try store(next)
-            errorText = nil
-            rebuildNotes = resetNote().map { [$0] } ?? []
-            stored = true
-        } catch SpeakerSetupRefusal.highPassLowered(let lowering) where confirmedStore != nil && !lowering.removesFilter {
-            errorText = nil
-            unconfirmed = (load(), next, whenStored)
-            pendingLowering = lowering
-        } catch { fail(error) }
-        document = load()?.withDetectedChannels(from: devices)
-        pruneDraft()
-        if stored { whenStored() }
+        behindHold(next, { try store(next) }) { [weak self] result in
+            guard let self else { return }
+            var stored = false
+            switch result {
+            case .success:
+                errorText = nil
+                rebuildNotes = resetNote().map { [$0] } ?? []
+                stored = true
+            case .failure(SpeakerSetupRefusal.highPassLowered(let lowering))
+                where confirmedStore != nil && !lowering.removesFilter:
+                errorText = nil
+                unconfirmed = (load(), next, whenStored)
+                pendingLowering = lowering
+            case .failure(let error): fail(error)
+            }
+            document = load()?.withDetectedChannels(from: devices)
+            pruneDraft()
+            if stored { whenStored() }
+        }
     }
 
     /// The user confirmed. Not when the setup is another one by now (a system switch while the question was open).

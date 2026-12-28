@@ -786,9 +786,11 @@ final class MacOutputHoldTests: XCTestCase {
         return phones
     }
 
-    private func assertMovedSilently(_ rig: Rig, file: StaticString = #filePath, line: UInt = #line) {
-        assertSilent(rig, on: "other", file: file, line: line)
-        XCTAssertEqual(rig.log.filter { $0 == "hold" || $0.hasPrefix("mac:") }, ["hold", "mac:other"], file: file, line: line)
+    private func assertMovedSilently(
+        _ rig: Rig, to uid: String = "other", file: StaticString = #filePath, line: UInt = #line
+    ) {
+        assertSilent(rig, on: uid, file: file, line: line)
+        XCTAssertEqual(rig.log.filter { $0 == "hold" || $0.hasPrefix("mac:") }, ["hold", "mac:\(uid)"], file: file, line: line)
         XCTAssertEqual(rig.log.last, "release", file: file, line: line)
         XCTAssertFalse(rig.tap.isOpen, file: file, line: line)
         XCTAssertNil(rig.hold.message, file: file, line: line)
@@ -889,6 +891,204 @@ final class MacOutputHoldTests: XCTestCase {
         XCTAssertEqual(rig.output.current, "speakers.elsewhere")
         assertKept(rig)
         rig.hold.releaseNow()
+    }
+
+    // MARK: The other paths that change the output (G71)
+
+    /// A system saved for the first device, then the Mac and the selection moved to the other.
+    private func savedForTheFirstDevice() async throws -> Rig {
+        let rig = try silentRig()
+        rig.product.profiles.saveCurrentSystemProfile(named: "Desk")
+        rig.product.profiles.associateSelectedSystemWithCurrentOutput()
+        await ProductionClockDoctorCard.useAsMaster("other", engine: rig.engine) { _ in }?.value
+        XCTAssertEqual(rig.output.current, "other")
+        rig.tap.onClose = { [unowned rig] in rig.log.append("release") }
+        rig.log = []
+        return rig
+    }
+
+    private func openSafeLaunch(_ rig: Rig) {
+        for _ in 0..<3 {
+            rig.product.recovery.recordStartFailure(.audioStart, description: "no")
+        }
+        XCTAssertTrue(rig.product.recovery.safeLaunchActive)
+    }
+
+    private func assertAnsweringMovesTheMac(_ answer: SafeLaunchAnswer, line: UInt = #line) async throws {
+        let rig = try await savedForTheFirstDevice()
+        if answer == .restoreLastKnownGood {
+            rig.product.recovery.recordSuccessfulStart(profiles: rig.product.profiles.makeBackupSnapshot())
+        }
+        openSafeLaunch(rig)
+        var failure: Error?
+        await rig.product.answerSafeLaunch(answer) { result in
+            if case .failure(let error) = result { failure = error }
+        }?.value
+        XCTAssertNil(failure, line: line)
+        XCTAssertFalse(rig.product.recovery.safeLaunchActive, line: line)
+        assertMovedSilently(rig, to: "dac", line: line)
+    }
+
+    func testOpeningNormallyFromSafeLaunchMovesTheMacBehindTheHold() async throws {
+        try await assertAnsweringMovesTheMac(.openNormally)
+    }
+
+    func testOpeningWithPlugInsBypassedMovesTheMacBehindTheHold() async throws {
+        try await assertAnsweringMovesTheMac(.bypassPlugIns)
+    }
+
+    func testRestoringTheLastKnownGoodSetupMovesTheMacBehindTheHold() async throws {
+        try await assertAnsweringMovesTheMac(.restoreLastKnownGood)
+    }
+
+    func testTheCrossoverEditorDoesNotLoadASystemThatWouldChangeTheOutputOfAKeptMac() async throws {
+        let rig = try silentRig()
+        let profiles = rig.product.profiles
+        profiles.saveCurrentSystemProfile(named: "Desk")
+        profiles.associateSelectedSystemWithCurrentOutput()
+        rig.output.refuseSet = true
+        await ProductionClockDoctorCard.useAsMaster("other", engine: rig.engine) { _ in }?.value
+        assertKept(rig)
+        profiles.missingSetupParts = ["the crossover"]
+        XCTAssertThrowsError(try profiles.loadStoredSystemBeforeEdit()) {
+            let text = $0.localizedDescription
+            XCTAssertTrue(text.contains("load the system again, or remove its crossover"), text)
+            XCTAssertFalse(text.contains("set or remove"), text)
+        }
+        XCTAssertEqual(rig.engine.routeConfiguration.selectedOutputUID, "other")
+        assertKept(rig)
+        rig.hold.releaseNow()
+    }
+
+    func testTheOldDashboardPickerMovesTheMacBehindTheHold() async throws {
+        let rig = try silentRig()
+        rig.tap.onClose = { [unowned rig] in rig.log.append("release") }
+        var said: String?
+        await ProductionDashboardView.chooseOutput(
+            "other", engine: rig.engine, profiles: rig.product.profiles, leaveGroup: { XCTAssertNil($0) },
+            finished: { said = $0 })?.value
+        XCTAssertNil(said)
+        assertMovedSilently(rig)
+    }
+
+    func testNoOutputOnTheOldDashboardPickerReleasesAKeptMac() async throws {
+        let rig = try silentRig()
+        rig.output.refuseSet = true
+        await ProductionClockDoctorCard.useAsMaster("other", engine: rig.engine) { _ in }?.value
+        assertKept(rig)
+        ProductionDashboardView.chooseOutput(
+            nil, engine: rig.engine, profiles: rig.product.profiles, leaveGroup: { XCTAssertNil($0) },
+            finished: { XCTAssertNil($0) })
+        XCTAssertNil(rig.engine.routeConfiguration.selectedOutputUID)
+        XCTAssertFalse(rig.tap.isOpen)
+        XCTAssertNil(rig.hold.message)
+    }
+
+    func testTheSetupOutputStepWithOneDeviceMovesTheMacBehindTheHold() async throws {
+        let rig = try silentRig()
+        rig.product.profiles.saveCurrentSystemProfile(named: "Desk")
+        rig.tap.onClose = { [unowned rig] in rig.log.append("release") }
+        let model = try setupModel(rig)
+        model.chooseOutput(uid: "other")
+        XCTAssertTrue(model.isChangingSetup, "every step waits")
+        await model.setupChangeTask?.value
+        XCTAssertFalse(model.isChangingSetup)
+        assertMovedSilently(rig)
+    }
+
+    /// Cancel and Close before the hold is up: nothing is selected or moved, and the Mac is released as before.
+    private func leaveWhileTheOutputStepWaits(_ leave: (SystemSetupFlowModel) -> Void) async throws {
+        let rig = try silentRig()
+        rig.product.profiles.saveCurrentSystemProfile(named: "Desk")
+        let model = try setupModel(rig)
+        model.begin()
+        XCTAssertTrue(model.isRunning, model.message ?? "")
+        model.chooseOutput(uid: "other")
+        let pending = try XCTUnwrap(model.setupChangeTask)
+        leave(model)
+        await pending.value
+        XCTAssertEqual(rig.engine.routeConfiguration.selectedOutputUID, "dac")
+        XCTAssertEqual(rig.output.current, "dac")
+        XCTAssertFalse(rig.output.log.contains("set:other"), "\(rig.output.log)")
+        XCTAssertFalse(rig.tap.isOpen)
+        XCTAssertNil(rig.hold.message)
+        XCTAssertNil(model.message)
+        XCTAssertNil(model.restoreFailure)
+        XCTAssertFalse(model.isChangingSetup)
+        XCTAssertTrue(rig.engine.isRunningSilentWhileOff)
+    }
+
+    func testCancelWhileTheSetupOutputStepWaitsChangesNothing() async throws {
+        try await leaveWhileTheOutputStepWaits { $0.cancel() }
+    }
+
+    func testCloseWhileTheSetupOutputStepWaitsChangesNothing() async throws {
+        try await leaveWhileTheOutputStepWaits { $0.closeForLater() }
+    }
+
+    func testCancelWhileTheSetupOutputStepWaitsLeavesAKeptMacSilent() async throws {
+        let rig = try silentRig()
+        rig.product.profiles.saveCurrentSystemProfile(named: "Desk")
+        rig.output.refuseSet = true
+        await ProductionClockDoctorCard.useAsMaster("other", engine: rig.engine) { _ in }?.value
+        assertKept(rig)
+        rig.output.refuseSet = false
+        let model = try setupModel(rig)
+        model.chooseOutput(uid: "dac")
+        let pending = try XCTUnwrap(model.setupChangeTask)
+        model.cancel()
+        await pending.value
+        XCTAssertEqual(rig.engine.routeConfiguration.selectedOutputUID, "other")
+        XCTAssertEqual(rig.output.current, "dac", "not moved")
+        assertKept(rig)
+        XCTAssertNil(model.message)
+        rig.hold.releaseNow()
+    }
+
+    func testASecondPickWhileTheSetupOutputStepWaitsIsNotTaken() async throws {
+        let rig = try silentRig()
+        rig.product.profiles.saveCurrentSystemProfile(named: "Desk")
+        let model = try setupModel(rig)
+        model.chooseOutput(uid: "other")
+        let pending = try XCTUnwrap(model.setupChangeTask)
+        model.chooseOutput(uid: "dac")
+        await pending.value
+        XCTAssertNil(model.setupChangeTask)
+        XCTAssertEqual(rig.engine.routeConfiguration.selectedOutputUID, "other")
+        XCTAssertEqual(rig.output.current, "other")
+        XCTAssertFalse(rig.tap.isOpen)
+        XCTAssertNil(model.message)
+    }
+
+    func testARefusalWhileTheSetupOutputStepWaitsIsSaidAndChangesNothing() async throws {
+        let rig = try silentRig()
+        rig.product.profiles.saveCurrentSystemProfile(named: "Desk")
+        rig.tap.startsOK = false
+        let model = try setupModel(rig)
+        model.chooseOutput(uid: "other")
+        await model.setupChangeTask?.value
+        XCTAssertEqual(model.message, SilentOutputChangeRefused.notSilenced.errorDescription)
+        XCTAssertFalse(model.isChangingSetup)
+        XCTAssertEqual(rig.engine.routeConfiguration.selectedOutputUID, "dac")
+        XCTAssertEqual(rig.output.current, "dac")
+    }
+
+    private func setupModel(_ rig: Rig) throws -> SystemSetupFlowModel {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("E36-G71-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let microphone = RoomCorrectionCalibrationController(
+            engine: rig.engine, inputCatalog: OfflineInputCatalog(devices: []),
+            permissionClient: OfflinePermission(status: .authorized))
+        let model = SystemSetupFlowModel(
+            engine: rig.engine, profiles: rig.product.profiles, microphone: microphone,
+            calibration: MultichannelCalibrationController(
+                engine: rig.engine, profiles: rig.product.profiles, microphone: microphone,
+                store: MultichannelCalibrationCampaignStore(rootDirectory: folder.appendingPathComponent("campaigns"))),
+            sessions: SystemSetupSessionStore(directory: folder.appendingPathComponent("sessions")),
+            roomProjectsDirectory: folder.appendingPathComponent("RoomCorrection"),
+            abxDirectory: folder.appendingPathComponent("ABX"), abxSwitchHold: 0)
+        model.outputGroupsEnabled = false
+        return model
     }
 
     // MARK: What lands inside a silent pick (G68)

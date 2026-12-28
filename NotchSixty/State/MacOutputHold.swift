@@ -75,6 +75,9 @@ final class MacOutputHold: OutputSwitchProtecting {
     @ObservationIgnored private var launchWatch: Task<Void, Never>?
     @ObservationIgnored private(set) var isShutDown = false
     @ObservationIgnored private var keptWhileOff = false
+    /// G72: processing runs with a DAC group but the Mac plays elsewhere than its leader, so it is kept silent until the
+    /// Mac is there. Outlives the group being left: the Mac must then be on the output in use.
+    @ObservationIgnored private var isAwaitingMac = false
 
     @ObservationIgnored private weak var engine: AudioIOEngine?
     @ObservationIgnored private let output: any SystemOutputControlling
@@ -127,13 +130,16 @@ final class MacOutputHold: OutputSwitchProtecting {
         movedAt = nil
         expected = nil
         let wasKeeping = isKeeping
+        let wasAwaiting = isAwaitingMac
         isKeeping = false
+        isAwaitingMac = false
         message = nil
         watchdog?.cancel()
         generation += 1
         guard await ensureHolding() else {
             if wasKeeping {
                 keep(whileOff: keptWhileOff)  // refused: the Mac is as silent as before, and still says so
+                isAwaitingMac = wasAwaiting
                 if engine?.transport.processingOffHoldAllowed == false { silencingTurnedOff() }
             }
             return false
@@ -218,6 +224,7 @@ final class MacOutputHold: OutputSwitchProtecting {
         expected = nil
         close()
         isKeeping = false
+        isAwaitingMac = false
         message = nil
     }
 
@@ -226,17 +233,67 @@ final class MacOutputHold: OutputSwitchProtecting {
         keptWhileOff = whileOff && engine?.lifecycleState != .running
         watchdog?.cancel()
         isKeeping = true
-        message = Self.keptMessage
+        isAwaitingMac = false
+        message = keptText
         watchdog = Task { [weak self, every = timing.keptCheck] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: every)
                 guard !Task.isCancelled, let self, isKeeping else { return }
                 let holding = await ensureHolding()
                 guard !Task.isCancelled, isKeeping else { return }
+                noteAwaitedMac()
                 message = !holding ? Self.lostMessage
-                    : engine?.lifecycleState == .running ? Self.notMovedMessage : Self.keptMessage
+                    : engine?.lifecycleState != .running ? keptText : isAwaitingMac ? awaitingText : Self.notMovedMessage
+                if holding, !isSettling { await releaseIfMacArrived() }
             }
         }
+    }
+
+    // MARK: Processing runs for a DAC group, the Mac elsewhere (G72)
+
+    /// Where the Mac has to play before a kept hold may end: the group's leader, else the output in use.
+    private var macTarget: String? {
+        engine?.activeOutputGroup?.leaderUID ?? engine?.routeConfiguration.selectedOutputUID
+    }
+
+    private func noteAwaitedMac() {
+        guard let engine, engine.lifecycleState == .running, !engine.transport.outputSwitchInProgress,
+              engine.activeOutputGroup != nil, let target = macTarget, !macIsOn(target) else { return }
+        keptWhileOff = false
+        expected = nil  // no move of ours to check: `macIsOn` decides
+        isAwaitingMac = true
+    }
+
+    /// Releases once the Mac is confirmed on the target and the group's own capture runs there.
+    private func releaseIfMacArrived() async {
+        guard isAwaitingMac, let engine, let target = macTarget, macIsOn(target),
+              engine.lifecycleState == .running, !engine.transport.outputSwitchInProgress else { return }
+        let asked = generation
+        try? await Task.sleep(for: timing.appsFollow)  // apps re-route on macOS's notice, after the property reads it
+        // Checked again: the Mac may have moved on, or the group may have changed, meanwhile.
+        guard !Task.isCancelled, asked == generation, isAwaitingMac, !engine.transport.outputSwitchInProgress,
+              macTarget == target, macIsOn(target), let selected = engine.routeConfiguration.selectedOutputUID
+        else { return }
+        _ = await release(onto: selected)
+    }
+
+    private var awaitingText: String {
+        let name = engine?.outputDevices.first { $0.uid == macTarget }?.name
+        return "Notch Sixty is playing, and keeps your Mac silent so nothing plays unprocessed. In System Settings, set "
+            + "your Mac's sound output to \(name.map { "\u{201C}\($0)\u{201D}" } ?? "the group's main device"). "
+            + "The sound is then released by itself."
+    }
+
+    /// G70: for a DAC group No Output is refused, so only the leader is pointed to.
+    private var keptText: String {
+        guard let engine, let group = engine.activeOutputGroup else { return Self.keptMessage }
+        return Self.groupKeptMessage(leader: engine.outputDevices.first { $0.uid == group.leaderUID }?.name)
+    }
+
+    static func groupKeptMessage(leader: String?) -> String {
+        "Notch Sixty is keeping your Mac silent so nothing plays unprocessed. In System Settings, set your Mac's sound "
+            + "output to \(leader.map { "\u{201C}\($0)\u{201D}" } ?? "the group's main device"), then press Start in "
+            + "Notch Sixty."
     }
 
     private func close() {
@@ -249,8 +306,9 @@ final class MacOutputHold: OutputSwitchProtecting {
 
     /// "Silence the Mac when processing is off" switched off: a hold kept for that silence has nothing left to do.
     func silencingTurnedOff() {
-        // With processing running the hold is covering for an output the session does not mute: it stays.
-        if isKeptWhileOff, engine?.lifecycleState == .idle { releaseNow() }
+        // With processing running the hold is covering for an output the session does not mute: it stays. One waiting
+        // for the Mac (G72) is that silence carried on after Start, so it ends too.
+        if isAwaitingMac || (isKeptWhileOff && engine?.lifecycleState == .idle) { releaseNow() }
     }
 
     /// Stop, asked for by the user while the Mac is kept silent, releases it. During a switch the switch itself answers.
@@ -286,6 +344,12 @@ final class MacOutputHold: OutputSwitchProtecting {
         guard !followsMacOS(), let target = engine?.processingOffSilenceTarget?.uid,
               let current = output.defaultOutputUID() else { return false }
         return current != target && current != N60_VD_DEVICE_UID
+    }
+
+    /// Whether macOS plays to `uid` or into the driver. False when its output cannot be read.
+    func macIsOn(_ uid: String) -> Bool {
+        let current = output.defaultOutputUID()
+        return current == uid || current == N60_VD_DEVICE_UID
     }
 
     /// Nil unless the Mac is being kept silent for the selected output and macOS plays to another one.
@@ -336,6 +400,12 @@ final class MacOutputHold: OutputSwitchProtecting {
             keptWhileOff = false
             pending = nil
             guard let selected = engine.routeConfiguration.selectedOutputUID else { return }
+            noteAwaitedMac()  // G72: a DAC group's Mac is never moved, so it is waited for
+            if isAwaitingMac {
+                message = awaitingText
+                await releaseIfMacArrived()
+                return
+            }
             if follows(selected) {
                 let asked = generation
                 // A Stop while the move was awaited has released the hold; it is not taken up again.

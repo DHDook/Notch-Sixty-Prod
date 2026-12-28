@@ -732,24 +732,43 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     func chooseOutput(uid: String) {
         do {
             try requireOwnSystem()
-            let device: AudioOutputDevice?
             if outputGroupsEnabled {
-                device = try connectedOutput(uid) // a choice only: the engine follows at Next on Speakers
-            } else {
-                try engine.selectOutput(uid: uid)
-                device = engine.selectedOutputDevice
+                // A choice only: the engine follows at Next on Speakers.
+                chose(try connectedOutput(uid))
+                return
             }
-            flow.outputConfigurationChanged(outputUID: device?.uid, sampleRate: device?.nominalSampleRate)
-            moveGroupLeader(to: device)
-            if speakerChoices.bass == .dspToSubOutputs, Int(device?.outputChannelCount ?? 0) < 3, !outputGroupIsMulti {
-                speakerChoices.bass = .fullRange
+            // E36 G71: with the Mac kept silent the Mac's output moves behind the holding tap. Every step waits for it.
+            guard !isChangingSetup else { return }
+            let run = runRevision
+            let task = SilentOutputChange.run(
+                to: uid, engine: engine, change: { [self] in
+                    guard run == runRevision else { throw CancellationError() }  // Cancel or Close came first
+                    try engine.selectOutput(uid: uid)
+                }
+            ) { [self] result in
+                setupChangeText = nil
+                setupChangeTask = nil
+                guard run == runRevision else { return }
+                switch result {
+                case .success: chose(engine.selectedOutputDevice)
+                case .failure(let error): message = error.localizedDescription
+                }
             }
-            rebuildArrangement(channelsInUse: min(flow.choices.arrangement?.outputs.channelsInUse ?? 2,
-                                                  max(Int(device?.outputChannelCount ?? 2), 2)))
-            message = nil
+            if let task { (setupChangeText, setupChangeTask) = ("Changing the output…", task) }
         } catch {
             message = error.localizedDescription
         }
+    }
+
+    private func chose(_ device: AudioOutputDevice?) {
+        flow.outputConfigurationChanged(outputUID: device?.uid, sampleRate: device?.nominalSampleRate)
+        moveGroupLeader(to: device)
+        if speakerChoices.bass == .dspToSubOutputs, Int(device?.outputChannelCount ?? 0) < 3, !outputGroupIsMulti {
+            speakerChoices.bass = .fullRange
+        }
+        rebuildArrangement(channelsInUse: min(flow.choices.arrangement?.outputs.channelsInUse ?? 2,
+                                              max(Int(device?.outputChannelCount ?? 2), 2)))
+        message = nil
     }
 
     func selectMicrophone(uid: String?) {

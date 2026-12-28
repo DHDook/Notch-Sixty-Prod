@@ -14,7 +14,7 @@ struct SilentMac {
     @MainActor final class Count { var value = 0 }
 
     /// `engine` must be running on `uid`, which is also what the Mac plays to.
-    init(_ engine: AudioIOEngine, playingOn uid: String, root: URL) throws {
+    init(_ engine: AudioIOEngine, playingOn uid: String, root: URL, appsFollow: Duration = .zero) throws {
         try requireGraduated(.silenceWhenOff)
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "SilentMac-\(UUID().uuidString)"))
         defaults.set(true, forKey: PreferenceKeys.Application.systemAudioHasRun)
@@ -27,7 +27,7 @@ struct SilentMac {
         timing.firstCallback = .milliseconds(100)
         timing.moveConfirmed = .milliseconds(100)
         timing.running = .seconds(5)
-        timing.appsFollow = .zero
+        timing.appsFollow = appsFollow
         timing.alive = .milliseconds(50)
         timing.keptCheck = .milliseconds(20)
         hold = MacOutputHold(
