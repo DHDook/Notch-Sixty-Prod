@@ -37,6 +37,9 @@ final class DriverSessionWiringTests: XCTestCase {
         init(selection: DriverCaptureSelection) { self.selection = selection }
         var isRunningForInputSwitch: Bool { running }
         var isFailedForInputSwitch: Bool { failed }
+        /// False stands for a failure the engine waits out: a missing or held DAC, or a change under way.
+        var outputFree = true
+        var needsTapFallbackForInputSwitch: Bool { failed && outputFree }
         func stopForInputSwitch() { log.append("stop"); running = false; failed = false }
         /// The user's Stop (any path that ends in `AudioIOEngine.stop`).
         var notes: [String] = []
@@ -81,6 +84,46 @@ final class DriverSessionWiringTests: XCTestCase {
         DriverCaptureSelection.Request(
             plugIn: 77, appGroupID: Self.group, access: plug, mapper: VirtualDeviceCaptureTests.FakeMapper(ring: ring),
             scheduler: scheduler, dacRates: { _, _ in Self.rates })
+    }
+
+    private final class Catalog: OutputDeviceCataloging {
+        var devices: [AudioOutputDevice]
+        init(_ devices: [AudioOutputDevice]) { self.devices = devices }
+        func outputDevices() throws -> [AudioOutputDevice] { devices }
+    }
+
+    private final class OneHeldDevice: AudioHardwareEvents {
+        var onDeviceListChanged: (() -> Void)?
+        var onSelectedOutputSampleRateChanged: (() -> Void)?
+        var onWillSleep: (() -> Void)?
+        var onDidWake: (() -> Void)?
+        var held: AudioDeviceID?
+        func start() throws {}
+        func monitorSampleRate(of deviceID: AudioDeviceID?) throws {}
+        func removeSelectedOutputSampleRateMonitor() {}
+        func stop() {}
+        func exclusiveAccessOwner(of deviceID: AudioDeviceID) -> pid_t? { deviceID == held ? getppid() : -1 }
+    }
+
+    /// The driver path running; output changes go into the engine's log, so their order can be read.
+    private func makeEngaged()
+        -> (DriverInputCoordinator, FakeEngine, DriverCaptureSelection, DriverInputCoordinatorTests.FakeOutput,
+            DriverEngineSwitcher) {
+        let selection = DriverCaptureSelection(), plug = DriverPlug()
+        let engine = FakeEngine(selection: selection)
+        let switcher = DriverEngineSwitcher(selection: selection, request: { [plug] in
+            DriverCaptureSelection.Request(plugIn: 77, appGroupID: Self.group, access: plug)
+        })
+        switcher.attach(engine)
+        retainedSwitchers.append(switcher)
+        let lease = DriverLeaseWriter(access: plug, scheduler: VirtualDeviceDriverTests.ManualScheduler(), sessionToken: 3)
+        let output = DriverInputCoordinatorTests.FakeOutput()
+        let coordinator = DriverInputCoordinator(
+            driver: DriverStatusModel(discovery: DriverDiscovery(access: plug), lease: lease),
+            output: output, store: DriverInputCoordinatorTests.FakeStore(), hooks: switcher.hooks)
+        coordinator.switchTo(.virtualDriver)
+        output.onSet = { [weak engine] in engine?.log.append("output:\($0)") }
+        return (coordinator, engine, selection, output, switcher)
     }
 
     // MARK: Attachment at the standard rates
@@ -354,6 +397,120 @@ final class DriverSessionWiringTests: XCTestCase {
                 XCTAssertTrue(engine.log.isEmpty)
             }
         }
+    }
+
+    /// G47: a later Start or rebuild that fails turns the driver off and starts the tap before the output returns. The
+    /// failed engine counts as wanting a restart, or the DAC would come back unmuted.
+    func testALaterFailureFallsBackToTheTapBeforeTheOutputReturns() {
+        let (coordinator, engine, selection, output, _) = makeEngaged()
+        engine.log.removeAll()
+        engine.running = false
+        engine.failed = true
+        coordinator.reconcile()
+        XCTAssertEqual(engine.log, ["stop", "start:tap", "output:dac.uid"])
+        XCTAssertTrue(engine.running)
+        XCTAssertNil(selection.current)
+        XCTAssertEqual(coordinator.path, .processTap)
+        XCTAssertEqual(output.current, "dac.uid")
+        XCTAssertEqual(engine.notes, [DriverInputCoordinator.playbackFailedMessage])
+        XCTAssertEqual(coordinator.statusMessage, DriverInputCoordinator.playbackFailedMessage)
+
+        engine.log.removeAll()
+        coordinator.reconcile()
+        XCTAssertTrue(engine.log.isEmpty, "never re-engages by itself")
+    }
+
+    /// G47: when the tap cannot start either, the Mac stays silent on the virtual device with the error.
+    func testALaterFailureStaysSilentWhileTheTapCannotStart() {
+        let (coordinator, engine, _, output, _) = makeEngaged()
+        engine.running = false
+        engine.failed = true
+        engine.startError = DriverCaptureError.open("DAC fault")
+        engine.log.removeAll()
+        coordinator.reconcile()
+        coordinator.reconcile()
+        XCTAssertEqual(output.current, N60_VD_DEVICE_UID)
+        XCTAssertFalse(engine.log.contains("output:dac.uid"))
+        XCTAssertEqual(coordinator.lifecycle.state, .waitingForInputDevice)
+        XCTAssertTrue(coordinator.statusMessage?.hasPrefix(DriverInputCoordinator.playbackFailedMessage) == true)
+        XCTAssertTrue(coordinator.statusMessage?.contains("silent") == true)
+
+        engine.startError = nil
+        engine.log.removeAll()
+        coordinator.reconcile()
+        XCTAssertEqual(engine.log.suffix(2), ["start:tap", "output:dac.uid"])
+        XCTAssertEqual(coordinator.lifecycle.state, .running)
+    }
+
+    /// G47: a DAC that is missing or being recovered, a failure with no free output and a user Stop leave the driver on.
+    func testOnlyAFailureWithAFreeOutputTurnsTheDriverOff() {
+        let (coordinator, engine, _, output, _) = makeEngaged()
+        engine.log.removeAll()
+        coordinator.reconcile()  // running, or recovering: not failed
+        engine.failed = true
+        engine.outputFree = false
+        coordinator.reconcile()
+        engine.userStop()
+        engine.outputFree = true
+        coordinator.reconcile()
+        XCTAssertEqual(engine.log, ["userStop"])
+        XCTAssertEqual(coordinator.path, .virtualDriver)
+        XCTAssertEqual(output.current, N60_VD_DEVICE_UID)
+    }
+
+    /// G47, the real engine: which failures fall back, and a failure while processing was off restarts silent.
+    func testTheEngineFallsBackOnlyFromAFailureWithItsOutputFreeAndKeepsProcessingOff() throws {
+        let device = AudioOutputDevice(
+            deviceID: 41, uid: "dac", name: "DAC", nominalSampleRate: 48_000,
+            availableSampleRateRanges: [AudioSampleRateRange(minimum: 8_000, maximum: 384_000)], outputChannelCount: 2)
+        for processingOff in [false, true] {
+            let catalog = Catalog([device]), monitor = ProcessingOffSilenceTests.FakeMonitor()
+            let engine = AudioIOEngine(deviceCatalog: catalog, eventMonitor: monitor)
+            _ = try engine.refreshOutputDevices()
+            try engine.selectOutput(uid: "dac")
+            engine.transport.processingOffHoldAllowed = true
+            try engine.installTestingStereoSession(
+                try CoreAudioTransportSession(testingSelectedOutput: device, sampleRate: 48_000))
+            if processingOff { engine.switchProcessingOff() }
+            XCTAssertFalse(engine.needsTapFallbackForInputSwitch, "running")
+            engine.forceFailedState(DriverCaptureError.open("fault"))
+            XCTAssertTrue(engine.needsTapFallbackForInputSwitch)
+
+            monitor.hogOwner = getppid()
+            XCTAssertFalse(engine.needsTapFallbackForInputSwitch, "held by another app")
+            monitor.hogOwner = -1
+            catalog.devices = []
+            _ = try engine.refreshOutputDevices()
+            XCTAssertFalse(engine.needsTapFallbackForInputSwitch, "DAC missing")
+
+            engine.stopForInputSwitch()
+            XCTAssertEqual(engine.transport.inputSwitchRestartsSilent, processingOff)
+            XCTAssertFalse(engine.needsTapFallbackForInputSwitch)
+        }
+    }
+
+    /// G47: another app holding any member of a multi-DAC group is waited for too, not only the leader.
+    func testAHeldGroupMemberIsWaitedForNotFallenBackFrom() throws {
+        try requireGraduated(.multiDAC)
+        let devices = [(41, "main"), (43, "sat")].map { id, uid in
+            AudioOutputDevice(
+                deviceID: AudioDeviceID(id), uid: uid, name: uid, nominalSampleRate: 48_000,
+                availableSampleRateRanges: [AudioSampleRateRange(minimum: 8_000, maximum: 384_000)], outputChannelCount: 2)
+        }
+        let monitor = OneHeldDevice()
+        let engine = AudioIOEngine(deviceCatalog: Catalog(devices), eventMonitor: monitor)
+        _ = try engine.refreshOutputDevices()
+        try engine.selectOutput(uid: "main")
+        engine.setOutputGroup(OutputGroup(
+            members: ["main", "sat"].map { OutputGroupMember(deviceUID: $0, detectedChannelCount: 2, channelsInUse: 2) },
+            leaderUID: "main"))
+        try engine.installTestingStereoSession(
+            try CoreAudioTransportSession(testingSelectedOutput: devices[0], sampleRate: 48_000))
+        engine.forceFailedState(DriverCaptureError.open("fault"))
+        XCTAssertTrue(engine.needsTapFallbackForInputSwitch)
+        monitor.held = 43
+        XCTAssertFalse(engine.needsTapFallbackForInputSwitch)
+        engine.stopForInputSwitch()
     }
 
     /// G22: the three layouts with no protocol code are refused with their own name, in the stereo and binaural paths.

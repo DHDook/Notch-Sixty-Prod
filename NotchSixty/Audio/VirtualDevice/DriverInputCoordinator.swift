@@ -12,8 +12,8 @@ import Foundation
 // Switching away: start the tap session while the virtual device is still the default, then restore the output, then
 // release the lease. A missing, refused or unknown-version driver enters `waitingForInputDevice` while the tap session
 // keeps running. Once the path has engaged it never waits: if the virtual device stops being the output or vanishes, or
-// the ring session cannot start, the driver turns off and returns to the tap; it never re-engages by itself or takes
-// back a picked output (owner, 27 Dec 2026).
+// the ring session cannot start, or playback later fails (G47), the driver turns off and returns to the tap; it never
+// re-engages by itself or takes back a picked output (owner, 27 Dec 2026).
 
 /// What the engine side does around a source change. Production closures are `DriverEngineSwitcher`'s (E36 S3b);
 /// tests record the order.
@@ -25,6 +25,9 @@ struct InputSwitchHooks {
     var applyFailure: () -> String? = { nil }
     /// Why the driver source cannot be built, asked before anything is moved or stopped (nil: it can).
     var preflight: () -> String? = { nil }
+    /// E36 G47: playback has failed for a reason the tap path may get round: not mid-switch or mid-rebuild, and every
+    /// output present and free.
+    var playbackFailed: () -> Bool = { false }
     /// A plain message for the main window and menu panel.
     var announce: (String) -> Void = { _ in }
 }
@@ -35,6 +38,7 @@ final class DriverInputCoordinator {
     private(set) var path: AudioInputPath = .processTap
     private(set) var statusMessage: String?
     static let outputChangedMessage = "The virtual audio driver was turned off because the Mac's sound output changed."
+    static let playbackFailedMessage = "The virtual audio driver was turned off because processing failed."
     /// This run has chosen the driver path, so a stored previous output is its own and not a crashed run's.
     private var choseDriverPath = false
     /// The engine has not been moved to the driver's ring: its session, if it runs, is still the tap's.
@@ -108,7 +112,9 @@ final class DriverInputCoordinator {
         }
         if turnOffIfLost() { return }
         switch lifecycle.state {
-        case .running: publishLatency()
+        case .running:
+            // G47 (owner, 27 Dec 2026): a later failure falls back to the tap; silence is kept only if that fails too.
+            if hooks.playbackFailed() { turnOff(Self.playbackFailedMessage) } else { publishLatency() }
         case .waitingForInputDevice:
             // G49: macOS was asked once. Asking again would take back an output picked meanwhile, so only wait for the
             // readback, and give up after `takeoverPollLimit` polls.

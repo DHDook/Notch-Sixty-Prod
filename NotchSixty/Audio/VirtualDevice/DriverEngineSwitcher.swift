@@ -10,6 +10,9 @@ protocol InputSwitchEngine: AnyObject {
     var isRunningForInputSwitch: Bool { get }
     /// True when the last start failed and left the engine in its failed state (it must be stopped before it can start).
     var isFailedForInputSwitch: Bool { get }
+    /// E36 G47: failed, with no rebuild or change under way and every output present and free. A missing or held DAC is
+    /// waited for on the driver path instead.
+    var needsTapFallbackForInputSwitch: Bool { get }
     func stopForInputSwitch()
     func startForInputSwitch() throws
     func noteInputSwitch(_ message: String)
@@ -28,10 +31,18 @@ extension AudioIOEngine: InputSwitchEngine {
     func stopForInputSwitch() {
         // E38 I6 fix: remember that processing was off, so every restart of this switch (and each retry after a refused
         // one, which clears the hold) starts silent and never turns processing on by itself.
+        // G47: a failure clears the hold, so a session that failed while processing was off remembers that here.
         transport.inputSwitchRestartsSilent = transport.processingOffHold
+            || (lifecycleState == .failed && transport.failedWhileProcessingOff)
         stop()
     }
     var isFailedForInputSwitch: Bool { lifecycleState == .failed }
+    var needsTapFallbackForInputSwitch: Bool {
+        guard lifecycleState == .failed, !transport.setupChangeRunning, !recovery.userRateChangeInFlight,
+              absentGroupMemberUIDs().isEmpty, let output = selectedOutputDevice else { return false }
+        let used = Set((activeOutputGroup?.deviceUIDs ?? []) + [output.uid])
+        return !outputDevices.contains { used.contains($0.uid) && exclusiveHolder(of: $0) != nil }
+    }
     func noteInputSwitch(_ message: String) { setLastError(message) }
     var userStopsForInputSwitch: Int { transport.userStops }
     var silencesWhileOffForInputSwitch: Bool { transport.processingOffHoldAllowed }
@@ -83,6 +94,7 @@ final class DriverEngineSwitcher {
                 guard let self, request() == nil else { return nil }
                 return Self.notReadyMessage
             },
+            playbackFailed: { [weak self] in self?.engine?.needsTapFallbackForInputSwitch ?? false },
             announce: { [weak self] message in self?.engine?.noteInputSwitch(message) })
     }
 
@@ -107,12 +119,12 @@ final class DriverEngineSwitcher {
     private func fadeOut() {
         guard let engine else { return }
         honourUserStop()
-        // A restart still owed (refused while idle, or left `failed` with no Stop since) counts as running: otherwise a
+        // A failed engine (a Stop leaves it idle) and a restart still owed while idle count as running: otherwise a
         // switch back would start no tap session and the output would return to the DAC unmuted.
-        let owed = retry == .afterFade || (retry == .afterFailedStart && engine.isFailedForInputSwitch)
-        wasRunning = engine.isRunningForInputSwitch || owed
+        let active = engine.isRunningForInputSwitch || engine.isFailedForInputSwitch
+        wasRunning = active || retry == .afterFade
         retry = .none
-        if engine.isRunningForInputSwitch { engine.stopForInputSwitch() }
+        if active { engine.stopForInputSwitch() }
     }
 
     private func apply(_ path: AudioInputPath) {

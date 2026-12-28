@@ -39,6 +39,8 @@ final class TransportSessionState {
     @ObservationIgnored var processingOffHoldAllowed = false
     /// E38 I6 fix: the input switch stopped a silent processing-off session; its restarts (and retries) start silent.
     @ObservationIgnored var inputSwitchRestartsSilent = false
+    /// E36 G47: processing was off when the engine last failed (the failure clears the hold).
+    @ObservationIgnored var failedWhileProcessingOff = false
     /// Set by the coordinator: starts the session silent again (with its plug-in rack) after a rebuild while held.
     @ObservationIgnored var processingOffRestart: (@MainActor () -> Void)?
     /// E39 S6d: set by `ProductProfileController`: why playback must not start (a stored crossover is not in the engine).

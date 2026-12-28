@@ -13,6 +13,7 @@ final class DriverInputCoordinatorTests: XCTestCase {
         var log: [String] = []
         /// Shares the hooks' event list, so a test sees the order of output moves and engine steps.
         var events: LogBox?
+        var onSet: ((String) -> Void)?
         var refuseSet = false
         /// Reports success but leaves the output where it was.
         var ignoreSet = false
@@ -23,6 +24,7 @@ final class DriverInputCoordinatorTests: XCTestCase {
         func setDefaultOutput(uid: String) -> Bool {
             log.append("set:\(uid)")
             events?.events.append("set:\(uid)")
+            onSet?(uid)
             guard !refuseSet, !absent.contains(uid), isDevicePresent(uid: uid) else { return false }
             if !ignoreSet { current = uid }
             return true
@@ -169,12 +171,39 @@ final class DriverInputCoordinatorTests: XCTestCase {
 
     // MARK: Never an unmuted gap (the DAC may only be the default output while the tap session mutes it)
 
+    func testAFailedEngineTurnsTheDriverOffWithTheTapStartedBeforeTheOutputReturns() {
+        let rig = Rig()
+        rig.engage()
+        rig.coordinator.reconcile()
+        XCTAssertTrue(rig.log.events.isEmpty)
+        rig.playbackFailed = true
+        rig.coordinator.reconcile()
+        XCTAssertEqual(rig.log.events, ["fadeOut", "source:processTap", "fadeIn", "set:dac.uid"])
+        XCTAssertEqual(rig.notes, [DriverInputCoordinator.playbackFailedMessage])
+        XCTAssertFalse(rig.lease.isActive)
+        rig.log.events.removeAll()
+        rig.coordinator.reconcile()
+        XCTAssertTrue(rig.log.events.isEmpty, "never re-engages by itself")
+    }
+
+    func testAFailedEngineIsNotActedOnWhileTheTakeoverIsUnfinished() {
+        let rig = Rig()
+        rig.playbackFailed = true  // the tap session beside the waiting switch is not the driver's to judge
+        rig.output.refuseSet = true
+        rig.coordinator.switchTo(.virtualDriver)
+        rig.coordinator.reconcile()
+        XCTAssertEqual(rig.coordinator.path, .virtualDriver)
+        XCTAssertEqual(rig.coordinator.lifecycle.state, .waitingForInputDevice)
+        XCTAssertTrue(rig.notes.isEmpty)
+    }
+
     /// Hooks with settable failures, sharing one event list with the output.
     private final class Rig {
         let plug = Plug(), output = FakeOutput(), store = FakeStore(), log = LogBox()
         var preflightFailure: String?
         var startFailure: String?
         var ringFailure: String?
+        var playbackFailed = false
         var notes: [String] = []
         private(set) var coordinator: DriverInputCoordinator!
         let lease: DriverLeaseWriter
@@ -194,6 +223,7 @@ final class DriverInputCoordinatorTests: XCTestCase {
                 fadeIn: { [log] in log.events.append("fadeIn") },
                 applyFailure: { failure },
                 preflight: { [unowned self] in preflightFailure },
+                playbackFailed: { [unowned self] in playbackFailed },
                 announce: { [unowned self] in notes.append($0) })
             coordinator = DriverInputCoordinator(driver: driver, output: output, store: store, hooks: hooks)
         }
