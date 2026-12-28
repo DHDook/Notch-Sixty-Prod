@@ -27,6 +27,26 @@ final class UserDefaultsPreviousOutputStore: PreviousOutputStoring {
     }
 }
 
+/// E36 G58 (owner, 28 Dec 2026): whether the user listens through the virtual audio driver, remembered across launches.
+protocol DriverChoiceStoring: AnyObject {
+    var listensThroughDriver: Bool { get set }
+}
+
+/// For this run only (tests and previews).
+final class SessionDriverChoiceStore: DriverChoiceStoring {
+    var listensThroughDriver = false
+}
+
+final class UserDefaultsDriverChoiceStore: DriverChoiceStoring {
+    static let key = "e36.listensThroughDriver"
+    private let defaults: UserDefaults
+    init(defaults: UserDefaults = ProductProcessEnvironment.preferences) { self.defaults = defaults }
+    var listensThroughDriver: Bool {
+        get { defaults.bool(forKey: Self.key) }
+        set { defaults.set(newValue, forKey: Self.key) }
+    }
+}
+
 final class CoreAudioSystemOutputController: SystemOutputControlling {
     private static let defaultOutputAddress = AudioObjectPropertyAddress(
         mSelector: kAudioHardwarePropertyDefaultOutputDevice,

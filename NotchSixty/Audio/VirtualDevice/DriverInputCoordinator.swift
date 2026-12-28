@@ -14,6 +14,10 @@ import Foundation
 // keeps running. Once the path has engaged it never waits: if the virtual device stops being the output or vanishes, or
 // the ring session cannot start, or playback later fails (G47), the driver turns off and returns to the tap; it never
 // re-engages by itself or takes back a picked output (owner, 27 Dec 2026).
+//
+// Remembered choice (E36 G58, owner, 28 Dec 2026): stored once the driver path engages; cleared by the user's switch off
+// or by the user moving the Mac's output away. Quit, a crash, a vanished driver and the app's own fallbacks keep it, and
+// the next launch takes the driver path by the same steps as the switch.
 
 /// What the engine side does around a source change. Production closures are `DriverEngineSwitcher`'s (E36 S3b);
 /// tests record the order.
@@ -53,6 +57,12 @@ final class DriverInputCoordinator {
     private var outputAtChoice: String?
     /// Why the app turned the driver off by itself; kept on show until the user next switches.
     private var turnOffNotice: String?
+    /// Why the last attempt to engage was refused.
+    private var refusal: String?
+    /// The output a crashed run's record was just restored to: the next takeover records it even if macOS does not yet
+    /// read it back.
+    private var recoveredOutput: String?
+    private let choice: any DriverChoiceStoring
 
     private let driver: DriverStatusModel
     private let output: any SystemOutputControlling
@@ -66,7 +76,9 @@ final class DriverInputCoordinator {
     /// returns nil (nothing known yet) writes nothing.
     init(driver: DriverStatusModel, output: any SystemOutputControlling, store: any PreviousOutputStoring,
          hooks: InputSwitchHooks = InputSwitchHooks(), virtualDeviceUID: String = N60_VD_DEVICE_UID,
-         latency: DriverLatencyReporter? = nil, latencySource: @escaping () -> DriverLatencyInputs? = { nil }) {
+         latency: DriverLatencyReporter? = nil, latencySource: @escaping () -> DriverLatencyInputs? = { nil },
+         choice: any DriverChoiceStoring = SessionDriverChoiceStore()) {
+        self.choice = choice
         self.latency = latency
         self.latencySource = latencySource
         self.driver = driver
@@ -81,6 +93,33 @@ final class DriverInputCoordinator {
     private var pollsAwaitingTakeover: Int?
 
     var status: DriverStatus { driver.refresh() }
+    var remembersDriver: Bool { choice.listensThroughDriver }
+    /// macOS has been asked for the virtual device and has not yet read it back (G49).
+    var isAwaitingTakeover: Bool { path == .virtualDriver && pollsAwaitingTakeover != nil }
+
+    /// Launch only: takes the remembered driver path by the switch's own steps. Nil when it engaged, or waits for macOS to
+    /// report the takeover; otherwise why it could not, for `declineRemembered`.
+    func restoreRememberedDriver() -> String? {
+        let probed = driver.refresh()
+        guard probed.isUsable else { return AudioInputPathPresentation(status: probed).headline + "." }
+        refusal = nil
+        switchTo(.virtualDriver)
+        if path == .virtualDriver, lifecycle.state == .running || isAwaitingTakeover { return nil }
+        let reason = refusal ?? turnOffNotice ?? "It could not be engaged."
+        // Nothing keeps waiting for the driver: a later poll must not take it in the middle of this run.
+        if path == .virtualDriver {
+            move(to: .switchingInput)
+            releaseDriver()
+        }
+        return reason
+    }
+
+    /// The remembered driver path cannot be used in this run: normal capture, with the reason on show. The choice is kept.
+    func declineRemembered(_ reason: String) {
+        // A tap session still owed keeps the output where it is: giving it back now would play unmuted.
+        guard !tapStartPending else { return }
+        turnOff("The virtual audio driver is not in use, so Notch Sixty is on the normal capture path. \(reason) Your choice is kept for the next launch.")
+    }
 
     /// The switch. Returns the path now in effect (`.virtualDriver` while waiting for the driver: the choice stands).
     @discardableResult
@@ -98,7 +137,9 @@ final class DriverInputCoordinator {
             tapStartPending = false
             outputAtChoice = output.defaultOutputUID()
             engageDriver()
-        case .processTap: releaseDriver()
+        case .processTap:
+            choice.listensThroughDriver = false
+            releaseDriver()
         }
         return path
     }
@@ -163,7 +204,9 @@ final class DriverInputCoordinator {
     /// First launch after a crash: gives the output back if the crashed run left the virtual device as the default. Runs
     /// again on every `prepareForUse`, so it does nothing once this run has chosen the driver path.
     func recoverAfterCrash() {
-        guard !choseDriverPath, store.previousOutputUID != nil else { return }
+        guard !choseDriverPath, let previous = store.previousOutputUID else { return }
+        let current = output.defaultOutputUID()
+        if current == nil || current == virtualDeviceUID, previous != virtualDeviceUID { recoveredOutput = previous }
         restoreOutput()
     }
 
@@ -183,9 +226,10 @@ final class DriverInputCoordinator {
             return
         }
         let current = output.defaultOutputUID()
-        if current != virtualDeviceUID {
+        // A recovery's restore may still be on its way: ask for the virtual device again so it lands last.
+        if current != virtualDeviceUID || recoveredOutput != nil {
             let recorded = store.previousOutputUID == nil
-            if recorded { store.previousOutputUID = current }
+            if recorded { store.previousOutputUID = current == nil || current == virtualDeviceUID ? recoveredOutput ?? current : current }
             guard output.setDefaultOutput(uid: virtualDeviceUID) else {
                 if recorded { store.previousOutputUID = nil }
                 driver.releaseLease()
@@ -193,6 +237,7 @@ final class DriverInputCoordinator {
                 return
             }
         }
+        recoveredOutput = nil
         holdsOutput = false
         unconfirmedReads = 0
         confirmOutput()
@@ -215,6 +260,7 @@ final class DriverInputCoordinator {
         hooks.fadeIn()
         publishLatency()
         statusMessage = nil
+        choice.listensThroughDriver = true
         move(to: .running)
     }
 
@@ -291,12 +337,18 @@ final class DriverInputCoordinator {
             guard outputMovedOffVirtualDevice(), let current = output.defaultOutputUID() else { return false }
             guard let chosen = outputAtChoice else { outputAtChoice = current; return false }
             guard current != chosen else { return false }
+            // The user picked another output; an unplugged one moves the default by itself and keeps the choice.
+            if output.isDevicePresent(uid: chosen) { choice.listensThroughDriver = false }
         } else {
             confirmOutput()
             let moved = outputMovedOffVirtualDevice()
             if moved, !holdsOutput { unconfirmedReads += 1 }
             guard (moved && (holdsOutput || unconfirmedReads > 1)) || !driver.refresh().isUsable
                     || !output.isDevicePresent(uid: virtualDeviceUID) else { return false }
+            // Moved while the driver is still there is the user's pick; a driver that vanished takes the output with it.
+            if moved, holdsOutput, driver.refresh().isUsable, output.isDevicePresent(uid: virtualDeviceUID) {
+                choice.listensThroughDriver = false
+            }
         }
         turnOff(Self.outputChangedMessage)
         return true
@@ -313,6 +365,7 @@ final class DriverInputCoordinator {
 
     /// Beside a running tap session the path waits; with the engine already off the tap it turns off instead.
     private func cannotEngage(_ reason: String, waiting: String = "") {
+        refusal = reason
         guard onTapSession else {
             turnOff("The virtual audio driver was turned off. \(reason)")
             return

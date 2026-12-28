@@ -209,6 +209,7 @@ final class AudioInputPathModel: ObservableObject {
     func select(_ path: AudioInputPath) {
         if path == .virtualDriver, !status.isUsable { return }
         guard path != selectedPath else { return }
+        launchChoiceSettled = true  // the user's own choice stands over the remembered one
         if let coordinator {
             selectedPath = coordinator.switchTo(path)
             waitingMessage = coordinator.statusMessage
@@ -219,6 +220,49 @@ final class AudioInputPathModel: ObservableObject {
         selectedPath = path
         onSwitch(path)
         onPathActivity?()
+    }
+
+    private var launchChoiceSettled = false
+
+    /// E36 G58: a remembered driver choice still to be applied. Monitoring runs only with the driver feature on.
+    var hasRememberedChoiceToApply: Bool {
+        !launchChoiceSettled && monitorTask != nil && selectedPath == .processTap && coordinator?.remembersDriver == true
+    }
+
+    /// Launch: takes the remembered driver path before `start` (what launch starts anyway), so processing never starts on
+    /// the tap first. `start` is given true when the path was taken. The driver stays the Mac's output only if a session
+    /// then runs; otherwise, and when `blocker` or the driver refuses, the app is on normal capture with a message, the
+    /// choice is kept, and `afterFallback` runs if a taken path had to be given up. Once per run.
+    func applyingRememberedChoice(
+        blocker: () -> String?, sessionRunning: () -> Bool, afterFallback: () -> Void = {},
+        start: (_ tookDriver: Bool) async -> Void
+    ) async {
+        guard hasRememberedChoiceToApply, let coordinator else { return await start(false) }
+        launchChoiceSettled = true
+        var failure = blocker()
+        let tookDriver: Bool
+        if failure == nil {
+            failure = coordinator.restoreRememberedDriver()
+            tookDriver = failure == nil
+            set(\.status, probe())
+            publish(coordinator)
+        } else {
+            tookDriver = false
+        }
+        // A takeover macOS has not announced yet (G49) is waited for, so nothing starts on the tap first and the session
+        // check below still happens. The listener engages it; the poll gives up.
+        while coordinator.isAwaitingTakeover, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(50)) }
+        await start(tookDriver && coordinator.path == .virtualDriver)
+        if tookDriver {
+            // Lost or switched off meanwhile: the coordinator has already said so.
+            guard coordinator.path == .virtualDriver, !coordinator.isAwaitingTakeover, !sessionRunning() else { return }
+            failure = "No audio session could be kept running on it."
+        }
+        guard let failure, coordinator.remembersDriver, tookDriver || coordinator.path == .processTap else { return }
+        coordinator.declineRemembered(failure)
+        set(\.status, probe())
+        publish(coordinator)
+        if tookDriver { afterFallback() }
     }
 
     private var monitorTask: Task<Void, Never>?
@@ -261,7 +305,8 @@ final class AudioInputPathModel: ObservableObject {
         })
         let coordinator = DriverInputCoordinator(
             driver: driver, output: CoreAudioSystemOutputController(), store: UserDefaultsPreviousOutputStore(),
-            hooks: switcher.hooks, latency: DriverLatencyReporter(access: access), latencySource: latencySource)
+            hooks: switcher.hooks, latency: DriverLatencyReporter(access: access), latencySource: latencySource,
+            choice: UserDefaultsDriverChoiceStore())
         let model = AudioInputPathModel(
             probe: { driver.refresh() }, downloadURL: AudioInputPathPresentation.driverDownloadPage, openURL: openURL, coordinator: coordinator,
             outputObserver: CoreAudioDefaultOutputChangeObserver())
