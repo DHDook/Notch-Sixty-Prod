@@ -1040,8 +1040,8 @@ final class AudioIOEngine {
         if lifecycle.state != .stopping { try? setLifecycle(.stopping) }
         tearDownTransport(fadeOut: true, cause: cause)
         try? setLifecycle(.idle)
-        clearStagedAudioUnitRack()
-        audioUnitRackRebuildPending = false
+        if !transport.keepsStagedRack { clearStagedAudioUnitRack() }  // E36 G55: an input switch keeps it
+        audioUnitRackRebuildPending = transport.keepsStagedRack && audioUnitRackRebuildPending
         if lowLatencyRestorePending { restoreLowLatencyBuffers() }
     }
 

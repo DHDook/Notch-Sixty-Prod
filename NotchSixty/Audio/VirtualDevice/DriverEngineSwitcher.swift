@@ -10,11 +10,13 @@ protocol InputSwitchEngine: AnyObject {
     var isRunningForInputSwitch: Bool { get }
     /// True when the last start failed and left the engine in its failed state (it must be stopped before it can start).
     var isFailedForInputSwitch: Bool { get }
-    /// E36 G47: failed, with no rebuild or change under way and every output present and free. A missing or held DAC is
-    /// waited for on the driver path instead.
+    /// E36 G47/G56: failed, or left stopped by a setup change that should be playing, with no rebuild or change under way
+    /// and every output present and free. While a DAC is missing or held it stays on the driver path, muted.
     var needsTapFallbackForInputSwitch: Bool { get }
     func stopForInputSwitch()
     func startForInputSwitch() throws
+    /// E36 G56: a setup change that failed before the driver was engaged is no reason to start anything now.
+    func forgetSetupLeftStoppedForInputSwitch()
     func noteInputSwitch(_ message: String)
     /// Counts the user's Stops, including one pressed while the engine is idle (G48).
     var userStopsForInputSwitch: Int { get }
@@ -34,11 +36,31 @@ extension AudioIOEngine: InputSwitchEngine {
         // G47: a failure clears the hold, so a session that failed while processing was off remembers that here.
         transport.inputSwitchRestartsSilent = transport.processingOffHold
             || (lifecycleState == .failed && transport.failedWhileProcessingOff)
-        stop()
+        keepingStagedRack { stop() }
+    }
+    private var leftStoppedBySetupChange: Bool {
+        lifecycleState == .idle && transport.setupLeftStoppedAtStops == transport.userStops
+    }
+    /// The setup change could not start either way, so the driver path, which it may have failed on, is given up.
+    func noteSetupLeftStopped(_ leftStopped: Bool) {
+        guard leftStopped, lifecycle.state == .idle else { return }
+        transport.setupLeftStoppedAtStops = transport.userStops
+        transport.inputSwitchRestartsSilent = false  // it was playing, so processing is on
+        transport.owesRackRebuild = true  // the change's own stop dropped the rack
+    }
+    func forgetSetupLeftStoppedForInputSwitch() {
+        transport.setupLeftStoppedAtStops = nil
+        transport.owesRackRebuild = false
+    }
+    /// E36 G55: the switch's own stops keep the staged plug-in rack for the start that follows.
+    private func keepingStagedRack<T>(_ body: () throws -> T) rethrows -> T {
+        transport.keepsStagedRack = true
+        defer { transport.keepsStagedRack = false }
+        return try body()
     }
     var isFailedForInputSwitch: Bool { lifecycleState == .failed }
     var needsTapFallbackForInputSwitch: Bool {
-        guard lifecycleState == .failed, !transport.setupChangeRunning, !recovery.userRateChangeInFlight,
+        guard lifecycleState == .failed || leftStoppedBySetupChange, !transport.setupChangeRunning, !recovery.userRateChangeInFlight,
               absentGroupMemberUIDs().isEmpty, let output = selectedOutputDevice else { return false }
         let used = Set((activeOutputGroup?.deviceUIDs ?? []) + [output.uid])
         return !outputDevices.contains { used.contains($0.uid) && exclusiveHolder(of: $0) != nil }
@@ -48,6 +70,15 @@ extension AudioIOEngine: InputSwitchEngine {
     var silencesWhileOffForInputSwitch: Bool { transport.processingOffHoldAllowed }
     func restartSilentForInputSwitch() { transport.inputSwitchRestartsSilent = true }
     func startForInputSwitch() throws {
+        if let output = selectedOutputDevice { detachAudioUnitRackIfIncompatible(with: output) }
+        try keepingStagedRack { try startKeepingRackForInputSwitch() }
+        requestAudioUnitRackRebuildIfPending()
+        // A rack the setup change dropped is built again once playback runs, as after a rate change.
+        guard transport.owesRackRebuild, lifecycle.state == .running else { return }
+        transport.owesRackRebuild = false
+        if stagedAudioUnitRack == nil { onAudioUnitRackRequiresRebuild?() }
+    }
+    private func startKeepingRackForInputSwitch() throws {
         // `start` does nothing from the failed state, so a retry after a failed start clears it first.
         if lifecycleState == .failed { stop() }
         if transport.inputSwitchRestartsSilent {  // E38 I6 fix: processing stays off, silent
@@ -119,10 +150,11 @@ final class DriverEngineSwitcher {
     private func fadeOut() {
         guard let engine else { return }
         honourUserStop()
-        // A failed engine (a Stop leaves it idle) and a restart still owed while idle count as running: otherwise a
-        // switch back would start no tap session and the output would return to the DAC unmuted.
+        if selection.current == nil { engine.forgetSetupLeftStoppedForInputSwitch() }  // engaging the driver
+        // A failed engine (a Stop leaves it idle), a setup change's failed start (G56) and a restart still owed while
+        // idle count as running: otherwise no tap session would start and the output would return to the DAC unmuted.
         let active = engine.isRunningForInputSwitch || engine.isFailedForInputSwitch
-        wasRunning = active || retry == .afterFade
+        wasRunning = active || engine.needsTapFallbackForInputSwitch || retry == .afterFade
         retry = .none
         if active { engine.stopForInputSwitch() }
     }
