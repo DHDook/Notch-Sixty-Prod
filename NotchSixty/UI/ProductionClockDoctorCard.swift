@@ -139,17 +139,30 @@ struct ProductionClockDoctorCard: View {
             to: uid, engine: engine, change: { try engine.useAsClockMaster(uid: uid) }, finished: finished)
     }
 
+    /// The button with a group: the new leader is the output, so it is protected the same way (E36 G71).
+    @discardableResult
+    static func useAsGroupLeader(
+        _ uid: String, profiles: ProductProfileController, engine: AudioIOEngine,
+        finished: @escaping (Result<Void, Error>) -> Void
+    ) -> Task<Void, Never>? {
+        SilentOutputChange.run(
+            to: uid, engine: engine, change: { try profiles.makeGroupLeader(uid) }, finished: finished)
+    }
+
     @ViewBuilder
     private func recommendation(name: String, uid: String) -> some View {
         Text("The device with the most main speaker drivers is \(name); it keeps the sharpest sound unresampled.")
             .font(DesignType.caption.font).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         Button("Use \(name) as master") {
             if let groupProfiles {
-                do {
-                    try groupProfiles.makeGroupLeader(uid)
-                    actionError = nil
-                    refresh()
-                } catch { actionError = error.localizedDescription }
+                Self.useAsGroupLeader(uid, profiles: groupProfiles, engine: engine) { result in
+                    switch result {
+                    case .success:
+                        actionError = nil
+                        refresh()
+                    case .failure(let error): actionError = error.localizedDescription
+                    }
+                }
                 return
             }
             Self.useAsMaster(uid, engine: engine) { result in

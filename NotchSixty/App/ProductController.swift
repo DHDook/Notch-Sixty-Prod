@@ -56,6 +56,10 @@ struct ProductConfiguration: Equatable, Sendable {
     }
 }
 
+enum SafeLaunchAnswer {
+    case openNormally, bypassPlugIns, restoreLastKnownGood
+}
+
 /// Product-level ownership boundary for application state and services.
 ///
 /// `AudioIOEngine` remains the transport/DSP execution controller. Product-facing
@@ -646,6 +650,26 @@ final class ProductController: @MainActor ObservableObject {
         try profiles.applySelectedLayersNow()
         recovery.openWithPlugInsBypassed()
         safeLaunchAnswered()
+    }
+
+    /// The Safe Launch buttons: an answer that would change the output of a Mac kept silent runs behind the holding tap
+    /// (E36 G71); any other at once.
+    @discardableResult
+    func answerSafeLaunch(
+        _ answer: SafeLaunchAnswer, finished: @escaping (Result<Void, Error>) -> Void
+    ) -> Task<Void, Never>? {
+        var state = profiles.selectedSystemProfile?.state
+        if answer == .restoreLastKnownGood, let good = try? recovery.lastKnownGoodSnapshot() {
+            state = good.systemProfiles.first { $0.id == good.selectedSystemProfileID }?.state
+        }
+        return SilentOutputChange.run(
+            to: profiles.outputASwitchWouldSelect(state), engine: audioEngine, change: { [self] in
+                switch answer {
+                case .openNormally: try openNormallyFromSafeLaunch()
+                case .bypassPlugIns: try openWithPlugInsBypassedFromSafeLaunch()
+                case .restoreLastKnownGood: try restoreLastKnownGoodFromSafeLaunch()
+                }
+            }, finished: finished)
     }
 
     func restoreLastKnownGoodFromSafeLaunch() throws {

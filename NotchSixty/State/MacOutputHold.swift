@@ -288,6 +288,12 @@ final class MacOutputHold: OutputSwitchProtecting {
         return current != target && current != N60_VD_DEVICE_UID
     }
 
+    /// Whether macOS plays to `uid` or into the driver. False when its output cannot be read.
+    func macIsOn(_ uid: String) -> Bool {
+        let current = output.defaultOutputUID()
+        return current == uid || current == N60_VD_DEVICE_UID
+    }
+
     /// Nil unless the Mac is being kept silent for the selected output and macOS plays to another one.
     private func launchMismatch() -> String? {
         guard let engine, !isShutDown, !followsMacOS(), engine.transport.processingOffHoldAllowed,

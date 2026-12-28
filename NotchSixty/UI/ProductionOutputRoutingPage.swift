@@ -459,7 +459,19 @@ struct ProductionOutputRoutingHost: View {
                 LegacyRoutingNotice.make(
                     routing: engine.multiOutputRoutingConfiguration, bassManagement: engine.bassManagementConfiguration,
                     driverProcessing: engine.speakerDriverProcessingConfiguration)
-            }, resetNote: { profiles.setupResetNote }))
+            }, resetNote: { profiles.setupResetNote },
+            behindHold: { _ = Self.behindHold($0, engine: engine, change: $1, finished: $2) }))
+    }
+
+    /// A group's leader is the output, so with the Mac kept silent the store runs behind the holding tap (E36 G71).
+    @discardableResult
+    static func behindHold(
+        _ next: OutputSetupDocument, engine: AudioIOEngine, change: @escaping () throws -> Void,
+        finished: @escaping (Result<Void, Error>) -> Void
+    ) -> Task<Void, Never>? {
+        let grouped = engine.activeOutputGroup != nil || !next.group.isSingleDevice
+        return SilentOutputChange.run(
+            to: grouped ? next.group.leaderUID : nil, engine: engine, change: change, finished: finished)
     }
 
     var body: some View {

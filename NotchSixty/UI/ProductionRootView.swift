@@ -1032,9 +1032,7 @@ private struct ProductSafeLaunchSheet: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 Button {
-                    perform {
-                        try product.openNormallyFromSafeLaunch()
-                    }
+                    answerSafeLaunch(.openNormally)
                 } label: {
                     Label(
                         "Open Normally",
@@ -1044,10 +1042,7 @@ private struct ProductSafeLaunchSheet: View {
                 .buttonStyle(.glassProminent)
 
                 Button {
-                    perform {
-                        try product
-                            .openWithPlugInsBypassedFromSafeLaunch()
-                    }
+                    answerSafeLaunch(.bypassPlugIns)
                 } label: {
                     Label(
                         "Open with Plug-ins Bypassed This Launch",
@@ -1057,10 +1052,7 @@ private struct ProductSafeLaunchSheet: View {
                 .buttonStyle(.glass)
 
                 Button {
-                    perform {
-                        try product
-                            .restoreLastKnownGoodFromSafeLaunch()
-                    }
+                    answerSafeLaunch(.restoreLastKnownGood)
                 } label: {
                     Label(
                         "Restore Last Known Good",
@@ -1122,6 +1114,12 @@ private struct ProductSafeLaunchSheet: View {
         }
         .padding(24)
         .frame(width: 620)
+    }
+
+    private func answerSafeLaunch(_ answer: SafeLaunchAnswer) {
+        product.answerSafeLaunch(answer) { result in
+            perform { try result.get() }
+        }
     }
 
     private func perform(_ action: () throws -> Void) {

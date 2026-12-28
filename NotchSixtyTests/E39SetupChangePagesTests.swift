@@ -803,6 +803,79 @@ final class E39SetupChangePagesTests: XCTestCase {
         XCTAssertFalse(mac.hold.isHolding)
     }
 
+    // MARK: A group while the Mac is kept silent (E36 G70, G71)
+
+    private func assertKeptOnAMember(_ mac: SilentMac, _ engine: AudioIOEngine, on uid: String, line: UInt = #line) {
+        XCTAssertEqual(engine.activeOutputGroup?.leaderUID, "other", line: line)
+        XCTAssertEqual(mac.holds.value, 1, line: line)
+        XCTAssertTrue(mac.hold.isHolding, "apps on the Mac's output are not silenced by the session", line: line)
+        XCTAssertEqual(mac.hold.message, MacOutputHold.keptMessage, line: line)
+        XCTAssertEqual(mac.output.current, uid, "a group never moves the Mac's output", line: line)
+        mac.hold.releaseNow()
+    }
+
+    private func routedPage(_ app: App, task: @escaping (Task<Void, Never>?) -> Void) -> OutputRoutingPageModel {
+        let (profiles, engine) = (app.profiles, app.engine)
+        let model = OutputRoutingPageModel(
+            load: { profiles.selectedOutputSetupDocument() }, store: { try profiles.replaceSelectedOutputSetupDocument($0) },
+            behindHold: { task(ProductionOutputRoutingHost.behindHold($0, engine: engine, change: $1, finished: $2)) })
+        model.reload(devices: engine.outputDevices)
+        return model
+    }
+
+    /// The Mac on the old leader, on the new one and outside the group.
+    func testARoutingPageLeaderChangeReleasesOnlyWithTheMacOnTheNewLeader() async throws {
+        try requireGraduated(.multiDAC)
+        for macOn in ["dac", "other", "third"] {
+            let app = try await app(.pairGroup)
+            installStart(app)
+            let mac = try SilentMac(app.engine, playingOn: "dac", root: root)
+            mac.output.current = macOn
+            var task: Task<Void, Never>?
+            let model = routedPage(app) { task = $0 }
+            model.setLeader("other")
+            await task?.value
+            XCTAssertNil(model.errorText, macOn)
+            XCTAssertEqual(mac.output.log, [], macOn)
+            if macOn == "other" {
+                XCTAssertEqual(mac.holds.value, 1)
+                XCTAssertFalse(mac.hold.isHolding)
+                XCTAssertNil(mac.hold.message)
+                XCTAssertTrue(app.engine.isRunningSilentWhileOff)
+            } else {
+                assertKeptOnAMember(mac, app.engine, on: macOn)
+            }
+        }
+    }
+
+    func testTheClockDoctorsGroupLeaderIsChangedBehindTheHold() async throws {
+        try requireGraduated(.multiDAC)
+        let app = try await app(.pairGroup)
+        installStart(app)
+        let mac = try SilentMac(app.engine, playingOn: "dac", root: root)
+        var failure: Error?
+        await ProductionClockDoctorCard.useAsGroupLeader("other", profiles: app.profiles, engine: app.engine) { result in
+            if case .failure(let error) = result { failure = error }
+        }?.value
+        XCTAssertNil(failure)
+        assertKeptOnAMember(mac, app.engine, on: "dac")
+    }
+
+    func testAnUndoOfTheLeaderOnTheSpeakersPageRunsBehindTheHold() async throws {
+        try requireGraduated(.multiDAC)
+        let app = try await app(.pairGroup, playing: false)
+        installStart(app)
+        let before = SpeakersPageEditState.current(engine: app.engine, profiles: app.profiles)
+        try app.profiles.makeGroupLeader("other")
+        await finished(app)
+        let after = SpeakersPageEditState.current(engine: app.engine, profiles: app.profiles)
+        try await SpeakersPageEditState.commit(before, engine: app.engine, profiles: app.profiles)
+        try app.engine.start()
+        let mac = try SilentMac(app.engine, playingOn: "dac", root: root)
+        try await SpeakersPageEditState.commit(after, engine: app.engine, profiles: app.profiles)
+        assertKeptOnAMember(mac, app.engine, on: "dac")
+    }
+
     func testLeavingAGroupKeepsTheLevelsAndTheProtection() async throws {
         try requireGraduated(.multiDAC)
         let app = try await app(.pairGroup)

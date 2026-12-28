@@ -96,6 +96,9 @@ enum SilentOutputChange {
         guard await transport.waitUntilRunning(), let selected = engine.routeConfiguration.selectedOutputUID else { return fail() }
         if pick || owedMove || selected != previous, !(await hold.move(to: selected)) { return fail() }
         if owedMove, hold.macPlaysElsewhere { return fail() }
+        // G70: the Mac's output never moves for a group and only the leader's apps are silenced, so anywhere else
+        // (another member, a device outside the group, an output that cannot be read) it stays held.
+        if engine.activeOutputGroup != nil, !hold.macIsOn(selected) { return fail() }
         guard await hold.release(onto: selected, whileOff: true) else { return fail() }
     }
 }

@@ -617,11 +617,21 @@ extension ProductProfileController {
 
     // MARK: Crossover editor (G77)
 
+    static let reloadOnSpeakersPage = "Loading it would change the output while Notch Sixty keeps your Mac silent. "
+        + "Use Load System Again on the Speakers page, then make the change again."
+
     /// While the stored crossover is not loaded the engine holds neutral settings, and an edit that put only a crossover
     /// back would play with the wrong gain, correction and profile. The whole system is loaded first; when it is refused
     /// the edit is too.
     func loadStoredSystemBeforeEdit() throws {
         guard let block = storedCrossoverBlock else { return }
+        // E36 G71: an edit cannot wait for the hold, so a load that would change the output of a Mac kept silent is
+        // left to the Speakers page's button, which loads behind it. Inside such a change the hold is up already.
+        if let hold = engine.transport.macOutputHold, !hold.isHolding || hold.isKeeping,
+           SilentOutputChange.isNeeded(
+               to: outputASwitchWouldSelect(selectedSystemProfile?.state), engine: engine) {
+            throw StoredCrossoverMissingError(systemName: block.systemName, restoreFailure: Self.reloadOnSpeakersPage)
+        }
         if let reason = loadStoredCrossoverAgain() {
             throw StoredCrossoverMissingError(systemName: block.systemName, restoreFailure: reason)
         }

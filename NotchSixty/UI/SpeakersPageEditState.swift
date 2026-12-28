@@ -105,10 +105,25 @@ struct SpeakersPageEditState: Equatable, Sendable {
         guard target.outputRouting == live.outputRouting, profiles.storedCrossoverBlock == nil else {
             return try apply(target, engine: engine, profiles: profiles)
         }
-        let result = await profiles.commit(try setup(target, over: live, engine: engine), intent: .restore)
+        let result = await commit(try setup(target, over: live, engine: engine), engine: engine, profiles: profiles)
         // The editors on the page read the setup again; the history itself shows a failure.
         profiles.setupChangeStatus = SetupChangeStatus(revision: profiles.setupChangeStatus.revision + 1)
         if let failure = result.failure { throw SetupChangeFailedError(reason: failure) }
+    }
+
+    /// `commit` of the setup-change path, with a Mac kept silent moved behind the holding tap first (E36 G71).
+    @MainActor
+    private static func commit(
+        _ setup: SpeakerSetupState, engine: AudioIOEngine, profiles: ProductProfileController
+    ) async -> SpeakerSetupCommitResult {
+        do {
+            return try await SilentOutputChange.perform(
+                to: setup.selectedOutputUID.value ?? nil, engine: engine,
+                change: { try profiles.writeSetup(setup, intent: .restore) }, then: { await profiles.finishSetup($0) })
+        } catch {
+            profiles.reportSetupFailure(error)
+            return SpeakerSetupCommitResult(outcome: .refused(error.localizedDescription))
+        }
     }
 
     private static func group(_ state: SpeakersPageEditState) -> OutputGroup? {
