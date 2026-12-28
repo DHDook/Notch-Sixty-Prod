@@ -68,7 +68,16 @@ struct StoredCrossoverBlockCard: View {
     }
 
     private func reload() {
-        actionError = profiles.loadStoredCrossoverAgain()
+        // E36 G67: the stored system may be saved for another output.
+        SilentOutputChange.run(
+            to: profiles.outputASwitchWouldSelect(profiles.selectedSystemProfile?.state), engine: profiles.engine,
+            change: { profiles.loadStoredCrossoverAgain() },
+            finished: { result in
+                switch result {
+                case .success(let reason): actionError = reason
+                case .failure(let error): actionError = error.localizedDescription
+                }
+            })
     }
 
     private func remove() {

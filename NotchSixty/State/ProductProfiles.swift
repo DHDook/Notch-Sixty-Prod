@@ -1364,6 +1364,9 @@ final class ProductProfileController: ObservableObject {
     /// follows macOS; the profile is applied to whatever is selected).
     var ignoresAssociatedOutput: () -> Bool = { false }
     @Published private(set) var lastErrorDescription: String?
+
+    /// E36 G67: a system switch that could not begin says why, as any refused switch does.
+    func noteSystemSwitchRefused(_ reason: String) { lastErrorDescription = reason }
     /// E39 S6d: why the last attempt to apply a Playback System was refused; nil once one applies.
     private(set) var systemRestoreFailure: String?
     /// E39 S6f (G90): the parts of the setup the engine does not hold as they were, after a setup change that could not be

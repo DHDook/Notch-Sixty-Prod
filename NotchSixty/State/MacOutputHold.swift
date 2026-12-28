@@ -29,6 +29,10 @@ protocol OutputSwitchProtecting: AnyObject {
     func keep(whileOff: Bool)
     /// A pick while nothing plays: the Mac's output moves when processing next starts.
     func notePick(_ uid: String?)
+    /// The Mac is being kept silent after a change that failed.
+    var isKeeping: Bool { get }
+    /// True while macOS plays to a real output other than the one the silent session holds.
+    var macPlaysElsewhere: Bool { get }
     /// Quit has begun; the switch must start nothing more.
     var isShutDown: Bool { get }
 }
@@ -66,6 +70,9 @@ final class MacOutputHold: OutputSwitchProtecting {
     /// Shown under the picker while there is something the user has to know.
     private(set) var message: String?
     private(set) var isKeeping = false
+    /// E36 G67: said at launch when the Mac plays somewhere else than the output Notch Sixty is set to. Nothing is moved.
+    private(set) var launchNote: String?
+    @ObservationIgnored private var launchWatch: Task<Void, Never>?
     @ObservationIgnored private(set) var isShutDown = false
     @ObservationIgnored private var keptWhileOff = false
 
@@ -115,6 +122,7 @@ final class MacOutputHold: OutputSwitchProtecting {
 
     func raise() async -> Bool {
         guard !isShutDown else { return false }
+        dismissLaunchNote()
         movedFrom = nil
         movedAt = nil
         expected = nil
@@ -250,7 +258,50 @@ final class MacOutputHold: OutputSwitchProtecting {
         if isKeeping { releaseNow() }
     }
 
+    // MARK: At launch
+
+    /// Called once the launch starts are done. The note goes when dismissed, or when what it says is no longer so.
+    func noteLaunch() {
+        dismissLaunchNote()
+        launchNote = launchMismatch()
+        guard launchNote != nil else { return }
+        launchWatch = Task { [weak self, every = timing.keptCheck] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: every)
+                guard !Task.isCancelled, let self, launchNote != nil else { return }
+                guard let now = launchMismatch() else { return dismissLaunchNote() }
+                if now != launchNote { launchNote = now }
+            }
+        }
+    }
+
+    func dismissLaunchNote() {
+        launchWatch?.cancel()
+        launchWatch = nil
+        launchNote = nil
+    }
+
+    /// True while macOS plays to a real output other than the one the silent session holds.
+    var macPlaysElsewhere: Bool {
+        guard !followsMacOS(), let target = engine?.processingOffSilenceTarget?.uid,
+              let current = output.defaultOutputUID() else { return false }
+        return current != target && current != N60_VD_DEVICE_UID
+    }
+
+    /// Nil unless the Mac is being kept silent for the selected output and macOS plays to another one.
+    private func launchMismatch() -> String? {
+        guard let engine, !isShutDown, !followsMacOS(), engine.transport.processingOffHoldAllowed,
+              engine.lifecycleState == .idle, !engine.isOnDriverInputPath, engine.activeOutputGroup == nil,
+              macPlaysElsewhere, let selected = engine.processingOffSilenceTarget, let current = output.defaultOutputUID()
+        else { return nil }
+        let name = engine.outputDevices.first { $0.uid == current }.map { "\u{201C}\($0.name)\u{201D}" } ?? "another output"
+        return "Your Mac is playing to \(name), not to \u{201C}\(selected.name)\u{201D}, the output Notch Sixty is set "
+            + "to, so its sound is not silenced. Set your Mac's sound output to \u{201C}\(selected.name)\u{201D} in "
+            + "System Settings, or choose another output here."
+    }
+
     func shutdown() {
+        dismissLaunchNote()
         isShutDown = true
         pending = nil
         releaseNow()
@@ -259,6 +310,7 @@ final class MacOutputHold: OutputSwitchProtecting {
     // MARK: A pick while stopped, and Start
 
     func notePick(_ uid: String?) {
+        dismissLaunchNote()
         pending = nil
         guard let uid else { return releaseNow() }
         driver?.userPickedOutput(uid)

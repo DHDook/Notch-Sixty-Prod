@@ -754,6 +754,55 @@ final class E39SetupChangePagesTests: XCTestCase {
     }
 
     /// The left output moves with its cut and its protection; nothing on the new device is louder than it was.
+    /// E36 G66: with the Mac kept silent the group is left behind the hold and the Mac's output goes to the chosen device.
+    func testLeavingAGroupWhileTheMacIsKeptSilentMovesItsOutput() async throws {
+        try requireGraduated(.multiDAC)
+        for uid in ["third", "dac"] {
+            let app = try await app(.pairGroup)
+            installStart(app)
+            let mac = try SilentMac(app.engine, playingOn: "dac", root: root)
+            mac.output.current = "other"
+            var failure: Error?
+            await LeaveOutputGroup.leave(playingOn: uid, profiles: app.profiles) { result in
+                if case .failure(let error) = result { failure = error }
+            }?.value
+            XCTAssertNil(failure, uid)
+            XCTAssertNil(app.engine.activeOutputGroup, uid)
+            XCTAssertEqual(app.engine.routeConfiguration.selectedOutputUID, uid)
+            XCTAssertEqual(mac.output.current, uid)
+            XCTAssertEqual(mac.output.log, ["set:\(uid)"])
+            XCTAssertTrue(app.engine.isRunningSilentWhileOff, uid)
+            XCTAssertFalse(mac.hold.isHolding, uid)
+        }
+    }
+
+    func testLeavingAGroupWhileKeptSilentKeepsTheMacSilentWhenItsOutputWillNotMove() async throws {
+        try requireGraduated(.multiDAC)
+        let app = try await app(.pairGroup)
+        installStart(app)
+        let mac = try SilentMac(app.engine, playingOn: "dac", root: root)
+        mac.output.refuseSet = true
+        await LeaveOutputGroup.leave(playingOn: "third", profiles: app.profiles) { _ in }?.value
+        XCTAssertNil(app.engine.activeOutputGroup, "the leave is not undone")
+        XCTAssertTrue(mac.hold.isHolding)
+        XCTAssertEqual(mac.hold.message, MacOutputHold.keptMessage)
+        mac.hold.releaseNow()
+    }
+
+    func testALeaveThatIsRefusedWhileKeptSilentMovesNothing() async throws {
+        try requireGraduated(.multiDAC)
+        let app = try await app(.activeGroup)
+        installStart(app)
+        let mac = try SilentMac(app.engine, playingOn: "dac", root: root)
+        var failure: Error?
+        await LeaveOutputGroup.leave(playingOn: "third", profiles: app.profiles) { result in
+            if case .failure(let error) = result { failure = error }
+        }?.value
+        XCTAssertNotNil(failure, "never without the crossover")
+        XCTAssertEqual(mac.output.log, [])
+        XCTAssertFalse(mac.hold.isHolding)
+    }
+
     func testLeavingAGroupKeepsTheLevelsAndTheProtection() async throws {
         try requireGraduated(.multiDAC)
         let app = try await app(.pairGroup)

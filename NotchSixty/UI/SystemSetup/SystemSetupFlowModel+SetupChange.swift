@@ -152,18 +152,17 @@ extension SystemSetupFlowModel {
             flow.choices.arrangement = chosen
             throw error
         }
-        let write: SpeakerSetupWrite
         // The crossover answer says nothing about a high-pass or a low-pass: those are still refused.
         let lowers = confirmed.map { !$0.kind.isCrossover } ?? false
-        do { write = try profiles.writeSetup(change.target, lowersHighPass: lowers) } catch {
+        let run = runRevision
+        let failed = { [self] in
             earlierSetup = earlier
             flow.choices.confirmedLowering = answered
             flow.choices.arrangement = chosen
             persistSession()
-            throw error
         }
-        let run = runRevision
-        finish(write, text: "Applying the speakers.") { [self] result in
+        let text = "Applying the speakers."
+        let ended: (SpeakerSetupCommitResult) -> Void = { [self] result in
             var reason: String?
             switch result.outcome {
             case .committed:
@@ -179,6 +178,55 @@ extension SystemSetupFlowModel {
             persistSession()
             done(reason)
             if reason == nil, let note = change.resetNote { message = note }  // after the next step has opened
+        }
+        // E36 G67: with the Mac kept silent, speakers on another output move the Mac behind the holding tap.
+        let output = change.target.selectedOutputUID.value ?? nil
+        guard SilentOutputChange.isNeeded(to: output, engine: engine) else {
+            let write: SpeakerSetupWrite
+            do { write = try profiles.writeSetup(change.target, lowersHighPass: lowers) } catch {
+                failed()
+                throw error
+            }
+            return finish(write, text: text, then: ended)
+        }
+        // What `writeSetup` would ask about is asked now, while the question can still be shown.
+        if !lowers {
+            do { try profiles.requireHighPassKept(by: change.target.routing.value ?? nil, consent: .ask) } catch {
+                failed()
+                throw error
+            }
+        }
+        writeBehindHold(change.target, lowersHighPass: lowers, to: output, text: text, run: run) { [self] result in
+            switch result {
+            case .success(let committed): ended(committed)
+            case .failure(let error):
+                guard run == runRevision else { return }  // cancelled or closed meanwhile: that puts things back
+                failed()
+                done(error.localizedDescription)
+            }
+        }
+    }
+
+    /// E36 G67: one setup change made behind the holding tap. `setupChangeTask` stands for it from the start, so nothing
+    /// else is applied meanwhile and Cancel waits; a Cancel or Close that came first leaves it unwritten.
+    private func writeBehindHold(
+        _ target: SpeakerSetupState, intent: SpeakerSetupPlanner.Intent = .change, storing: SpeakerSetupState? = nil,
+        records: PlaybackSystemState? = nil, lowersHighPass: Bool = false, to output: String?, text: String, run: Int,
+        then done: @escaping (Result<SpeakerSetupCommitResult, Error>) -> Void
+    ) {
+        setupChangeText = text
+        setupChangeTask = Task {
+            let result: Result<SpeakerSetupCommitResult, Error>
+            do {
+                result = .success(try await SilentOutputChange.perform(to: output, engine: engine, change: {
+                    guard run == runRevision else { throw CancellationError() }
+                    return try profiles.writeSetup(
+                        target, intent: intent, lowersHighPass: lowersHighPass, storing: storing, records: records)
+                }, then: { await profiles.finishSetup($0) }))
+            } catch { result = .failure(error) }
+            setupChangeText = nil
+            setupChangeTask = nil
+            done(result)
         }
     }
 
@@ -315,23 +363,39 @@ extension SystemSetupFlowModel {
             target.roomCorrection = .notCaptured
             target.roomCorrectionCalibration = .notCaptured
         }
-        do {
-            let write = try profiles.writeSetup(target, intent: .restore, storing: before?.stored, records: snapshot)
-            finish(write, text: "Putting your earlier settings back.") { [self] result in
-                if !result.notRestored.isEmpty {
-                    // A missing part keeps audio off until the system is loaded again; setup is refused meanwhile.
-                    return done(.failed("Not everything could be put back: \(result.notRestored.joined(separator: ", ")). "
-                        + (profiles.storedCrossoverBlock == nil ? Self.keptForRetry : Self.keptForRetryAfterLoading)))
-                }
-                switch result.outcome {
-                case .committed: done(.done(note))
-                case .stopped(let reason): done(.done("Playback could not start again: \(reason)"))
-                case .refused(let reason), .rolledBack(let reason):
-                    done(.failed("Restoring the previous settings failed: \(reason) " + Self.keptForRetry))
-                }
-            }
-        } catch {
+        let text = "Putting your earlier settings back."
+        func failed(_ error: Error) {
             done(.failed("Restoring the previous settings failed: \(error.localizedDescription) " + Self.keptForRetry))
+        }
+        let ended: (SpeakerSetupCommitResult) -> Void = { [self] result in
+            if !result.notRestored.isEmpty {
+                // A missing part keeps audio off until the system is loaded again; setup is refused meanwhile.
+                return done(.failed("Not everything could be put back: \(result.notRestored.joined(separator: ", ")). "
+                    + (profiles.storedCrossoverBlock == nil ? Self.keptForRetry : Self.keptForRetryAfterLoading)))
+            }
+            switch result.outcome {
+            case .committed: done(.done(note))
+            case .stopped(let reason): done(.done("Playback could not start again: \(reason)"))
+            case .refused(let reason), .rolledBack(let reason):
+                done(.failed("Restoring the previous settings failed: \(reason) " + Self.keptForRetry))
+            }
+        }
+        // E36 G67: with the Mac kept silent, Cancel takes the Mac's output back behind the holding tap too.
+        let output = target.selectedOutputUID.value ?? nil
+        guard SilentOutputChange.isNeeded(to: output, engine: engine) else {
+            do {
+                let write = try profiles.writeSetup(target, intent: .restore, storing: before?.stored, records: snapshot)
+                finish(write, text: text, then: ended)
+            } catch { failed(error) }
+            return
+        }
+        writeBehindHold(
+            target, intent: .restore, storing: before?.stored, records: snapshot, to: output, text: text, run: runRevision
+        ) { result in
+            switch result {
+            case .success(let result): ended(result)
+            case .failure(let error): failed(error)
+            }
         }
     }
 
@@ -349,15 +413,25 @@ extension SystemSetupFlowModel {
         restoreFailure = nil
         Task {
             try? await Task.sleep(for: .milliseconds(250))  // the alert closes first, or a second one would not open
-            if settingAside { setupChangeText = nil }
+            var refused: String?
             if outputGroupsEnabled, profiles.storedCrossoverBlock != nil,
-               startingSystem == nil || startingSystem?.id == profiles.selectedSystemProfileID,
-               let reason = profiles.loadStoredCrossoverAgain() {
-                return left(.failed("\(reason) " + Self.keptForRetryAfterLoading), retry: retry)
+               startingSystem == nil || startingSystem?.id == profiles.selectedSystemProfileID {
+                refused = await loadStoredCrossoverForRetry()
             }
+            if settingAside { setupChangeText = nil }  // only now: loading can wait for the holding tap (E36 G67)
+            if let refused { return left(.failed("\(refused) " + Self.keptForRetryAfterLoading), retry: retry) }
             isLeaving = false
             retry()
         }
+    }
+
+    /// E36 G67: the stored system may be saved for another output, so a Mac kept silent moves behind the holding tap.
+    private func loadStoredCrossoverForRetry() async -> String? {
+        do {
+            return try await SilentOutputChange.perform(
+                to: profiles.outputASwitchWouldSelect(profiles.selectedSystemProfile?.state), engine: engine
+            ) { profiles.loadStoredCrossoverAgain() }
+        } catch { return error.localizedDescription }
     }
 
     /// G43: a session saved before S6g does not know the wiring it started with, so the wiring stays as it is now and

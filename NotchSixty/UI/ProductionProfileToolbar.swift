@@ -469,7 +469,15 @@ struct ProductionProfileToolbar: View {
                 }
 
                 Button("Delete", role: .destructive) {
-                    profiles.deleteSelectedSystemProfile()
+                    // E36 G67: the next system may be saved for another output.
+                    SilentOutputChange.run(
+                        to: profiles.outputADeleteWouldSelect, engine: profiles.engine,
+                        change: { profiles.deleteSelectedSystemProfile() },
+                        finished: { result in
+                            if case .failure(let error) = result {
+                                profiles.noteSystemSwitchRefused(error.localizedDescription)
+                            }
+                        })
                 }
 
                 Divider()

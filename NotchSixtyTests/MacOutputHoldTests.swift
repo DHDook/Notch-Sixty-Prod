@@ -75,7 +75,7 @@ final class MacOutputHoldTests: XCTestCase {
         }
     }
 
-    private func rig(playing: Bool = true) throws -> Rig {
+    private func rig(playing: Bool = true, appsFollow: Duration = .zero) throws -> Rig {
         let app = playing ? try harness.playing(active: false) : try harness.make()
         let rig = Rig(app: app, product: harness.product(app))
         rig.output.current = "dac"
@@ -83,7 +83,7 @@ final class MacOutputHoldTests: XCTestCase {
         timing.firstCallback = .milliseconds(100)
         timing.moveConfirmed = .milliseconds(100)
         timing.running = .milliseconds(100)
-        timing.appsFollow = .zero
+        timing.appsFollow = appsFollow
         timing.alive = .milliseconds(50)
         timing.keptCheck = .milliseconds(20)
         rig.hold = MacOutputHold(
@@ -563,10 +563,11 @@ final class MacOutputHoldTests: XCTestCase {
 
     /// Processing off through the product: the session runs silent on the Desk DAC. Silent starts are the product's own,
     /// after the routing follows the pick as a profile would.
-    private func silentRig() throws -> Rig {
+    /// `preparing` runs while processing is still on.
+    private func silentRig(appsFollow: Duration = .zero, preparing: ((Rig) throws -> Void)? = nil) throws -> Rig {
         try requireGraduated(.silenceWhenOff)
         harness.defaults.set(true, forKey: PreferenceKeys.Application.systemAudioHasRun)
-        let rig = try rig()
+        let rig = try rig(appsFollow: appsFollow)
         let silence = try XCTUnwrap(rig.product.processingOffSilence)
         let startSilent = silence.startSilent
         silence.startSilent = { [unowned rig] in
@@ -577,6 +578,7 @@ final class MacOutputHoldTests: XCTestCase {
             try rig.route(to: uid)
             try await startSilent?()
         }
+        try preparing?(rig)
         rig.engine.switchProcessingOff()
         XCTAssertTrue(rig.engine.isRunningSilentWhileOff)
         rig.tap.onStart = { [unowned rig] in rig.log.append("hold") }
@@ -768,6 +770,233 @@ final class MacOutputHoldTests: XCTestCase {
     }
 
     // MARK: The holding tap
+
+    // MARK: Changes made outside the picker while the Mac is kept silent (G67)
+
+    /// Two Playback Systems, "Desk" on `dac` (selected) and "Phones" on `other`, made while processing is on.
+    private func saveSystems(_ rig: Rig) throws -> UUID {
+        rig.engine.stop()
+        try rig.engine.selectOutput(uid: "other")
+        try rig.route(to: "other")
+        let phones = rig.product.profiles.saveCurrentSystemProfile(named: "Phones")
+        try rig.engine.selectOutput(uid: "dac")
+        try rig.route(to: "dac")
+        rig.product.profiles.saveCurrentSystemProfile(named: "Desk")
+        try rig.engine.start()
+        return phones
+    }
+
+    private func assertMovedSilently(_ rig: Rig, file: StaticString = #filePath, line: UInt = #line) {
+        assertSilent(rig, on: "other", file: file, line: line)
+        XCTAssertEqual(rig.log.filter { $0 == "hold" || $0.hasPrefix("mac:") }, ["hold", "mac:other"], file: file, line: line)
+        XCTAssertEqual(rig.log.last, "release", file: file, line: line)
+        XCTAssertFalse(rig.tap.isOpen, file: file, line: line)
+        XCTAssertNil(rig.hold.message, file: file, line: line)
+    }
+
+    func testAPlaybackSystemSavedForAnotherOutputMovesTheMacBehindTheHold() async throws {
+        var phones = UUID()
+        let rig = try silentRig { phones = try self.saveSystems($0) }
+        rig.tap.onClose = { [unowned rig] in rig.log.append("release") }
+        // The path of the toolbar and of automation.
+        let outcome = await rig.product.profiles.selectSystemProfileOffMain(phones)
+        XCTAssertEqual(outcome, .applied)
+        assertMovedSilently(rig)
+    }
+
+    func testDeletingTheSelectedSystemMovesTheMacToTheNextOnesOutput() async throws {
+        let rig = try silentRig { _ = try self.saveSystems($0) }
+        let profiles = rig.product.profiles
+        // Only the two made here, so the next one is "Phones".
+        while let first = profiles.systemProfiles.first, first.name != "Phones", first.name != "Desk" {
+            rig.engine.switchProcessingOff()
+            let selected = profiles.selectedSystemProfileID
+            profiles.selectSystemProfile(first.id)
+            profiles.deleteSelectedSystemProfile()
+            if let selected { profiles.selectSystemProfile(selected) }
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        rig.log = []
+        rig.tap.onClose = { [unowned rig] in rig.log.append("release") }
+        XCTAssertEqual(profiles.outputADeleteWouldSelect, "other")
+        await SilentOutputChange.run(
+            to: profiles.outputADeleteWouldSelect, engine: rig.engine, change: { profiles.deleteSelectedSystemProfile() },
+            finished: { _ in })?.value
+        assertMovedSilently(rig)
+    }
+
+    func testTheClockDoctorsMasterMovesTheMacBehindTheHold() async throws {
+        let rig = try silentRig()
+        rig.tap.onClose = { [unowned rig] in rig.log.append("release") }
+        var failure: Error?
+        await ProductionClockDoctorCard.useAsMaster("other", engine: rig.engine) { result in
+            if case .failure(let error) = result { failure = error }
+        }?.value
+        XCTAssertNil(failure)
+        XCTAssertEqual(rig.engine.routeConfiguration.selectedOutputUID, "other")
+        XCTAssertEqual(rig.output.current, "other")
+        XCTAssertEqual(rig.log.filter { $0 == "hold" || $0.hasPrefix("mac:") }, ["hold", "mac:other"])
+    }
+
+    func testAChangeOutsideThePickerThatCannotBeMovedKeepsTheMacSilent() async throws {
+        let rig = try silentRig()
+        rig.output.refuseSet = true
+        await ProductionClockDoctorCard.useAsMaster("other", engine: rig.engine) { _ in }?.value
+        XCTAssertEqual(rig.engine.routeConfiguration.selectedOutputUID, "other", "the change is not undone")
+        assertKept(rig)
+    }
+
+    func testAChangeOutsideThePickerThatCannotBeSilencedChangesNothing() async throws {
+        let rig = try silentRig()
+        rig.tap.startsOK = false
+        var reason: String?
+        await ProductionClockDoctorCard.useAsMaster("other", engine: rig.engine) { result in
+            if case .failure(let error) = result { reason = error.localizedDescription }
+        }?.value
+        XCTAssertEqual(reason, SilentOutputChangeRefused.notSilenced.errorDescription)
+        assertSilent(rig, on: "dac")
+    }
+
+    /// Kept silent after a failed move, a later change that is refused must not let the sound out where the Mac still is.
+    func testARefusedChangeLeavesAKeptMacSilentUntilItsOutputHasMoved() async throws {
+        for stillRefused in [true, false] {
+            let rig = try silentRig()
+            rig.output.refuseSet = true
+            await ProductionClockDoctorCard.useAsMaster("other", engine: rig.engine) { _ in }?.value
+            assertKept(rig)
+            rig.output.refuseSet = stillRefused
+            await SilentOutputChange.run(
+                to: "dac", engine: rig.engine, change: { throw Refused() }, finished: { (_: Result<Void, Error>) in })?.value
+            if stillRefused {
+                assertKept(rig)
+            } else {
+                XCTAssertEqual(rig.output.current, "other", "the move that was owed")
+                XCTAssertFalse(rig.tap.isOpen)
+            }
+            rig.hold.releaseNow()
+        }
+    }
+
+    func testAFailedPickFromAKeptMacStaysSilentWhileItsOutputIsElsewhere() async throws {
+        let rig = try silentRig()
+        rig.output.refuseSet = true
+        await ProductionClockDoctorCard.useAsMaster("other", engine: rig.engine) { _ in }?.value
+        assertKept(rig)
+        rig.output.current = "speakers.elsewhere"  // and the Mac plays somewhere else again
+        let error = await choose("dac", rig)
+        XCTAssertNotNil(error)
+        XCTAssertEqual(rig.engine.routeConfiguration.selectedOutputUID, "other", error ?? "")
+        XCTAssertEqual(rig.output.current, "speakers.elsewhere")
+        assertKept(rig)
+        rig.hold.releaseNow()
+    }
+
+    // MARK: What lands inside a silent pick (G68)
+
+    func testSilencingTurnedOffDuringTheRaiseReleasesAndChangesNothing() async throws {
+        let rig = try silentRig()
+        let silence = try XCTUnwrap(rig.product.processingOffSilence)
+        rig.tap.onStart = { silence.setSettingOn(false) }
+        let error = await choose("other", rig)
+        XCTAssertTrue(error?.contains("Silencing was turned off") == true, error ?? "no error")
+        XCTAssertEqual(rig.engine.routeConfiguration.selectedOutputUID, "dac")
+        XCTAssertEqual(rig.output.current, "dac")
+        XCTAssertFalse(rig.tap.isOpen)
+        XCTAssertNil(rig.hold.message)
+    }
+
+    func testSilencingTurnedOffWhileAppsStillFollowReportsThePick() async throws {
+        let rig = try silentRig(appsFollow: .milliseconds(400))
+        let silence = try XCTUnwrap(rig.product.processingOffSilence)
+        rig.output.onSet = { _ in
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(100))
+                silence.setSettingOn(false)
+            }
+        }
+        let error = await choose("other", rig)
+        XCTAssertNil(error)
+        XCTAssertEqual(rig.engine.routeConfiguration.selectedOutputUID, "other")
+        XCTAssertEqual(rig.output.current, "other")
+        XCTAssertFalse(rig.tap.isOpen)
+        XCTAssertNil(rig.hold.message)
+    }
+
+    func testAStartThatFailsDuringASilentPickGoesBackToThePreviousOutput() async throws {
+        let rig = try silentRig()
+        var pressed = false
+        rig.duringStart = { [unowned rig] in
+            guard !pressed else { return }
+            pressed = true
+            rig.failStartOn = ["other"]
+            try? await rig.product.startProcessing()
+        }
+        let error = await choose("other", rig)
+        XCTAssertTrue(pressed)
+        XCTAssertNotNil(error)
+        XCTAssertEqual(rig.engine.routeConfiguration.selectedOutputUID, "dac", error ?? "")
+        XCTAssertEqual(rig.output.current, "dac", error ?? "")
+        XCTAssertNotEqual(rig.engine.lifecycleState, .failed, error ?? "")
+    }
+
+    func testAMeasurementThatTakesTheDeviceDuringASilentPickLetsNothingOut() async throws {
+        let rig = try silentRig()
+        rig.duringStart = { [unowned rig] in rig.engine.transport.processingOffDeviceTaken?(true) }
+        _ = await choose("other", rig)
+        XCTAssertTrue(rig.tap.isOpen || rig.output.current == rig.engine.routeConfiguration.selectedOutputUID)
+        rig.duringStart = nil
+        rig.engine.transport.processingOffDeviceTaken?(false)
+    }
+
+    // MARK: At launch (G67)
+
+    private func noted(_ rig: Rig) -> String? {
+        rig.hold.noteLaunch()
+        return rig.hold.launchNote
+    }
+
+    func testAtLaunchAnotherMacOutputIsSaidAndNothingIsMoved() async throws {
+        let rig = try silentRig()
+        rig.output.current = "other"
+        let note = try XCTUnwrap(noted(rig))
+        XCTAssertTrue(note.contains("Headphones") && note.contains("Desk DAC"), note)
+        XCTAssertEqual(rig.output.current, "other", "nothing is moved")
+        XCTAssertFalse(rig.tap.isOpen)
+        XCTAssertEqual(rig.log, [])
+        rig.hold.dismissLaunchNote()
+        XCTAssertNil(rig.hold.launchNote)
+        XCTAssertNotNil(noted(rig))
+        rig.output.current = "dac"
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(rig.hold.launchNote, "it goes once the outputs match")
+    }
+
+    func testTheLaunchNoteIsNotShownWhereItDoesNotApply() async throws {
+        let rig = try silentRig()
+        XCTAssertNil(noted(rig), "the outputs match")
+        rig.output.current = "other"
+        rig.followsMacOS = true
+        XCTAssertNil(noted(rig), "following macOS")
+        rig.followsMacOS = false
+        rig.output.current = N60_VD_DEVICE_UID
+        XCTAssertNil(noted(rig), "the driver is the Mac's output")
+        rig.output.current = "other"
+        XCTAssertNotNil(noted(rig))
+        _ = await choose("other", rig)
+        XCTAssertNil(rig.hold.launchNote, "a pick")
+        rig.output.current = "dac"
+        try XCTUnwrap(rig.product.processingOffSilence).setSettingOn(false)
+        XCTAssertNil(noted(rig), "silencing is off")
+    }
+
+    func testTheProductSaysItAtTheEndOfLaunch() async throws {
+        let rig = try silentRig()
+        rig.output.current = "other"
+        rig.product.startsSilentAtLaunch = true
+        await rig.product.startAtLaunch()
+        XCTAssertNotNil(rig.hold.launchNote)
+        XCTAssertEqual(rig.output.current, "other")
+    }
 
     func testTheHoldingTapIsOneGlobalMutingTapAndAFailedOneLeavesNothing() throws {
         let description = CoreAudioHoldingTap.tapSpec(excluding: 7).makeDescription()

@@ -12,6 +12,21 @@ extension View {
     }
 }
 
+/// The dialog's "Leave the group". E36 G66: with the Mac kept silent the group is left behind the holding tap and the
+/// Mac's output moves to the chosen device; the leave is not undone.
+@MainActor
+enum LeaveOutputGroup {
+    @discardableResult
+    static func leave(
+        playingOn uid: String, profiles: ProductProfileController,
+        finished: @escaping (Result<String?, Error>) -> Void
+    ) -> Task<Void, Never>? {
+        SilentOutputChange.run(
+            to: uid, engine: profiles.engine, pick: true,
+            change: { try profiles.leaveOutputGroup(playingOn: uid) }, finished: finished)
+    }
+}
+
 private struct LeaveOutputGroupDialog: ViewModifier {
     @Binding var leave: OutputGroupLeave?
     var profiles: ProductProfileController?
@@ -27,10 +42,14 @@ private struct LeaveOutputGroupDialog: ViewModifier {
                     titleVisibility: .visible, presenting: leave
                 ) { choice in
                     Button("Leave the group", role: .destructive) {
-                        do {
-                            error = try profiles.leaveOutputGroup(playingOn: choice.deviceUID)
-                            chosen(choice.deviceUID)
-                        } catch { self.error = error.localizedDescription }
+                        LeaveOutputGroup.leave(playingOn: choice.deviceUID, profiles: profiles) { result in
+                            switch result {
+                            case .success(let note):
+                                error = note
+                                chosen(choice.deviceUID)
+                            case .failure(let failure): error = failure.localizedDescription
+                            }
+                        }
                     }
                     Button("Cancel", role: .cancel) {}
                 } message: { choice in Text(choice.message) }

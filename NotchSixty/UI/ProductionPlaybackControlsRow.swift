@@ -225,6 +225,15 @@ struct ProductionPlaybackControlsRow: View {
                     .frame(width: 380, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("dashboard.holdMessage")
+            } else if let hold = engine.transport.macOutputHold, let note = hold.launchNote, !followingMacOS {
+                HStack(alignment: .top, spacing: DesignSpacing.s.pt) {
+                    Text(note).font(DesignType.caption.font).foregroundStyle(.secondary)
+                        .frame(width: 380, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Dismiss") { hold.dismissLaunchNote() }
+                        .buttonStyle(.glass)
+                }
+                .accessibilityIdentifier("dashboard.launchNote")
             }
             HStack(alignment: .firstTextBaseline, spacing: DesignSpacing.s.pt) {
                 Text("Input").font(DesignType.caption.font.weight(.semibold)).foregroundStyle(.secondary)

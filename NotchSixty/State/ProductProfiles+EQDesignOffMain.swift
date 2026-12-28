@@ -58,6 +58,27 @@ extension ProductProfileController {
             landed.globalBypassed = engine.globalDSPBypassedAfterPending
             if !engine.eqFIRDesignNeeded(rendering: engine.renderStereoEQConfiguration, playback: landed) { break }
         }
-        return selectSystemProfile(id)
+        // E36 G67: with the Mac kept silent, a system saved for another output moves the Mac behind the holding tap.
+        do {
+            return try await SilentOutputChange.perform(
+                to: outputASwitchWouldSelect(profile.state), engine: engine
+            ) { selectSystemProfile(id) }
+        } catch {
+            noteSystemSwitchRefused(error.localizedDescription)
+            return .refused(error.localizedDescription)
+        }
+    }
+
+    /// The output a switch to `state` would select; nil when it keeps the one in use.
+    func outputASwitchWouldSelect(_ state: PlaybackSystemState?) -> String? {
+        guard let state, !ignoresAssociatedOutput() else { return nil }
+        return outputToSelect(state)
+    }
+
+    /// The output the delete of the selected system would select, as `deleteSelectedSystemProfile` picks the next one.
+    var outputADeleteWouldSelect: String? {
+        outputASwitchWouldSelect(systemProfiles.first {
+            $0.id != selectedSystemProfileID && hardwareMappingRequirement(for: $0.id) == nil
+        }?.state)
     }
 }
