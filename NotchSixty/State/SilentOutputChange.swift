@@ -55,8 +55,10 @@ enum SilentOutputChange {
         engine.transport.setOutputSwitchInProgress(true)
         var finished: U?
         if case .success(let value) = result { finished = await finish(value) }
+        let cancelled = if case .failure(let error) = result { error is CancellationError } else { false }
         await settle(
-            previous: previous, pick: pick && finished != nil, owedMove: owedMove, transport: transport, hold: hold, engine: engine)
+            previous: previous, pick: pick && finished != nil, owedMove: owedMove, cancelled: cancelled,
+            transport: transport, hold: hold, engine: engine)
         guard let finished else { _ = try result.get(); preconditionFailure("a change without a value threw") }
         return finished
     }
@@ -81,8 +83,8 @@ enum SilentOutputChange {
 
     /// The change is made: the Mac's output follows it and the hold closes once the silent session runs there.
     private static func settle(
-        previous: String?, pick: Bool, owedMove: Bool, transport: OutputSwitchEngineTransport, hold: MacOutputHold,
-        engine: AudioIOEngine
+        previous: String?, pick: Bool, owedMove: Bool, cancelled: Bool, transport: OutputSwitchEngineTransport,
+        hold: MacOutputHold, engine: AudioIOEngine
     ) async {
         /// Nothing is left to keep muted: silencing was turned off, Quit began, or no output is selected.
         func nothingToKeep() -> Bool {
@@ -92,6 +94,7 @@ enum SilentOutputChange {
             if nothingToKeep() { hold.releaseNow() } else { hold.keep(whileOff: true) }
         }
         if nothingToKeep() { return hold.releaseNow() }
+        if cancelled, owedMove { return fail() }  // a change given up leaves a Mac kept silent as it was
         try? await transport.startProcessing()  // the silent session, where the change left none coming
         guard await transport.waitUntilRunning(), let selected = engine.routeConfiguration.selectedOutputUID else { return fail() }
         if pick || owedMove || selected != previous, !(await hold.move(to: selected)) { return fail() }

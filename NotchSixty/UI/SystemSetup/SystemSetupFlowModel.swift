@@ -741,7 +741,10 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             guard !isChangingSetup else { return }
             let run = runRevision
             let task = SilentOutputChange.run(
-                to: uid, engine: engine, change: { [engine] in try engine.selectOutput(uid: uid) }
+                to: uid, engine: engine, change: { [self] in
+                    guard run == runRevision else { throw CancellationError() }  // Cancel or Close came first
+                    try engine.selectOutput(uid: uid)
+                }
             ) { [self] result in
                 setupChangeText = nil
                 setupChangeTask = nil

@@ -226,7 +226,7 @@ final class MacOutputHold: OutputSwitchProtecting {
         keptWhileOff = whileOff && engine?.lifecycleState != .running
         watchdog?.cancel()
         isKeeping = true
-        message = Self.keptMessage
+        message = keptText
         watchdog = Task { [weak self, every = timing.keptCheck] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: every)
@@ -234,9 +234,22 @@ final class MacOutputHold: OutputSwitchProtecting {
                 let holding = await ensureHolding()
                 guard !Task.isCancelled, isKeeping else { return }
                 message = !holding ? Self.lostMessage
-                    : engine?.lifecycleState == .running ? Self.notMovedMessage : Self.keptMessage
+                    : engine?.lifecycleState == .running ? Self.notMovedMessage : keptText
             }
         }
+    }
+
+    /// G70: for a DAC group No Output is refused, and Start releases wherever the Mac plays (G72), so only the leader
+    /// is pointed to.
+    private var keptText: String {
+        guard let engine, let group = engine.activeOutputGroup else { return Self.keptMessage }
+        return Self.groupKeptMessage(leader: engine.outputDevices.first { $0.uid == group.leaderUID }?.name)
+    }
+
+    static func groupKeptMessage(leader: String?) -> String {
+        "Notch Sixty is keeping your Mac silent so nothing plays unprocessed. In System Settings, set your Mac's sound "
+            + "output to \(leader.map { "\u{201C}\($0)\u{201D}" } ?? "the group's main device"), then press Start in "
+            + "Notch Sixty."
     }
 
     private func close() {

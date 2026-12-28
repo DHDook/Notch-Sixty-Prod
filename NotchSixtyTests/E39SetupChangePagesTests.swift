@@ -809,9 +809,30 @@ final class E39SetupChangePagesTests: XCTestCase {
         XCTAssertEqual(engine.activeOutputGroup?.leaderUID, "other", line: line)
         XCTAssertEqual(mac.holds.value, 1, line: line)
         XCTAssertTrue(mac.hold.isHolding, "apps on the Mac's output are not silenced by the session", line: line)
-        XCTAssertEqual(mac.hold.message, MacOutputHold.keptMessage, line: line)
+        let leader = engine.outputDevices.first { $0.uid == "other" }?.name
+        XCTAssertEqual(mac.hold.message, MacOutputHold.groupKeptMessage(leader: leader), line: line)
         XCTAssertEqual(mac.output.current, uid, "a group never moves the Mac's output", line: line)
         mac.hold.releaseNow()
+    }
+
+    /// What the group's message asks for: the Mac set to the leader, then Start. The first alone releases nothing.
+    func testSettingTheMacToTheLeaderThenStartingEndsTheKeptState() async throws {
+        try requireGraduated(.multiDAC)
+        let app = try await app(.pairGroup)
+        installStart(app)
+        let mac = try SilentMac(app.engine, playingOn: "dac", root: root)
+        var finished = false
+        await ProductionClockDoctorCard.useAsGroupLeader("other", profiles: app.profiles, engine: app.engine) { _ in
+            finished = true
+        }?.value
+        XCTAssertTrue(finished && mac.hold.isKeeping)
+        XCTAssertTrue(mac.hold.message?.contains("then press Start") == true, mac.hold.message ?? "")
+        mac.output.current = "other"
+        try await Task.sleep(for: .milliseconds(100))  // several checks of the kept hold
+        XCTAssertTrue(mac.hold.isKeeping, "the move alone releases nothing")
+        try await mac.product.startProcessing()
+        XCTAssertFalse(mac.hold.isHolding)
+        XCTAssertNil(mac.hold.message)
     }
 
     private func routedPage(_ app: App, task: @escaping (Task<Void, Never>?) -> Void) -> OutputRoutingPageModel {

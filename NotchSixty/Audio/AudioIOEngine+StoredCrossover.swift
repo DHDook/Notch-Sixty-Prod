@@ -25,6 +25,8 @@ struct StoredCrossoverMissingError: LocalizedError, CrossoverStartRefusal, Equat
     var systemName: String
     /// Why loading the system failed, when it did.
     var restoreFailure: String?
+    /// E36 G71: the editor could not load the system itself, so no edit of its crossover can be made until it is loaded.
+    var editRefused = false
     /// The system came from a backup with a device missing and is not selected yet.
     var needsReview = false
     /// E39 S6f (G90): the settings the engine does not hold as the system stores them.
@@ -43,7 +45,7 @@ struct StoredCrossoverMissingError: LocalizedError, CrossoverStartRefusal, Equat
         }
         let cause = restoreFailure.map { " The reason was: \($0)" } ?? ""
         return "The crossover saved with “\(systemName)” is not loaded, so audio stays off to protect your speakers.\(cause)"
-            + " On the Speakers & Room page, load the system again, or set or remove its crossover."
+            + " On the Speakers & Room page, load the system again, or \(editRefused ? "" : "set or ")remove its crossover."
     }
 }
 

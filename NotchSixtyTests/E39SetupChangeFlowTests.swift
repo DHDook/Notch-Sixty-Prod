@@ -359,20 +359,22 @@ final class E39SetupChangeFlowTests: XCTestCase {
             XCTAssertEqual(mac.holds.value, 1)
             XCTAssertEqual(mac.output.log, [], "the Mac's output is never moved for a DAC group")
             XCTAssertTrue(app.engine.isRunningSilentWhileOff)
-            XCTAssertFalse(mac.hold.isHolding)
+            XCTAssertTrue(mac.hold.isKeeping, "G70: the Mac plays to a member that is not the leader")
 
-            // The Mac was left elsewhere: going back to one device brings it there.
+            // The Mac was left elsewhere: going back to one device brings it there. Back to the group, whose leader it
+            // is not on, keeps it silent (G70).
             mac.output.current = "other"
             model.cancel()
             await settled(app, "Cancel")
             await mac.settled(app.engine)
             XCTAssertNil(model.restoreFailure)
             XCTAssertEqual(app.engine.routeConfiguration.selectedOutputUID, "dac")
-            XCTAssertEqual(mac.holds.value, 2)
+            XCTAssertEqual(mac.holds.value, 1, "the kept hold is used again")
             XCTAssertEqual(mac.output.log, start == .twoWay ? ["set:dac"] : [])
             XCTAssertEqual(seen(app).setup, before.setup, "\(start)")
             XCTAssertTrue(app.engine.isRunningSilentWhileOff)
-            XCTAssertFalse(mac.hold.isHolding)
+            XCTAssertEqual(mac.hold.isKeeping, start == .tunedGroup, "\(start)")
+            mac.hold.releaseNow()
             XCTAssertEqual(app.sessionFiles, [])
         }
     }
