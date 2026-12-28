@@ -201,6 +201,10 @@ R12 is the R1 chain fed exact digital zero with the idle policy on, measured aft
 chain) has elapsed. R12w is the first non-zero block after idle. Limits, checked in `compareBudgets`: R12 mean at most 10%
 of R1 mean; R12w p99.9 no worse than R1 p99.9. Local mean load %, reference block, quick run (0.5 s, 3 runs), M-series Mac:
 
+E23 S5e: entry now waits for the audible tail only. R12 is measured after the settle wait as well, so it still
+times a graph whose control state has stopped running. While it settles (up to 600 s after entry) the settling stages
+still run on zeros: less than the R1 render, and no benchmark row or budget of its own.
+
 | Row | 48 kHz | 384 kHz |
 |---|---|---|
 | R1 mean | 1.70 | 11.0 |

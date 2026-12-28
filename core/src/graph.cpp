@@ -955,7 +955,10 @@ n60_status n60_graph_process(n60_graph *g, const float *const *in, float *const 
         }
     }
     if (g->idleOn) {
-        n60::runSnapshotIdle(g->current, out, frames, g->sanitised);  // exact-zero lanes; meters and taps only
+        // Exact-zero lanes: meters and taps, and (E23 S5e) the control state that has not finished settling. The test is on the
+        // silence before this block, so the last block run is the first to reach the settle wait, as before S5e.
+        const uint32_t silentBefore = g->idleSilentFrames - std::min(frames, g->idleSilentFrames);
+        n60::runSnapshotIdle(g->current, out, frames, g->sanitised, silentBefore < g->current->idleSettleFrames, g->jobs);
         settleBlock(g, frames);
         g->idleBlocks.store(g->idleBlocks.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     } else {
@@ -1218,6 +1221,7 @@ uint64_t n60_graph_debug_rt_budget(uint32_t frames) { return rtBudgetFor(frames)
 uint32_t n60_graph_debug_carry_abandoned(const n60_graph *g) { return g == nullptr ? 0 : g->carryAbandoned.load(std::memory_order_relaxed); }
 uint64_t n60_graph_debug_peak_ring_copy_bytes(const n60_graph *g) { return g == nullptr ? 0 : g->ringCopyPeak.load(std::memory_order_relaxed); }
 uint64_t n60_graph_debug_peak_rt_bytes(const n60_graph *g) { return g == nullptr ? 0 : g->budgetPeak.load(std::memory_order_relaxed); }
+uint32_t n60_graph_debug_idle_settle_frames(const n60_graph *g) { return g == nullptr || g->current == nullptr ? 0 : g->current->idleSettleFrames; }
 uint64_t n60_graph_debug_small_carry_bytes(const n60_graph *g) { return g == nullptr ? 0 : g->smallCarryBytes; }
 
 n60_status n60_graph_set_workers(n60_graph *g, uint32_t workers) {

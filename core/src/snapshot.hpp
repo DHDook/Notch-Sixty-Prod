@@ -58,6 +58,8 @@ struct StageRec {
     uint32_t phase;      // E20 S5: 0 = runs on the calling thread; n > 0 = member of parallel phase n (consecutive stages with the same n)
     uint32_t carrySrc;   // ABI v20 (E9 S2): 1 + index of the stage in the outgoing snapshot a lazy FIR carry copies from (0 = none)
     uint32_t tailFrames; // ABI v53 (E23 S5a): frames after exact-zero input until the stage output is below 2^-24 (idle.hpp)
+    uint32_t audibleTail;  // E23 S5e: the part of tailFrames the rest waits for; less than tailFrames only for the kinds
+                           // whose control state settles in silence (idleSettles), which keep running until it has
     uint32_t tailDirty;  // E23 S5c: a live parameter changed since tailFrames was derived (idleRefreshTails recomputes only these)
     uint32_t shedOff;    // ABI v54 (E23 S7a): arena offset of the stage's ShedState (shed.hpp); 0 = the kind is not sheddable
     uint32_t preparedMask;  // PEQ, set at build: bit k = section k is type 9, bit 16 + k = type 10 (E33 G124)
@@ -100,6 +102,7 @@ struct SnapHeader {
     ExternalSlot *external; // ABI v13: the graph's EXTERNAL callback slot (set by the graph before publication)
     uint64_t *rtBudget;     // E9 S2: bytes of bulk clearing / copying left in this callback (the graph's; null = unlimited)
     uint32_t idleTailFrames; // ABI v53: graph tail (idle.hpp); recomputed on the realtime thread when a record is applied
+    uint32_t idleSettleFrames;  // E23 S5e: exact-zero frames after which no control state still settles (>= idleTailFrames)
     float idleEntryPeak;     // ABI v53: output peak at or below which the graph may idle (2^-24, or the dither step)
     uint32_t shedScratchOff; // ABI v54 (E23 S7a): one block of input per lane for a shed stage in transition (shed.hpp); 0 = none
     const conv::TailHost *tailHost;  // E20 S6b: realtime thread only; set by runSnapshot while workers are on, else null
@@ -152,8 +155,9 @@ void runSnapshot(SnapHeader *snap, float *const *lanes, uint32_t frames,
                  std::atomic<uint64_t> &sanitisedSamples, bool follower = false, JobHost *jobs = nullptr) N60_RT_NONBLOCKING;
 
 // E23 S5a. Realtime thread. The idle render: `lanes` hold exact zeros; runs only the keep-running stages (idle.hpp).
+// `settling` (S5e): also runs the stages whose control state is still settling (idleSettles) and zeroes what they write.
 void runSnapshotIdle(SnapHeader *snap, float *const *lanes, uint32_t frames,
-                     std::atomic<uint64_t> &sanitisedSamples) N60_RT_NONBLOCKING;
+                     std::atomic<uint64_t> &sanitisedSamples, bool settling, JobHost &jobs) N60_RT_NONBLOCKING;
 
 // Control or realtime thread (pure). Checks one live parameter edit against the stage's
 // kind and ranges: OK, BAD_ARGUMENT (index or value out of range) or UNSUPPORTED (the
