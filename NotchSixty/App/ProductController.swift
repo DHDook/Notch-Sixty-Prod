@@ -588,19 +588,44 @@ final class ProductController: @MainActor ObservableObject {
     /// behind stays on until one of them runs, or neither will (E39 G98).
     func startAtLaunch() async {
         await audioEngine.holdingMutesFromLastRun {
-            await resumeProcessingIfNeeded()
-            if startsSilentAtLaunch { processingOffSilence?.startSilentIfOff() }
+            await startOnRememberedInputPath { await resumeProcessingIfNeeded() }
         }
+    }
+
+    /// E36 G58: `resume`, then the silent session, on the remembered input path. Safe Launch keeps every start refused,
+    /// so the driver waits for its answer.
+    private func startOnRememberedInputPath(resume: () async -> Void) async {
+        func startSilent() { if startsSilentAtLaunch { processingOffSilence?.startSilentIfOff() } }
+        guard !recovery.safeLaunchActive else {
+            await resume()
+            return startSilent()
+        }
+        await audioInputPath.applyingRememberedChoice(
+            blocker: { driverRestoreBlocker }, sessionRunning: { audioEngine.transportActive },
+            afterFallback: startSilent
+        ) { tookDriver in
+            // The silent session the path change asked for goes first, so it and Resume never prepare the rack at once.
+            if tookDriver { await processingOffSilence?.silentStartTask?.value }
+            await resume()
+            startSilent()
+            if tookDriver { await processingOffSilence?.silentStartTask?.value }
+        }
+    }
+
+    /// Why no session could run on the selected output now; the driver is not made the Mac's output then.
+    private var driverRestoreBlocker: String? {
+        guard let output = audioEngine.selectedOutputDevice, audioEngine.absentGroupMemberUIDs().isEmpty else {
+            return "The selected output is not connected."
+        }
+        return audioEngine.exclusiveHolder(of: output) == nil ? nil : "Another app is using the output on its own."
     }
 
     /// Safe Launch has its answer: a mute that waited for it comes off once the silent session runs, or now (E39 G98).
     func safeLaunchAnswered() {
-        guard audioEngine.recovery.mutesWaitForSafeLaunch else { return }
+        guard audioEngine.recovery.mutesWaitForSafeLaunch || audioInputPath.hasRememberedChoiceToApply else { return }
         audioEngine.recovery.mutesWaitForSafeLaunch = false
         Task { @MainActor in
-            await audioEngine.holdingMutesFromLastRun {
-                if startsSilentAtLaunch { processingOffSilence?.startSilentIfOff() }
-            }
+            await audioEngine.holdingMutesFromLastRun { await startOnRememberedInputPath {} }
         }
     }
 
