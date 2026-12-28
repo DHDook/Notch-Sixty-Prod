@@ -29,6 +29,7 @@ final class DriverSessionWiringTests: XCTestCase {
     final class FakeEngine: InputSwitchEngine {
         var running = true
         var failed = false
+        var refusalLeavesIdle = false
         var startError: Error?
         var opener: (() throws -> Void)?
         var log: [String] = []
@@ -38,11 +39,13 @@ final class DriverSessionWiringTests: XCTestCase {
         var isFailedForInputSwitch: Bool { failed }
         func stopForInputSwitch() { log.append("stop"); running = false; failed = false }
         /// The user's Stop (any path that ends in `AudioIOEngine.stop`).
+        var notes: [String] = []
+        func noteInputSwitch(_ message: String) { notes.append(message) }
         func userStop() { log.append("userStop"); running = false; failed = false }
         func startForInputSwitch() throws {
             if failed { stopForInputSwitch() }
             log.append("start:\(selection.current == nil ? "tap" : "driver")")
-            do { try opener?() } catch { failed = true; throw error }
+            do { try opener?() } catch { failed = !refusalLeavesIdle; throw error }
             if let startError { failed = true; throw startError }
             running = true
         }
@@ -196,6 +199,46 @@ final class DriverSessionWiringTests: XCTestCase {
         XCTAssertEqual(coordinator.path, .processTap)
     }
 
+    /// Output moved away: back to the tap through the real switcher; a processing-off session stays off.
+    func testMovingTheOutputAwayNeverStartsAStoppedEngine() {
+        for stopped in [false, true] {
+            let selection = DriverCaptureSelection(), plug = DriverPlug()
+            let engine = FakeEngine(selection: selection)
+            let switcher = DriverEngineSwitcher(selection: selection, request: { [plug] in
+                DriverCaptureSelection.Request(plugIn: 77, appGroupID: Self.group, access: plug)
+            })
+            switcher.attach(engine)
+            let lease = DriverLeaseWriter(access: plug, scheduler: VirtualDeviceDriverTests.ManualScheduler(), sessionToken: 3)
+            let output = DriverInputCoordinatorTests.FakeOutput()
+            let coordinator = DriverInputCoordinator(
+                driver: DriverStatusModel(discovery: DriverDiscovery(access: plug), lease: lease),
+                output: output, store: DriverInputCoordinatorTests.FakeStore(), hooks: switcher.hooks)
+            coordinator.switchTo(.virtualDriver)
+            if stopped { engine.userStop() }
+            engine.log.removeAll()
+            output.current = "other.uid"
+            coordinator.defaultOutputChanged()
+            XCTAssertEqual(engine.log, stopped ? [] : ["stop", "start:tap"])
+            XCTAssertEqual(engine.notes, [DriverInputCoordinator.outputChangedMessage])
+            XCTAssertNil(selection.current)
+            XCTAssertEqual(output.current, "other.uid")
+            withExtendedLifetime(switcher) {}
+        }
+    }
+
+    /// The ring start was refused with the engine still idle: the driver turns off and the tap session still starts.
+    func testARefusedIdleRingStartReturnsToTheTapSession() {
+        let (coordinator, engine, _, _, _) = makeSwitch()
+        struct Refused: Error {}
+        var refusals = 1
+        engine.opener = { if refusals > 0 { refusals -= 1; throw Refused() } }
+        engine.refusalLeavesIdle = true
+        coordinator.switchTo(.virtualDriver)
+        XCTAssertEqual(coordinator.path, .processTap)
+        XCTAssertEqual(engine.log, ["stop", "start:driver", "start:tap"])
+        XCTAssertTrue(engine.running)
+    }
+
     func testStoppedEngineIsNotStartedBySwitching() {
         let (coordinator, engine, selection, _, _) = makeSwitch()
         engine.running = false
@@ -204,19 +247,18 @@ final class DriverSessionWiringTests: XCTestCase {
         XCTAssertNotNil(selection.current, "the next Start builds the ring session")
     }
 
-    func testEngineThatCannotStartOnTheRingWaitsAndNeverFallsBackToTheTap() {
-        let (coordinator, engine, selection, _, switcher) = makeSwitch()
-        engine.startError = DriverCaptureError.open("ring unavailable")
+    func testEngineThatCannotStartOnTheRingTurnsTheDriverOff() {
+        let (coordinator, engine, selection, _, _) = makeSwitch()
+        var refusals = 1
+        engine.opener = { if refusals > 0 { refusals -= 1; throw DriverCaptureError.open("ring unavailable") } }
         coordinator.switchTo(.virtualDriver)
-        XCTAssertEqual(coordinator.lifecycle.state, .waitingForInputDevice)
-        XCTAssertEqual(coordinator.path, .virtualDriver)
-        XCTAssertNotNil(selection.current, "the choice stands: no quiet switch to the tap")
-        XCTAssertNotNil(switcher.failure)
+        XCTAssertEqual(coordinator.path, .processTap)
+        XCTAssertEqual(coordinator.lifecycle.state, .running)
+        XCTAssertNil(selection.current)
+        XCTAssertTrue(engine.running)
+        XCTAssertEqual(engine.log.suffix(1), ["start:tap"])
         XCTAssertTrue(coordinator.statusMessage?.contains("ring unavailable") == true)
-        engine.startError = nil
-        coordinator.reconcile()
-        XCTAssertEqual(coordinator.lifecycle.state, .running, "the poll retries and recovers")
-        XCTAssertEqual(engine.log.suffix(1), ["start:driver"])
+        XCTAssertEqual(engine.notes.count, 1)
     }
 
     func testMissingDriverNeverTouchesTheEngineSource() {
@@ -226,14 +268,15 @@ final class DriverSessionWiringTests: XCTestCase {
         coordinator.switchTo(.virtualDriver)
         XCTAssertEqual(coordinator.lifecycle.state, .waitingForInputDevice)
         XCTAssertNil(selection.current)
-        XCTAssertEqual(engine.log, ["stop"], "stopped for the fade, not restarted on a tap")
+        XCTAssertEqual(engine.log, [], "the running tap session is left alone")
+        XCTAssertTrue(engine.running)
     }
 
     // MARK: S7 gaps G21 and G22
 
-    /// G21: the ring cannot be opened (the real attachment throws on a driver with no ring), the engine fails to start,
-    /// the poll keeps waiting, and a user Stop during the wait ends the retry: the engine is not started behind the user.
-    func testRingOpenFailureThenUserStopDuringTheWaitIsNotRestarted() {
+    /// G21: the ring cannot be opened (the real attachment throws on a driver with no ring): the driver turns off. A tap
+    /// session that then cannot start is retried, and a user Stop during that wait ends the retry.
+    func testRingOpenFailureReturnsToTheTapAndAUserStopEndsItsRetry() {
         let (coordinator, engine, selection, _, _) = makeSwitch()
         // The session's own open: a driver with no ring published makes the real attachment throw.
         engine.opener = { [weak self] in
@@ -244,28 +287,26 @@ final class DriverSessionWiringTests: XCTestCase {
                 channelCount: 2, clientData: &token, captureProc: Self.captureProc, outputProc: Self.outputProc)
         }
         coordinator.switchTo(.virtualDriver)
-        XCTAssertEqual(coordinator.lifecycle.state, .waitingForInputDevice)
-        XCTAssertTrue(engine.failed, "a failed start leaves the engine failed")
-        coordinator.reconcile()
-        XCTAssertEqual(coordinator.lifecycle.state, .waitingForInputDevice, "still no ring: still waiting, no tap")
-        XCTAssertNotNil(selection.current)
+        XCTAssertEqual(coordinator.path, .processTap)
+        XCTAssertNil(selection.current)
+        XCTAssertEqual(coordinator.lifecycle.state, .waitingForInputDevice, "the fake's tap start fails too")
+        XCTAssertTrue(engine.failed)
         let starts = engine.log.filter { $0.hasPrefix("start") }.count
-        XCTAssertGreaterThanOrEqual(starts, 2, "the poll retried")
 
         engine.userStop()
         engine.opener = nil
         coordinator.reconcile()
         XCTAssertFalse(engine.running, "the user's Stop stands: the retry does not start the engine")
         XCTAssertEqual(engine.log.filter { $0.hasPrefix("start") }.count, starts)
-        XCTAssertEqual(coordinator.lifecycle.state, .running, "the choice stands and the next Start reads the ring")
-        XCTAssertEqual(coordinator.path, .virtualDriver)
-        XCTAssertNotNil(selection.current)
+        XCTAssertEqual(coordinator.lifecycle.state, .running)
+        XCTAssertEqual(coordinator.path, .processTap)
     }
 
-    func testUserStartDuringTheWaitIsNotStartedTwice() {
+    func testUserStartDuringTheTapRetryIsNotStartedTwice() {
         let (coordinator, engine, _, _, _) = makeSwitch()
-        engine.startError = DriverCaptureError.open("no ring")
         coordinator.switchTo(.virtualDriver)
+        engine.startError = DriverCaptureError.open("no tap")
+        coordinator.switchTo(.processTap)
         engine.startError = nil
         engine.userStop()
         engine.running = true  // the user pressed Start and it worked
@@ -290,7 +331,7 @@ final class DriverSessionWiringTests: XCTestCase {
     }
 
     /// S7 end to end through production wiring with fakes: the Settings model's switch drives the coordinator, which stops
-    /// and restarts the engine on the ring source, takes the output over, and a vanished driver waits with no tap fallback.
+    /// and restarts the engine on the ring source, takes the output over, and a vanished driver returns to the tap.
     func testSettingsSwitchReachesTheEngineAndBack() {
         let (coordinator, engine, selection, plug, _) = makeSwitch()
         let model = AudioInputPathModel(
@@ -302,17 +343,16 @@ final class DriverSessionWiringTests: XCTestCase {
         XCTAssertEqual(engine.log, ["stop", "start:driver"])
         XCTAssertEqual(selection.current?.plugIn, 77)
         XCTAssertNil(model.waitingMessage)
-        plug.installed = false
-        model.refresh()
-        XCTAssertEqual(model.selectedPath, .virtualDriver, "the choice stands while the driver is gone")
-        XCTAssertNotNil(model.waitingMessage)
-        XCTAssertEqual(coordinator.lifecycle.state, .waitingForInputDevice)
-        plug.installed = true
-        model.refresh()
-        XCTAssertNil(model.waitingMessage)
-        XCTAssertEqual(coordinator.lifecycle.state, .running)
         model.select(.processTap)
         XCTAssertEqual(model.selectedPath, .processTap)
+        XCTAssertNil(selection.current)
+        XCTAssertEqual(engine.log.suffix(1), ["start:tap"])
+
+        model.select(.virtualDriver)
+        plug.installed = false
+        model.refresh()
+        XCTAssertEqual(model.selectedPath, .processTap, "a vanished driver turns the switch off")
+        XCTAssertEqual(model.waitingMessage, DriverInputCoordinator.outputChangedMessage)
         XCTAssertNil(selection.current)
         XCTAssertEqual(engine.log.suffix(1), ["start:tap"])
     }

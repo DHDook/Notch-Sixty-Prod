@@ -317,9 +317,10 @@ final class ProductController: @MainActor ObservableObject {
         recoveryStore: ProductRecoveryStore =
             ProductRecoveryStore(storageURL: nil),
         processingOffSilenceDefaults: UserDefaults? = nil,
-        storageDirectory: URL? = nil
+        storageDirectory: URL? = nil,
+        audioInputPath injectedInputPath: AudioInputPathModel? = nil
     ) {
-        audioInputPath = AudioInputPathModel.production(
+        audioInputPath = injectedInputPath ?? AudioInputPathModel.production(
             openURL: { NSWorkspace.shared.open($0) },
             latencySource: LipSyncLatencySource.make(
                 totals: { [weak audioEngine] in audioEngine?.lipSyncTotals() },

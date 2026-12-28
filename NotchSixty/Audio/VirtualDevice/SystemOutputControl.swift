@@ -8,6 +8,8 @@ protocol SystemOutputControlling: AnyObject {
     func defaultOutputUID() -> String?
     /// Makes the device with this UID the macOS default output. False when the device is absent or macOS refuses.
     func setDefaultOutput(uid: String) -> Bool
+    /// Whether macOS lists a device with this UID now.
+    func isDevicePresent(uid: String) -> Bool
 }
 
 /// The previous default output UID, persisted so the next launch can restore it after a crash.
@@ -34,6 +36,8 @@ final class CoreAudioSystemOutputController: SystemOutputControlling {
     func defaultOutputUID() -> String? {
         CoreAudioDefaultOutputDeviceReader().defaultOutputDeviceUID()
     }
+
+    func isDevicePresent(uid: String) -> Bool { deviceID(forUID: uid) != nil }
 
     func setDefaultOutput(uid: String) -> Bool {
         // The virtual device is published by the lease written just before this call, and Core Audio announces it

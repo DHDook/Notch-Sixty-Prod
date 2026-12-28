@@ -55,6 +55,8 @@ final class DriverUnlocksTests: XCTestCase {
 
     final class FakeOutput: SystemOutputControlling {
         var current: String? = "dac.uid"
+        var virtualDevicePresent = true
+        func isDevicePresent(uid: String) -> Bool { uid != N60_VD_DEVICE_UID || virtualDevicePresent }
         func defaultOutputUID() -> String? { current }
         func setDefaultOutput(uid: String) -> Bool { current = uid; return true }
     }

@@ -105,14 +105,17 @@ final class AudioInputPathModel: ObservableObject {
     private let probe: () -> DriverStatus
     private let openURL: (URL) -> Void
     private let onSwitch: (AudioInputPath) -> Void
+    private let outputObserver: (any DefaultOutputChangeObserving)?
 
     init(
         probe: @escaping () -> DriverStatus,
         downloadURL: URL?,
         openURL: @escaping (URL) -> Void,
         onSwitch: @escaping (AudioInputPath) -> Void = { _ in },
-        coordinator: DriverInputCoordinator? = nil
+        coordinator: DriverInputCoordinator? = nil,
+        outputObserver: (any DefaultOutputChangeObserving)? = nil
     ) {
+        self.outputObserver = outputObserver
         self.coordinator = coordinator
         self.probe = probe
         self.downloadURL = downloadURL
@@ -151,14 +154,26 @@ final class AudioInputPathModel: ObservableObject {
         status = probe()
         if let coordinator {
             coordinator.reconcile()
-            waitingMessage = coordinator.statusMessage
-            // The choice stands while waiting: the driver path is not abandoned for the tap.
-            selectedPath = coordinator.path
-            onPathActivity?()
+            publish(coordinator)
             return
         }
         // A driver that went away or became unusable cannot stay selected in the UI.
         if selectedPath == .virtualDriver, !status.isUsable { selectedPath = .processTap }
+    }
+
+    /// The choice stands while waiting; only the coordinator takes the driver path back.
+    private func publish(_ coordinator: DriverInputCoordinator) {
+        waitingMessage = coordinator.statusMessage
+        selectedPath = coordinator.path
+        onPathActivity?()
+    }
+
+    /// The macOS default output changed (listener; the poll is the backup).
+    func defaultOutputChanged() {
+        guard let coordinator else { return }
+        coordinator.defaultOutputChanged()
+        status = probe()
+        publish(coordinator)
     }
 
     func openDownloadPage() {
@@ -187,6 +202,9 @@ final class AudioInputPathModel: ObservableObject {
     /// Re-checks the driver every two seconds, so a driver that vanishes or returns is noticed without opening Settings.
     func startMonitoring(everySeconds interval: Double = 2) {
         guard monitorTask == nil else { return }
+        outputObserver?.start { [weak self] in
+            Task { @MainActor [weak self] in self?.defaultOutputChanged() }
+        }
         monitorTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(interval))
@@ -196,6 +214,7 @@ final class AudioInputPathModel: ObservableObject {
     }
 
     func stopMonitoring() {
+        outputObserver?.stop()
         monitorTask?.cancel()
         monitorTask = nil
     }
@@ -220,7 +239,8 @@ final class AudioInputPathModel: ObservableObject {
             driver: driver, output: CoreAudioSystemOutputController(), store: UserDefaultsPreviousOutputStore(),
             hooks: switcher.hooks, latency: DriverLatencyReporter(access: access), latencySource: latencySource)
         let model = AudioInputPathModel(
-            probe: { driver.refresh() }, downloadURL: AudioInputPathPresentation.driverDownloadPage, openURL: openURL, coordinator: coordinator)
+            probe: { driver.refresh() }, downloadURL: AudioInputPathPresentation.driverDownloadPage, openURL: openURL, coordinator: coordinator,
+            outputObserver: CoreAudioDefaultOutputChangeObserver())
         model.engineSwitcher = switcher
         let follower = DriverRateFollower(
             store: UserDefaultsRateFollowingStore(),
