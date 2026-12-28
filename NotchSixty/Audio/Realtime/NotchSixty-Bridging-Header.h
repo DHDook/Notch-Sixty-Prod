@@ -39,6 +39,7 @@
 #import "N60LiveNChannelBridge.h"
 #import "../CoreAudio/N60SatelliteOutput.h"
 #import "../CoreAudio/N60PropertyListener.h"
+#import "../CoreAudio/N60HoldingIOProc.h"
 #import "../CoreAudio/N60LoopbackRecorder.h"
 #import "n60/loudness_capture.h"
 #import "N60BinauralHeadphoneBridge.h"

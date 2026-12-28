@@ -35,6 +35,7 @@ extension AudioIOEngine {
     /// processing goes off and the session stays up, silent; otherwise the engine stops as before I6.
     func switchProcessingOff() {
         transport.noteUserStop()
+        transport.macOutputHold?.userStopped()  // E36 S10: also from `failed`, and where Stop only silences the session
         if transport.processingOffHold { return }
         guard transport.processingOffHoldAllowed, lifecycle.state == .running else { return stop() }
         // Live treatment (ANC, MIMO) and the features that follow a Stop see one: the session plays nothing now.

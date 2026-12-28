@@ -14,6 +14,8 @@ final class LiveOutputSwitchTests: XCTestCase {
         var blocker: String?
         var mustStayStopped = false
         var unplugOnStop: String?
+        var userStopCount = 0
+        func waitUntilRunning() async -> Bool { isProcessing }
         func beginSwitch() {}
         func finishSwitch() {}
 

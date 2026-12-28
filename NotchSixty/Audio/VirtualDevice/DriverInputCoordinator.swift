@@ -163,6 +163,7 @@ final class DriverInputCoordinator {
             // G47 (owner, 27 Dec 2026): a later failure falls back to the tap; silence is kept only if that fails too.
             if hooks.playbackFailed() { turnOff(Self.playbackFailedMessage) } else { publishLatency() }
         case .waitingForInputDevice:
+            if appIsSwitchingOutput() { return }
             // G49: macOS was asked once. Asking again would take back an output picked meanwhile, so only wait for the
             // readback, and give up after `takeoverPollLimit` polls.
             if let waited = pollsAwaitingTakeover, output.defaultOutputUID() != virtualDeviceUID {
@@ -187,10 +188,34 @@ final class DriverInputCoordinator {
         }
         if turnOffIfLost() { return }
         // G49: a takeover announced after the call that asked for it.
-        if onTapSession, lifecycle.state == .waitingForInputDevice, output.defaultOutputUID() == virtualDeviceUID {
+        if onTapSession, !appIsSwitchingOutput(), lifecycle.state == .waitingForInputDevice,
+           output.defaultOutputUID() == virtualDeviceUID {
             move(to: .switchingInput)
             engageDriver()
         }
+    }
+
+    /// E36 S10: a takeover or a tap session is still on its way; the output must not be moved under it.
+    var isChangingPath: Bool { isAwaitingTakeover || tapStartPending }
+
+    /// E36 S10: the user picked this output in Notch Sixty, so it is the one the Mac gets back from the driver.
+    func userPickedOutput(_ uid: String) {
+        guard uid != virtualDeviceUID else { return }
+        if store.previousOutputUID != nil || output.defaultOutputUID() == virtualDeviceUID { store.previousOutputUID = uid }
+    }
+
+    /// E36 S10: true while the Dashboard's switch is moving the output; a waiting takeover is put off meanwhile.
+    var appIsSwitchingOutput: () -> Bool = { false }
+    private var appMovingTo: String?
+
+    /// E36 S10: the app is moving the Mac's output itself. While still waiting for the driver beside the tap session,
+    /// that is not the user picking another output.
+    func appWillMoveOutput(to uid: String) { appMovingTo = uid }
+
+    /// The move ended; `uid` is nil when macOS did not make it.
+    func appMovedOutput(to uid: String?) {
+        appMovingTo = nil
+        if let uid, path == .virtualDriver, onTapSession { outputAtChoice = uid }
     }
 
     /// Writes the current total delay to the driver when it changed. Control plane only; called by the poll and on engage.
@@ -358,7 +383,7 @@ final class DriverInputCoordinator {
         if onTapSession {
             guard outputMovedOffVirtualDevice(), let current = output.defaultOutputUID() else { return false }
             guard let chosen = outputAtChoice else { outputAtChoice = current; return false }
-            guard current != chosen else { return false }
+            guard current != chosen, current != appMovingTo else { return false }
             // The user picked another output; an unplugged one moves the default by itself and keeps the choice.
             if output.isDevicePresent(uid: chosen) { choice.listensThroughDriver = false }
         } else {

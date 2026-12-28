@@ -690,6 +690,22 @@ final class E39SetupChangePagesTests: XCTestCase {
 
     // MARK: Choosing an output (G45, Q15)
 
+    /// E36 S10: the protected order cannot leave a group, so while playing on the tap path the Dashboard refuses.
+    func testTheDashboardRefusesToLeaveAPlayingGroupOnTheTapPath() async throws {
+        try requireGraduated(.multiDAC)
+        let app = try await app(.activeGroup, playing: true)
+        app.engine.transport.macOutputHold = MacOutputHold(
+            engine: app.engine, output: InertSystemOutput(), makeTap: { InertHoldingTap() }, driver: nil,
+            followsMacOS: { false })
+        let before = app.setup
+        var said: String?
+        DashboardOutputChoice.choose("third", engine: app.engine, profiles: app.profiles,
+                                     finished: { said = $0 }, leaveGroup: { XCTAssertNil($0) })
+        XCTAssertEqual(said, DashboardOutputChoice.groupRefusal)
+        XCTAssertTrue(app.playing)
+        XCTAssertEqual(app.setup, before)
+    }
+
     func testChoosingAnOutputDuringAGroupAsksAndTheAnswerIsOneChange() async throws {
         try requireGraduated(.multiDAC)
         for start in [Start.activeGroup, .pairGroup, .arrangedGroup] {

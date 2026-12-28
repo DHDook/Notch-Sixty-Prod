@@ -1620,7 +1620,7 @@ final class CoreAudioTransportSession {
         throw CoreAudioTransportError.aggregateDeviceNotReady
     }
 
-    private static func currentProcessObjectID() throws -> AudioObjectID {
+    static func currentProcessObjectID() throws -> AudioObjectID {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyTranslatePIDToProcessObject,
             mScope: kAudioObjectPropertyScopeGlobal,

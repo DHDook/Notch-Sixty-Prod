@@ -56,6 +56,8 @@ final class TransportSessionState {
     /// E39 S6f: set by `ProductController`: the normal start, awaited by a setup change that stopped playback. It starts
     /// nothing once `userStops` differs from the count it is given.
     @ObservationIgnored var setupChangeStart: (@MainActor (_ userStops: Int) async throws -> Void)?
+    /// E36 S10: keeps the Mac silent while the Dashboard moves its output; installed by `ProductController`.
+    @ObservationIgnored var macOutputHold: MacOutputHold?
     /// E36 S10: the Dashboard's output switch is between its stop and its start.
     private(set) var outputSwitchInProgress = false
     func setOutputSwitchInProgress(_ on: Bool) { outputSwitchInProgress = on }

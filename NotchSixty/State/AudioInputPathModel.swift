@@ -147,8 +147,8 @@ final class AudioInputPathModel: ObservableObject {
         return true
     }
     var dashboardInput: DashboardInputPresentation { DashboardInputPresentation(driverInUse: driverInUse) }
-    /// E36 S10: the Dashboard offers the choice; false leaves it the plain line (the feature switched off).
-    var offersDriverPath: Bool { coordinator != nil && FeatureFlags().isEnabled(.virtualDriver) }
+    /// E36 S10: the Dashboard offers the choice only while the path is watched; false leaves it the plain line.
+    var offersDriverPath: Bool { coordinator != nil && isMonitoring }
     /// The driver can be chosen, or already is (so it can be shown, and the tap chosen instead).
     var canChooseDriver: Bool { status.isUsable || selectedPath == .virtualDriver }
     /// A chosen driver that is not carrying the audio says so, so the picker never names a path that is not in use.
@@ -293,10 +293,12 @@ final class AudioInputPathModel: ObservableObject {
     }
 
     private var monitorTask: Task<Void, Never>?
+    @Published private(set) var isMonitoring = false
 
     /// Re-checks the driver every two seconds, so a driver that vanishes or returns is noticed without opening Settings.
     func startMonitoring(everySeconds interval: Double = 2) {
         guard monitorTask == nil else { return }
+        isMonitoring = true
         outputObserver?.start { [weak self] in
             Task { @MainActor [weak self] in self?.defaultOutputChanged() }
         }
@@ -312,6 +314,7 @@ final class AudioInputPathModel: ObservableObject {
         outputObserver?.stop()
         monitorTask?.cancel()
         monitorTask = nil
+        isMonitoring = false
     }
 
     /// Production wiring (E36 S5): real Core Audio status, system output and persisted previous-output record.

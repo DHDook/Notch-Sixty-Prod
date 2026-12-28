@@ -21,6 +21,10 @@ protocol OutputSwitchTransport: AnyObject {
     func finishSwitch()
     /// Fades out and tears down.
     func stopProcessing()
+    /// How often the user has asked for Stop.
+    var userStopCount: Int { get }
+    /// Waits, for a bounded time and without blocking, until the started session runs.
+    func waitUntilRunning() async -> Bool
     func selectOutput(uid: String?) throws
     /// The normal start path, including the active-speaker failsafe and the first-start routing check.
     func startProcessing() async throws
@@ -53,9 +57,21 @@ enum OutputSwitchOutcome: Equatable {
 @MainActor
 final class LiveOutputSwitch {
     private let transport: OutputSwitchTransport
+    /// The tap path's holding tap and Mac-output move; nil where the Mac's output is not this switch's business.
+    private let protection: (any OutputSwitchProtecting)?
     private(set) var isSwitching = false
 
-    init(transport: OutputSwitchTransport) { self.transport = transport }
+    init(transport: OutputSwitchTransport, protection: (any OutputSwitchProtecting)? = nil) {
+        self.transport = transport
+        self.protection = protection
+    }
+
+    private struct Step: LocalizedError {
+        let errorDescription: String?
+        static let move = Step(errorDescription: "macOS did not move the sound output to it.")
+        static let notRunning = Step(errorDescription: "Processing did not start on it.")
+        static let changed = Step(errorDescription: "The output or the setup changed while it was being switched.")
+    }
 
     func switchOutput(to uid: String?) async -> OutputSwitchOutcome {
         guard !isSwitching else { return .refused(reason: "An output switch is already in progress.") }
@@ -75,6 +91,7 @@ final class LiveOutputSwitch {
         guard let uid else {
             if transport.isProcessing { transport.stopProcessing() }
             do { try transport.selectOutput(uid: nil) } catch { return .refused(reason: error.localizedDescription) }
+            protection?.notePick(nil)
             return .cleared
         }
         guard outputs.contains(where: { $0.uid == uid }) else {
@@ -83,36 +100,87 @@ final class LiveOutputSwitch {
 
         guard transport.isProcessing else {
             do { try transport.selectOutput(uid: uid) } catch { return .refused(reason: error.localizedDescription) }
+            protection?.notePick(uid)
             return .selected(name: name(uid))
         }
 
         let mustStayStopped = transport.mustStayStopped
+        let stops = transport.userStopCount
+        /// Stop or Quit since the switch began: nothing more is started.
+        func abandoned() -> Bool { transport.userStopCount != stops || protection?.isShutDown == true }
+        if !mustStayStopped, let protection, !(await protection.raise()) {
+            return .refused(reason: "Notch Sixty could not silence other apps first, so the output was not changed.")
+        }
+        if abandoned() {
+            protection?.releaseNow()
+            return .refused(reason: "Processing was stopped, so the output was not changed.")
+        }
+
         transport.stopProcessing()
         do {
             try transport.selectOutput(uid: uid)
-            if mustStayStopped { return .selected(name: name(uid)) }
+            if mustStayStopped || abandoned() { return stoppedSelected(uid, name: name(uid)) }
+            if let protection, !(await protection.move(to: uid)) { throw Step.move }
+            if abandoned() { return stoppedSelected(uid, name: name(uid)) }
             try await transport.startProcessing()
+            if let protection {
+                if abandoned() { return stoppedSelected(uid, name: name(uid)) }
+                guard await transport.waitUntilRunning() else { throw Step.notRunning }
+                guard await protection.release(onto: uid) else { throw Step.changed }
+            }
             return .switched(name: name(uid))
         } catch {
             let reason = "Could not play on \(name(uid)): \(error.localizedDescription)"
-            return await restore(previous, reason: reason)
+            if abandoned() {
+                protection?.releaseNow()
+                return .stoppedAfterFailure(reason: reason)
+            }
+            return await restore(previous, reason: reason, abandoned: abandoned)
         }
     }
 
-    private func restore(_ previous: String?, reason: String) async -> OutputSwitchOutcome {
+    private func stoppedSelected(_ uid: String, name: String) -> OutputSwitchOutcome {
+        protection?.releaseNow()
+        protection?.notePick(uid)
+        return .selected(name: name)
+    }
+
+    /// Back to the previous output, the Mac's output first. Whatever cannot be undone leaves the hold up.
+    private func restore(_ previous: String?, reason: String, abandoned: () -> Bool) async -> OutputSwitchOutcome {
         transport.stopProcessing()
+        func kept(_ text: String) -> OutputSwitchOutcome {
+            // A Stop asked for on the way back releases, as it does everywhere.
+            if abandoned() { protection?.releaseNow() } else { protection?.keep() }
+            return .stoppedAfterFailure(reason: text)
+        }
+        let movedBack = await protection?.moveBack() ?? true
         // Picked while waiting for an unplugged output (or it was unplugged mid-switch): the wait cannot be taken up again.
         if let previous, !transport.availableOutputs.contains(where: { $0.uid == previous }) {
-            return .stoppedAfterFailure(reason: reason + " The previous output is disconnected, so processing is stopped and "
-                + "plugging it back in will not resume it. Choose an output and press Start.")
+            return kept(reason + " The previous output is disconnected, so processing is stopped and "
+                + "plugging it back in will not resume it. Choose an output or press Start.")
+        }
+        if !movedBack {
+            return kept(reason + " macOS would not move the sound output back, so processing is stopped.")
         }
         do {
             try transport.selectOutput(uid: previous)
-            guard previous != nil else { return .stoppedAfterFailure(reason: reason) }
+            guard previous != nil, !abandoned() else {
+                protection?.releaseNow()
+                return .stoppedAfterFailure(reason: reason)
+            }
             try await transport.startProcessing()
+            if let protection {
+                if abandoned() {
+                    protection.releaseNow()
+                    return .stoppedAfterFailure(reason: reason)
+                }
+                guard await transport.waitUntilRunning() else { throw Step.notRunning }
+                guard await protection.release(onto: previous ?? "") else { throw Step.changed }
+            }
             return .rolledBack(reason: reason + " Back on the previous output.")
         } catch {
-            return .stoppedAfterFailure(reason: reason + " The previous output would not start either, so processing is stopped.")
+            transport.stopProcessing()
+            return kept(reason + " The previous output would not start either, so processing is stopped.")
         }
     }
 }
@@ -134,7 +202,20 @@ final class OutputSwitchEngineTransport: OutputSwitchTransport {
         self.start = start
     }
 
+    var userStopCount: Int { engine.transport.userStops }
+    func waitUntilRunning() async -> Bool {
+        let end = ContinuousClock.now + (engine.transport.macOutputHold?.timing.running ?? .seconds(5))
+        while engine.lifecycleState != .running {
+            // A Stop or a Quit ends the wait: nothing more is going to reach running.
+            if ContinuousClock.now >= end || engine.transport.userStops != userStops
+                || engine.transport.macOutputHold?.isShutDown == true { return false }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return true
+    }
     var isProcessing: Bool {
+        // A Mac kept silent after a failed change is still mid-change: the next pick runs the protected switch.
+        if engine.transport.macOutputHold?.isKeeping == true { return true }
         switch engine.lifecycleState {
         case .idle, .stopping: return false
         default: return true
@@ -148,7 +229,7 @@ final class OutputSwitchEngineTransport: OutputSwitchTransport {
         if engine.transport.setupChangeRunning || engine.transport.setupRestartsPending > 0 || engine.recovery.userRateChangeInFlight {
             return "A change to the setup is still being applied, so the output was not changed. Try again in a moment."
         }
-        return nil
+        return engine.transport.macOutputHold?.blocker
     }
     func beginSwitch() {
         engine.transport.setOutputSwitchInProgress(true)
@@ -202,15 +283,45 @@ enum DashboardOutputChoice {
         finished: @escaping (_ error: String?) -> Void, leaveGroup: (OutputGroupLeave?) -> Void
     ) {
         let transport = OutputSwitchEngineTransport(engine: engine)
-        if (profiles != nil && engine.activeOutputGroup != nil) || !transport.isProcessing {
+        let hold = engine.transport.macOutputHold
+        let movesMac = hold.map { !$0.driverHoldsMacOutput } ?? false
+        // Mid-switch the session is stopped, so without this a second pick would take the stopped path below.
+        if engine.transport.outputSwitchInProgress {
+            finished("An output switch is already in progress.")
+            return
+        }
+        let group = profiles != nil && engine.activeOutputGroup != nil
+        // A group cannot be left inside the protected order, so on the tap path it is changed while stopped.
+        if group, transport.isProcessing, movesMac {
+            finished(Self.groupRefusal)
+            return
+        }
+        if group || !transport.isProcessing {
             do {
                 if let profiles { leaveGroup(try profiles.chooseOutput(uid)) } else { try engine.selectOutput(uid: uid) }
+                // Only what was applied: a group may still be asking.
+                if engine.routeConfiguration.selectedOutputUID == uid { hold?.notePick(uid) }
                 finished(nil)
             } catch { finished(error.localizedDescription) }
             return
         }
-        Task { @MainActor in finished(await LiveOutputSwitch(transport: transport).switchOutput(to: uid).errorMessage) }
+        Task { @MainActor in
+            // A kept hold goes into the switch whatever the path now is, so that the switch can release it.
+            let protection = movesMac || hold?.isKeeping == true ? hold : nil
+            let outcome = await LiveOutputSwitch(transport: transport, protection: protection).switchOutput(to: uid)
+            // With the driver on, only the output the Mac gets back changes.
+            if !movesMac, let uid {
+                switch outcome {
+                case .switched, .selected: hold?.notePick(uid)
+                default: break
+                }
+            }
+            finished(outcome.errorMessage)
+        }
     }
+
+    static let groupRefusal = "A group of DACs is playing. Stop processing, then choose the output."
+
 
     /// Correction is part of the Playback System and stays on when the output changes; say so on an output the system was
     /// not saved for. Nil otherwise.

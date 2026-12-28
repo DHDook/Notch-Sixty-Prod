@@ -48,8 +48,9 @@ protocol CaptureSource: AnyObject {
 /// A process tap description, as the three sessions built it before the seam.
 struct ProcessTapSpec: Equatable {
     var excludedProcess: AudioObjectID
-    /// The output device the tap is scoped to (the selected output, or the programme source).
-    var deviceUID: String
+    /// The output device the tap is scoped to (the selected output, or the programme source). nil: one global tap over
+    /// every device (E36 S10, the holding tap).
+    var deviceUID: String?
     var name: String
     /// True keeps every source channel (no mixdown, not mono).
     var keepsAllChannels: Bool
@@ -58,11 +59,12 @@ struct ProcessTapSpec: Equatable {
     var mutesWithoutReader = false
 
     func makeDescription() -> CATapDescription {
-        let description = CATapDescription(excludingProcesses: [excludedProcess], deviceUID: deviceUID, stream: 0)
+        let description = deviceUID.map { CATapDescription(excludingProcesses: [excludedProcess], deviceUID: $0, stream: 0) }
+            ?? CATapDescription(stereoGlobalTapButExcludeProcesses: [excludedProcess])
         description.name = name
         description.isPrivate = true
         description.muteBehavior = mutesWithoutReader ? .muted : .mutedWhenTapped
-        if keepsAllChannels {
+        if keepsAllChannels, deviceUID != nil {
             description.isMixdown = false
             description.isMono = false
         }

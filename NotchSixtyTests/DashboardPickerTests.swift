@@ -35,7 +35,7 @@ final class DashboardPickerTests: XCTestCase {
 
     // MARK: Fakes
 
-    private final class Volume: MasterVolumeDeviceControlling {
+    final class Volume: MasterVolumeDeviceControlling {
         var onExternalChange: (() -> Void)?
         var levels: [AudioDeviceID: Double] = [70: 0.9, 71: 0.2]
         var writes: [(id: AudioDeviceID, level: Double)] = []
@@ -58,21 +58,21 @@ final class DashboardPickerTests: XCTestCase {
         func stopMonitoring() {}
     }
 
-    private struct UnroutedBuild: Error {}
+    struct UnroutedBuild: Error {}
 
-    private struct App {
+    struct App {
         let engine: AudioIOEngine
         let profiles: ProductProfileController
         let volume: Volume
     }
 
-    private func device(_ id: AudioDeviceID, _ uid: String, _ name: String) -> AudioOutputDevice {
+    func device(_ id: AudioDeviceID, _ uid: String, _ name: String) -> AudioOutputDevice {
         AudioOutputDevice(
             deviceID: id, uid: uid, name: name, nominalSampleRate: 48_000,
             availableSampleRateRanges: [AudioSampleRateRange(minimum: 44_100, maximum: 384_000)], outputChannelCount: 8)
     }
 
-    private func make(_ extra: [AudioOutputDevice] = []) throws -> App {
+    func make(_ extra: [AudioOutputDevice] = []) throws -> App {
         let volume = Volume()
         let engine = AudioIOEngine(
             deviceCatalog: OfflineOutputCatalog(devices: [device(70, "dac", "Desk DAC"), device(71, "other", "Headphones")] + extra),
@@ -101,7 +101,7 @@ final class DashboardPickerTests: XCTestCase {
     }
 
     /// Playing two-way active speakers, or two passive ones, on the Desk DAC.
-    private func playing(active: Bool) throws -> App {
+    func playing(active: Bool) throws -> App {
         let app = try make()
         func ep(_ channel: UInt32) -> PhysicalOutputEndpoint { PhysicalOutputEndpoint(deviceUID: "dac", channelIndex: channel) }
         let template: SpeakerRoutingTemplate = active ? .twoWay : .mainsPlusSub
@@ -114,14 +114,14 @@ final class DashboardPickerTests: XCTestCase {
         return app
     }
 
-    private func product(_ app: App, inputPath: AudioInputPathModel? = nil) -> ProductController {
+    func product(_ app: App, inputPath: AudioInputPathModel? = nil) -> ProductController {
         ProductController(
             audioEngine: app.engine, processingOffSilenceDefaults: defaults, storageDirectory: root,
             audioInputPath: inputPath ?? .tapOnly())
     }
 
     /// Picks `uid` as the Dashboard does and waits for the answer.
-    private func choose(_ uid: String, _ app: App) async -> String? {
+    func choose(_ uid: String, _ app: App) async -> String? {
         await withCheckedContinuation { continuation in
             DashboardOutputChoice.choose(
                 uid, engine: app.engine, profiles: app.profiles, finished: { continuation.resume(returning: $0) },
@@ -233,6 +233,10 @@ final class DashboardPickerTests: XCTestCase {
         let output = Fakes.FakeOutput(), selection = DriverCaptureSelection()
         let (model, lease) = driverModel(plug: .init(), output: output, selection: selection)
         let product = product(app, inputPath: model)
+        // The product gives a test host an inert Mac output; here it is the one the driver path uses.
+        app.engine.transport.macOutputHold = MacOutputHold(
+            engine: app.engine, output: output, makeTap: { InertHoldingTap() }, driver: model.coordinator,
+            followsMacOS: { false })
         model.select(.virtualDriver)
         XCTAssertEqual(model.selectedPath, .virtualDriver)
         XCTAssertEqual(app.engine.lifecycleState, .running)
@@ -263,6 +267,9 @@ final class DashboardPickerTests: XCTestCase {
         let coordinator: DriverInputCoordinator = rig.coordinator
         let model = AudioInputPathModel(probe: { coordinator.status }, downloadURL: nil, openURL: { _ in },
                                         coordinator: coordinator)
+        XCTAssertFalse(model.offersDriverPath, "not offered before the driver is watched")
+        model.startMonitoring(everySeconds: 3600)
+        defer { model.stopMonitoring() }
         XCTAssertTrue(model.offersDriverPath && model.canChooseDriver)
         XCTAssertNil(model.dashboardInputCaption)
         // SwiftUI draws a menu picker itself, so its menu cannot be driven here; this is the binding it is given.

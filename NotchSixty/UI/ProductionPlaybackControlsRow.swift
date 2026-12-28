@@ -45,7 +45,8 @@ struct ProductionPlaybackControlsRow: View {
             return "The clock leader of the group of devices Notch Sixty plays to. Choosing a device outside the group leaves it."
         }
         return followingMacOS ? "Following macOS: change the output in System Settings."
-            : "The output device Notch Sixty plays to. While processing runs, choosing another one fades out and starts again on it."
+            : "The output device Notch Sixty plays to; your Mac's sound output moves with it. While processing runs, "
+                + "it fades out, stays silent while it moves, and starts again."
     }
 
     private func chooseOutput(_ uid: String?) {
@@ -94,7 +95,9 @@ struct ProductionPlaybackControlsRow: View {
         .padding(DesignSpacing.m.pt)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("dashboard.playbackControls")
-        .leaveOutputGroupDialog($leavingGroup, profiles: profiles, error: $actionError)
+        .leaveOutputGroupDialog($leavingGroup, profiles: profiles, error: $actionError) {
+            engine.transport.macOutputHold?.notePick($0)
+        }
         .task(id: engine.selectedOutputDevice?.deviceID) {
             if FeatureFlags().isEnabled(.everyday) { rateModel.route = engine.userRateRoute }  // E30 S6: fades a playing change
             rateModel.bind(deviceID: engine.selectedOutputDevice?.deviceID)
@@ -214,6 +217,13 @@ struct ProductionPlaybackControlsRow: View {
                 .help("Rescan for output devices, for example after plugging in a DAC")
                 .disabled(engine.lifecycleState != .idle)
                 rateLabelled
+            }
+            if let message = engine.transport.macOutputHold?.message {
+                // A set width, so it wraps instead of widening the column (AGENTS.md section 13).
+                Text(message).font(DesignType.caption.font).foregroundStyle(.red)
+                    .frame(width: 380, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("dashboard.holdMessage")
             }
             HStack(alignment: .firstTextBaseline, spacing: DesignSpacing.s.pt) {
                 Text("Input").font(DesignType.caption.font.weight(.semibold)).foregroundStyle(.secondary)
