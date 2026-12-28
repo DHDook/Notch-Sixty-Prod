@@ -568,7 +568,12 @@ foreach(case 0 1)
 endforeach()
 add_test(NAME n60core_idle_rest_case2 COMMAND n60core_idle_rest_test cases 2 2 0 7)
 add_test(NAME n60core_idle_rest_case3_4 COMMAND n60core_idle_rest_test cases 3 4 0 7)
-add_test(NAME n60core_idle_rest_case5_on COMMAND n60core_idle_rest_test cases 5 -1 0 7)
+add_test(NAME n60core_idle_rest_case5_on COMMAND n60core_idle_rest_test cases 5 12 0 7)
+# S5f: regime crossings, a rebuild during the rest, rider with clipper, centre leveler; and quiet programme.
+add_test(NAME n60core_idle_rest_case13_14 COMMAND n60core_idle_rest_test cases 13 14 0 7)
+add_test(NAME n60core_idle_rest_case15_on COMMAND n60core_idle_rest_test cases 15 -1 0 7)
+add_test(NAME n60core_idle_rest_quiet_representative COMMAND n60core_idle_rest_test quiet 0)
+add_test(NAME n60core_idle_rest_quiet_rider COMMAND n60core_idle_rest_test quiet 1)
 add_test(NAME n60core_idle_rest_wake COMMAND n60core_idle_rest_test wake)
 
 # E33 S13: LFE out of the compressor and expander detector, centre-aware dialogue leveler (ABI v45).
@@ -1161,6 +1166,10 @@ set(N60_TEST_COSTS
   n60core_idle_rest_case2 120
   n60core_idle_rest_case3_4 150
   n60core_idle_rest_case5_on 80
+  n60core_idle_rest_case13_14 60
+  n60core_idle_rest_case15_on 100
+  n60core_idle_rest_quiet_representative 60
+  n60core_idle_rest_quiet_rider 60
   n60core_idle_rest_wake 60
   n60core_satellite 43
   n60core_clock 100

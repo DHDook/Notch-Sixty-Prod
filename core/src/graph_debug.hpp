@@ -13,6 +13,9 @@ extern "C" uint64_t n60_graph_debug_peak_rt_bytes(const n60_graph *graph);
 // progress minimum of the render step is visible (n60_graph_debug_peak_rt_bytes is capped by it).
 extern "C" uint64_t n60_graph_debug_peak_ring_copy_bytes(const n60_graph *graph);
 
+// E23 S5f: settling stages the idle path has rendered in full (not by their control step) since the graph was built.
+extern "C" uint64_t n60_graph_debug_idle_full_renders(const n60_graph *graph);
+
 // The bulk byte allowance of one callback of `frames` frames (S2b: 1 KiB per frame, 4 KiB to 256 KiB).
 extern "C" uint64_t n60_graph_debug_rt_budget(uint32_t frames);
 // G68: bytes the small stage-state carries (shed rings included) copied at the last adopt. Read between process calls only.

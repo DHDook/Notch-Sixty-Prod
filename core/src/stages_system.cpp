@@ -30,6 +30,7 @@
 //  - authorisation: ANC injection and capture are enabled only by a snapshot parameter
 //    that the core never sets and a live post can never change.
 #include "stages_system.hpp"
+#include "idle.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -2545,6 +2546,32 @@ inline float protPreClippedWindow(ProtShared &sh, const ProtCfg &c, float frameP
     return std::fmax(sh.preHold[0], sh.preHold[1]);
 }
 
+// The gain rider's once-per-frame update (the kernel's update_gain_rider) from `inst`, the limiter reduction the previous frame
+// left, and the start or stop of the readback-only pre-rider follower. Shared by the render and the rest step.
+inline void protRiderFrame(ProtShared &sh, const ProtCfg &c, double inst, double &sustained, double &atten, double &attenMax) {
+    sustained = inst + c.riderMeasCoef * (sustained - inst);
+    double desired = 0.0;
+    if (c.rider && c.limiter) {
+        desired = std::fmin(static_cast<double>(c.riderMax), std::fmax(0.0, atten + (sustained - static_cast<double>(c.riderTarget))));
+    }
+    // Idle cutoff: letting go, below 1e-6 dB the rider is off (skips the lane multiply), not a denormal flush. Never while it
+    // rises: a slow speed's first step at a high rate is smaller than that, so it could never start (G183).
+    const bool rising = desired > atten;
+    atten = desired + c.riderRespCoef * (atten - desired);
+    attenMax = std::fmax(attenMax, atten);
+    if (atten < 1e-6 && !rising) atten = 0.0;
+    if (atten == 0.0 || !c.limiter) {
+        sh.preOn = 0;
+    } else if (sh.preOn == 0) {  // the rider starts: follow on from the limiter as it is
+        sh.preOn = 1;
+        sh.preGain = sh.gain;
+        sh.preSustain = sh.sustain;
+        sh.preSustained = sustained;
+        sh.preWindow = sh.preHold[0] = sh.preHold[1] = 0.0f;
+        sh.preHoldLeft = 0;
+    }
+}
+
 // Rider and sustained-reduction readbacks of one block (ABI v68). `attenMax` is the most the rider took from any frame of it.
 // Relaxed stores and bounded read-modify-writes only; nothing here feeds the audio path.
 void protStoreRider(ProtShared &sh, ProtLane *const *pl, uint32_t n, const float *inPeak, double atten,
@@ -2560,6 +2587,24 @@ void protStoreRider(ProtShared &sh, ProtLane *const *pl, uint32_t n, const float
         protRaise(sh, *pl[l], kProtPreTp, inPeak[l] * undo);
         protRaise(sh, *pl[l], kProtRiderMax, maxDb);
     }
+}
+
+// Readbacks for the control thread at the end of a block (relaxed atomics; peaks reset by the reader).
+void protEndBlock(const SnapHeader *h, ProtShared &sh, const ProtCfg &c, ProtLane *const *pl, uint32_t n, uint32_t frames,
+                  const float *inPeak, const float *outPeak, double minGain, double gainSum, double sustained, double atten,
+                  double attenMax) N60_RT_NONBLOCKING {
+    const float grMax = minGain < 1.0 ? static_cast<float>(-20.0 * std::log10(std::fmax(minGain, 1e-12))) : 0.0f;
+    const float grNow = sh.gain < 1.0 ? static_cast<float>(-20.0 * std::log10(std::fmax(sh.gain, 1e-12))) : 0.0f;
+    sh.guardActive.store(c.limiter && (c.factor > 1 || c.guard) ? 1u : 0u, std::memory_order_relaxed);
+    sh.effRelBits.store(floatToBits(protEffectiveReleaseMs(c, sh.sustain, h->sampleRate)), std::memory_order_relaxed);
+    for (uint32_t l = 0; l < n; ++l) {
+        protRaise(sh, *pl[l], kProtInTp, inPeak[l]);
+        protRaise(sh, *pl[l], kProtOutTp, outPeak[l]);
+        protRaise(sh, *pl[l], kProtGrMax, grMax);
+        pl[l]->grNowBits.store(floatToBits(grNow), std::memory_order_relaxed);
+    }
+    sh.sustainedRead = c.riderCfg ? sustained : protFollowSustained(sh, gainSum, frames, h->sampleRate);
+    protStoreRider(sh, pl, n, inPeak, atten, attenMax);
 }
 
 void runProtection(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) {
@@ -2666,29 +2711,8 @@ void runProtection(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fra
                 lastGain = sh.gain;
                 lastInst = c.limiter ? protGainToDb(sh.gain) : 0.0;
             }
-            const double inst = lastInst;
-            sustained = inst + c.riderMeasCoef * (sustained - inst);
-            double desired = 0.0;
-            if (c.rider && c.limiter) {
-                desired = std::fmin(static_cast<double>(c.riderMax), std::fmax(0.0, atten + (sustained - static_cast<double>(c.riderTarget))));
-            }
-            // Idle cutoff: letting go, below 1e-6 dB the rider is off (skips the lane multiply), not a denormal flush. Never while it
-            // rises: a slow speed's first step at a high rate is smaller than that, so it could never start (G183).
-            const bool rising = desired > atten;
-            atten = desired + c.riderRespCoef * (atten - desired);
-            attenMax = std::fmax(attenMax, atten);
-            if (atten < 1e-6 && !rising) atten = 0.0;
+            protRiderFrame(sh, c, lastInst, sustained, atten, attenMax);
             if (atten != 0.0) {
-                if (!c.limiter) {
-                    sh.preOn = 0;
-                } else if (sh.preOn == 0) {  // the rider starts: follow on from the limiter as it is
-                    sh.preOn = 1;
-                    sh.preGain = sh.gain;
-                    sh.preSustain = sh.sustain;
-                    sh.preSustained = sustained;
-                    sh.preWindow = sh.preHold[0] = sh.preHold[1] = 0.0f;
-                    sh.preHoldLeft = 0;
-                }
                 // The rider moves over seconds: redo the pow only after a 1e-4 dB change (a 1e-5 relative gain error).
                 if (std::fabs(atten - gainAtten) > 1.0e-4) {
                     gainAtten = atten;
@@ -2697,8 +2721,6 @@ void runProtection(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fra
                 }
                 const float g = riderGain;
                 for (uint32_t l = 0; l < n; ++l) ptr[l][i] *= g;
-            } else {
-                sh.preOn = 0;
             }
         } else {
             gainSum += c.limiter ? sh.gain : 1.0;
@@ -2764,19 +2786,86 @@ void runProtection(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fra
     sh.riderSustained = sustained;
     sh.riderAtten = atten;
 
-    // Readbacks for the control thread (relaxed atomics; peaks reset by the reader).
-    const float grMax = minGain < 1.0 ? static_cast<float>(-20.0 * std::log10(std::fmax(minGain, 1e-12))) : 0.0f;
-    const float grNow = sh.gain < 1.0 ? static_cast<float>(-20.0 * std::log10(std::fmax(sh.gain, 1e-12))) : 0.0f;
-    sh.guardActive.store(c.limiter && (c.factor > 1 || c.guard) ? 1u : 0u, std::memory_order_relaxed);
-    sh.effRelBits.store(floatToBits(protEffectiveReleaseMs(c, sh.sustain, h->sampleRate)), std::memory_order_relaxed);
-    for (uint32_t l = 0; l < n; ++l) {
-        protRaise(sh, *pl[l], kProtInTp, inPeak[l]);
-        protRaise(sh, *pl[l], kProtOutTp, outPeak[l]);
-        protRaise(sh, *pl[l], kProtGrMax, grMax);
-        pl[l]->grNowBits.store(floatToBits(grNow), std::memory_order_relaxed);
+    protEndBlock(h, sh, c, pl, n, frames, inPeak, outPeak, minGain, gainSum, sustained, atten, attenMax);
+}
+
+// ---- protection at rest (E23 S5f) -------------------------------------------------------------
+
+// Every sample the stage holds (half-band histories, look-ahead rings, window peaks) is zero.
+bool protAudioSilent(SnapHeader *h, const StageRec &r, ProtShared &sh, const ProtCfg &c) N60_RT_NONBLOCKING {
+    if (c.limiter && (sh.count > 1u || (sh.count == 1u && protVal(&sh)[sh.head] != 0.0f))) return false;
+    uint32_t bits = 0;
+    const auto scan = [&](const float *x, uint32_t count) {
+        for (uint32_t i = 0; i < count; ++i) bits |= std::bit_cast<uint32_t>(x[i]) & 0x7fffffffu;
+    };
+    for (uint32_t l = 0; l < r.laneCount; ++l) {
+        ProtLane &pl = *reinterpret_cast<ProtLane *>(laneState(h, r, l));
+        if (c.factor > 1) {
+            for (const Hb *f : {&pl.up1, &pl.up2, &pl.dn2, &pl.dn1}) scan(f->s, 2 * kHbTaps);
+        }
+        if (c.limiter) scan(protRing(&pl), sh.cap);
     }
-    sh.sustainedRead = c.riderCfg ? sustained : protFollowSustained(sh, gainSum, frames, h->sampleRate);
-    protStoreRider(sh, pl, n, inPeak, atten, attenMax);
+    return bits == 0;
+}
+
+// The control state over `frames` silent frames, without the lanes: the render's scalar recurrences, in its order, so the
+// control state is the same as after a render. The filters, the look-ahead window and the lane writes are left out.
+bool protRest(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) N60_RT_NONBLOCKING {
+    if (r.laneCount > kMaxLanes || frames == 0) return false;
+    const float *p = paramsOf(h, r);
+    ProtShared &sh = *reinterpret_cast<ProtShared *>(sharedState(h, r));
+    if (sh.cfgValid == 0 || p[1] != sh.seenCeil || p[2] != sh.seenAtk || p[3] != sh.seenRel || protWordValue(p, r.paramCount) != sh.seenWord) return false;
+    const ProtCfg c = sh.cfg;
+    const uint32_t n = r.laneCount;
+    if (c.factor == 1 && !c.limiter && !c.clipper && !(c.riderCfg && sh.riderAtten != 0.0)) return false;  // bypass: cheap as it is
+    ProtLane *pl[kMaxLanes];
+    for (uint32_t l = 0; l < n; ++l) {
+        pl[l] = reinterpret_cast<ProtLane *>(laneState(h, r, l));
+        const float *x = lanes[laneOf(r, l)];
+        if (!idleInputSilent(&x, 1, frames)) return false;
+    }
+    if (!protAudioSilent(h, r, sh, c)) return false;
+    if (!c.riderCfg) {
+        sh.riderAtten = 0.0;
+        sh.riderSustained = 0.0;
+        sh.preOn = 0;
+    }
+    double sustained = sh.riderSustained;
+    double atten = sh.riderAtten;
+    double attenMax = atten;
+    double gainSum = 0.0;
+    double minGain = 1.0;
+    double lastGain = -1.0, lastInst = 0.0, preLastGain = -1.0, preLastInst = 0.0;
+    for (uint32_t i = 0; i < frames; ++i) {
+        if (c.riderCfg) {
+            if (sh.gain != lastGain) {
+                lastGain = sh.gain;
+                lastInst = c.limiter ? protGainToDb(sh.gain) : 0.0;
+            }
+            protRiderFrame(sh, c, lastInst, sustained, atten, attenMax);
+        } else {
+            gainSum += c.limiter ? sh.gain : 1.0;
+        }
+        if (c.limiter) {
+            for (uint32_t k = 0; k < c.factor; ++k) {
+                const double rel = c.autoRel ? protAutoRelease(c, sh.sustain, false) : c.relCoef;
+                sh.gain = 1.0 + rel * (sh.gain - 1.0);  // the window peak is zero: the target is 1
+                minGain = std::fmin(minGain, sh.gain);
+            }
+        }
+        if (sh.preOn != 0) protFollowPreRider(sh, c, c.clipper ? protPreClippedWindow(sh, c, 0.0f) : 0.0f, preLastGain, preLastInst);
+    }
+    if (c.limiter) {  // the window: one zero peak, the newest sample's
+        sh.seq += static_cast<uint64_t>(frames) * c.factor;
+        protVal(&sh)[sh.head] = 0.0f;
+        protIdx(&sh)[sh.head] = sh.seq - 1u;
+        sh.count = 1u;
+    }
+    sh.riderSustained = sustained;
+    sh.riderAtten = atten;
+    const float silent[kMaxLanes] = {};
+    protEndBlock(h, sh, c, pl, n, frames, silent, silent, minGain, gainSum, sustained, atten, attenMax);
+    return true;
 }
 
 // ---- lane-parallel protection (E20 S10b, G33) ---------------------------------------------------
@@ -2886,6 +2975,10 @@ void protParDown(ProtPar &x, uint32_t l) N60_RT_NONBLOCKING {
 }
 
 }  // namespace
+
+bool systemProtectionRest(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) N60_RT_NONBLOCKING {
+    return r.kind == N60_STAGE_PROTECTION && protRest(h, r, lanes, frames);
+}
 
 void systemProtectionJob(void *ctx, uint32_t mode, uint32_t lane) N60_RT_NONBLOCKING {
     ProtPar &x = *static_cast<ProtPar *>(ctx);

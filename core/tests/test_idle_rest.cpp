@@ -2,6 +2,9 @@
 // smoothers, measurements, releases) keeps running until it has, so a resume matches a graph that never idles. Each case is
 // a twin pair: the same programme into an idle-enabled graph and a never-idle one, with rests that end just after entry,
 // part-way through settling and after it (then two further hours on the idle graph alone, once the twin's state is at rest).
+// E23 S5f: LOUDNESS and PROTECTION settle by moving only their control state; cases wake them around the points where that
+// state changes regime, and count the stages still rendered in full while idle. `quiet` checks that quiet programme never
+// rests and that a very quiet fade-in out of a rest wakes in its first block.
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -41,6 +44,11 @@ struct Case {
     std::vector<Stage> stages;           // stage ids are the index + 1
     n60_param_record change{0, 0, 0, 0};  // posted to both graphs part-way through the middle rest (stageId 0: none)
     bool hours = false;                  // the last rest goes on for two more hours
+    std::vector<double> points;          // S5f: further rests, each woken after that many seconds of silence
+    bool rebuild = false;                // S5f: republish the graph part-way through the settled rest
+    bool cheap = false;                  // S5f: every settling stage has a control step (LOUDNESS, PROTECTION)
+    n60_param_record flip{0, 0, 0, 0};   // S5f: a live mode switch posted while the programme plays, before any rest
+    bool exact = false;                  // S5f: only control-step stages, so until full settle the twins are the same
 };
 
 // ---- the cases -------------------------------------------------------------------------------------------------
@@ -71,6 +79,7 @@ Case representative() {
     c.stages.push_back({N60_STAGE_STEREO_CROSSOVER, {80, 0, 0, 1, 0, 0, 80, 0.7f, N60_GRAPH_FILTER_LINKWITZ_RILEY, 4, N60_GRAPH_FILTER_LINKWITZ_RILEY, 4}, 0, 1});
     c.stages.push_back({N60_STAGE_PROTECTION, {1, -1, 1, 50, 5, 1, 2, 4}});  // word 4: auto release
     c.stages.push_back({N60_STAGE_FINAL_METER, {}});
+    c.cheap = true;
     return c;
 }
 
@@ -95,6 +104,47 @@ std::vector<Case> cases() {
     v.push_back({"multiband rms, lookahead", 2, {{N60_STAGE_MULTIBAND, multibandTree(), 0, 1}}});
     v.push_back({"deess", 2, {{N60_STAGE_DEESS, {1, 1500, -3, 1, 2000, -40, 4, -12, 0.5f, 1, 1000, 0}, 0, 1}}});
     v.push_back({"ambient", 2, {{N60_STAGE_AMBIENT, {3, 100, 0, 1, 1000, 1, 1, 8000, 0, 1}}}});
+    for (size_t i = 2; i <= 4; ++i) v[i].cheap = v[i].exact = true;
+    // E23 S5f. In silence the measurement falls 1.45 dB a second: the match gain leaves its clamp after some seconds and the
+    // gate (-60 LUFS) closes after some tens of seconds, at a time that depends on the level before the rest.
+    const std::vector<double> crossings = {6, 9, 12, 16, 22, 30, 34, 38, 42, 60};
+    const auto crossing = [&](const char *name, std::vector<float> params) {  // exact twins
+        Case c{name, 2, {{N60_STAGE_LOUDNESS, std::move(params), 0, 1}}};
+        c.points = crossings;
+        c.cheap = c.exact = true;
+        v.push_back(c);
+    };
+    crossing("loudness match only, gate on", loudness(true, true, false, false));
+    std::vector<float> wide = loudness(true, false, false, false);
+    wide[3] = 20;  // the widest correction: the gain stays off its clamp for longer
+    crossing("loudness match only, gate off", wide);
+    Case swapped{"rider and loudness, a rebuild during the rest", 2, {{N60_STAGE_LOUDNESS, loudness(true, true, true, true, 1), 0, 1},
+                                                                     {N60_STAGE_PROTECTION, {1, -12, 1, 100, 5, 1, 2, 0, 0, 0, 0, 0, 0, 0, 1, 3, 6, 0, 4}}}};
+    swapped.rebuild = true;
+    swapped.cheap = swapped.exact = true;
+    v.push_back(swapped);
+    Case clipper{"protection rider, auto release, clipper", 2, {{N60_STAGE_PROTECTION, {1, -12, 1, 100, 5, 1, 2, 1, 3, -6, 0.5f, 0, 1, 0, 1, 3, 6, 0, 4}}}};
+    clipper.points = {1, 3, 8, 20, 45, 90};
+    clipper.cheap = clipper.exact = true;
+    v.push_back(clipper);
+    std::vector<float> centre = loudness(true, false, true, true, 3);
+    centre[8] = 0;   // contour by volume, not per band
+    centre.push_back(3);  // [32]: the centre lane is channel 3
+    Case surround{"loudness centre leveler, simple contour", 6, {{N60_STAGE_LOUDNESS, centre, 0, 1}}};
+    surround.points = {2, 5, 10, 34};
+    surround.cheap = surround.exact = true;
+    v.push_back(surround);
+    // Per-band contour from a calibrated level, switched to by-volume contour while playing: the band filters stay as they
+    // were, and must not keep the stage in full renders.
+    std::vector<float> calibrated = loudness(true, true, true, false);
+    calibrated[9] = 2;  // level source: calibrated
+    calibrated.push_back(0);   // no centre lane
+    calibrated.push_back(75);  // seat level
+    Case switched{"loudness contour switched while playing", 2, {{N60_STAGE_LOUDNESS, calibrated, 0, 1}}};
+    switched.flip = {1, 8, 0.0f, 0};  // per band off
+    switched.points = {9, 34};
+    switched.cheap = switched.exact = true;
+    v.push_back(switched);
     return v;
 }
 
@@ -115,6 +165,13 @@ struct Rig {
     uint32_t lanes = 0;
     std::vector<std::vector<float>> in, out;
     bool build(const Case &c, double rate, bool policy) {
+        if (!describe(c, rate, [&](const n60_graph_desc &desc) { return n60_graph_build(&desc, &g); })) return false;
+        in.assign(lanes, std::vector<float>(kBlock));
+        out.assign(lanes, std::vector<float>(kBlock));
+        n60_graph_set_idle_policy(g, policy ? 1 : 0);
+        return true;
+    }
+    template <typename F> bool describe(const Case &c, double rate, F &&use) {
         std::vector<n60_stage_desc> stages;
         for (size_t i = 0; i < c.stages.size(); ++i) {
             const Stage &s = c.stages[i];
@@ -140,18 +197,19 @@ struct Rig {
         desc.firScheme = N60_FIR_SCHEME_NONUNIFORM;
         desc.stages = stages.data();
         desc.stageCount = static_cast<uint32_t>(stages.size());
-        in.assign(lanes, std::vector<float>(kBlock));
-        out.assign(lanes, std::vector<float>(kBlock));
-        if (n60_graph_build(&desc, &g) != N60_STATUS_OK) return false;
-        n60_graph_set_idle_policy(g, policy ? 1 : 0);
-        return true;
+        return use(desc) == N60_STATUS_OK;
     }
     ~Rig() { if (g != nullptr) n60_graph_retire(g); }
     n60_idle_status step(float gain, uint64_t pos) {
+        for (uint32_t c = 0; c < lanes; ++c) {
+            for (uint32_t i = 0; i < kBlock; ++i) in[c][i] = gain != 0.0f ? gain * noise(pos + i, c + 1) : 0.0f;
+        }
+        return process();
+    }
+    n60_idle_status process() {  // the block now in `in`
         const float *ip[N60_GRAPH_MAX_CHANNELS];
         float *op[N60_GRAPH_MAX_CHANNELS];
         for (uint32_t c = 0; c < lanes; ++c) {
-            for (uint32_t i = 0; i < kBlock; ++i) in[c][i] = gain != 0.0f ? gain * noise(pos + i, c + 1) : 0.0f;
             ip[c] = in[c].data();
             op[c] = out[c].data();
         }
@@ -177,6 +235,13 @@ float readoutDiff(const Case &c, n60_graph *a, n60_graph *b) {
                 d(x.shortTermLufs, y.shortTermLufs);
                 d(x.matchGainDb, y.matchGainDb);
                 d(x.contourScale, y.contourScale);
+                d(x.lowCompensationDb, y.lowCompensationDb);
+                d(x.highCompensationDb, y.highCompensationDb);
+                d(x.estimatedPhons, y.estimatedPhons);
+                d(x.dialogueProgramDbfs, y.dialogueProgramDbfs);
+                d(x.dialogueBandDbfs, y.dialogueBandDbfs);
+                d(x.dialogueGapDb, y.dialogueGapDb);
+                d(x.dialogueVoiceConfidence, y.dialogueVoiceConfidence);
                 d(x.dialogueBoostDb, y.dialogueBoostDb);
                 break;
             }
@@ -190,6 +255,12 @@ float readoutDiff(const Case &c, n60_graph *a, n60_graph *b) {
                 d(x.effectiveReleaseMs, y.effectiveReleaseMs);
                 d(x.riderNowDb, y.riderNowDb);
                 d(x.sustainedNowDb, y.sustainedNowDb);
+                d(x.sustainedPreRiderDb, y.sustainedPreRiderDb);
+                // Peaks since the last read, which only protection moves while idle: a held stage has no new ones.
+                if (c.stages[i].kind == N60_STAGE_PROTECTION) {
+                    d(x.grMaxDb, y.grMaxDb);
+                    d(x.riderMaxDb, y.riderMaxDb);
+                }
                 break;
             }
             default: break;
@@ -224,6 +295,11 @@ Result run(const Case &c, double rate) {
         st = sa;
     };
     for (uint64_t k = blocks(2.0); k > 0; --k) both(0.9f);
+    if (c.flip.stageId != 0) {
+        check(n60_graph_post_params(a.g, &c.flip, 1) == N60_STATUS_OK && n60_graph_post_params(b.g, &c.flip, 1) == N60_STATUS_OK,
+              c.name, "switch while playing", rate);
+        for (uint64_t k = blocks(1.0); k > 0; --k) both(0.9f);
+    }
     const double hold = st.holdFrames / rate;
     const double settle = std::max(n60_graph_debug_idle_settle_frames(a.g) / rate, hold);
     res.settleSeconds = settle;
@@ -253,10 +329,34 @@ Result run(const Case &c, double rate) {
     };
     rest("rested, resumed just after entry", hold + 0.2, 0.9f, 1.0, false);
     rest("rested, resumed part-way through settling", std::max(settle * 0.5, hold + 0.2), 0.01f, 1.0, true);
-    // The settled rest.
-    const uint64_t n = blocks(settle + 5.0);
-    for (uint64_t k = 0; k < n; ++k) both(0.0f);
+    for (double seconds : c.points) {
+        if (seconds > hold + 0.2) rest("rested, resumed around a regime crossing", seconds, 0.9f, 1.0, false);
+    }
+    // Nothing has been held yet, so the control steps have left exactly the state a render would have.
+    if (c.exact) {
+        check(res.worst == 0.0f && res.worstReadout <= 1e-9f, c.name, "identical to the never-idle twin before full settle", rate,
+              res.worst, res.worstReadout);
+    }
+    // The settled rest. Once the filters and rings have drained, a stage with a control step is not rendered again.
+    const uint64_t n = blocks(settle + 5.0), drained = blocks(std::max(hold + 4.0, 6.0));
+    uint64_t renders = 0;
+    for (uint64_t k = 0; k < n; ++k) {
+        if (c.rebuild && k == n / 2) {
+            Case other = c;
+            other.stages[0].params[2] = -20;  // another loudness target: the measurement and gains carry over
+            const auto publish = [&](Rig &r) {
+                return r.describe(other, rate, [&](const n60_graph_desc &d) { return n60_graph_publish(r.g, &d); });
+            };
+            check(publish(a) && publish(b), c.name, "rebuild", rate);
+        }
+        both(0.0f);
+        if (k == drained) renders = n60_graph_debug_idle_full_renders(a.g);
+    }
     check(st.idle != 0, c.name, "resting after settling", rate);
+    if (c.cheap && !c.rebuild && n > drained) {
+        check(n60_graph_debug_idle_full_renders(a.g) == renders, c.name, "settling costs no full render once the filters have drained",
+              rate, static_cast<double>(n60_graph_debug_idle_full_renders(a.g) - renders), static_cast<double>(n - drained));
+    }
     if (c.hours) {  // two hours more on the idle graph alone: the twin's control state is at rest, so it need not render them
         bool zeros = true;
         for (uint64_t k = blocks(7200.0); k > 0; --k) {
@@ -270,6 +370,78 @@ Result run(const Case &c, double rate) {
     check(res.worst <= kResume, c.name, "output matches the never-idle twin within the resume bound", rate, res.worst, kResume);
     check(res.worstReadout <= 0.01f, c.name, "readouts match the never-idle twin", rate, res.worstReadout);
     return res;
+}
+
+// Quiet programme is not silence. A programme of about one 24-bit step, and one tiny sample a block on one channel, never
+// rest; a very quiet fade-in out of a rest, mid-settle or settled, wakes in the block of its first non-zero sample.
+void quiet(const Case &c, double rate) {
+    const float kLsb = 1.2e-7f;
+    Rig a, b;
+    check(a.build(c, rate, true) && b.build(c, rate, false), c.name, "build", rate);
+    if (a.g == nullptr || b.g == nullptr) return;
+    const auto blocks = [&](double seconds) { return static_cast<uint64_t>(seconds * rate / kBlock) + 1; };
+    float worst = 0, readout = 0;
+    uint64_t pos = 0;
+    // `fill` writes a's input (lanes of zeros to start with); b gets the same.
+    const auto both = [&](auto &&fill) {
+        for (auto &lane : a.in) std::fill(lane.begin(), lane.end(), 0.0f);
+        fill(a.in);
+        b.in = a.in;
+        const n60_idle_status st = a.process();
+        b.process();
+        pos += kBlock;
+        for (uint32_t l = 0; l < a.lanes; ++l)
+            for (uint32_t i = 0; i < kBlock; ++i) worst = std::max(worst, std::fabs(a.out[l][i] - b.out[l][i]));
+        return st;
+    };
+    const auto programme = [&](float gain) {
+        return [&, gain](auto &in) {
+            for (uint32_t l = 0; l < a.lanes; ++l)
+                for (uint32_t i = 0; i < kBlock; ++i) in[l][i] = gain * noise(pos + i, l + 1);
+        };
+    };
+    const auto silence = [](auto &) {};
+    for (uint64_t k = blocks(2.0); k > 0; --k) both(programme(0.9f));
+    const double hold = a.step(0.9f, pos).holdFrames / rate;
+    b.step(0.9f, pos);
+    pos += kBlock;
+    const double settle = std::max(n60_graph_debug_idle_settle_frames(a.g) / rate, hold);
+
+    bool rested = false;
+    for (uint64_t k = blocks(hold + 5.0); k > 0; --k) rested = both(programme(kLsb)).idle != 0 || rested;
+    check(!rested, c.name, "programme at one 24-bit step never rests", rate);
+    for (uint64_t k = blocks(hold + 5.0); k > 0; --k) {
+        const uint32_t at = static_cast<uint32_t>(k % kBlock), lane = static_cast<uint32_t>(k / kBlock % a.lanes);
+        rested = both([&](auto &in) { in[lane][at] = kLsb; }).idle != 0 || rested;
+    }
+    check(!rested, c.name, "one tiny sample a block on one channel never rests", rate);
+    check(n60_graph_debug_idle_full_renders(a.g) == 0, c.name, "quiet programme never takes the idle path", rate);
+    check(worst == 0.0f, c.name, "quiet programme renders exactly as without idling", rate, worst);
+
+    const double mid[] = {hold + 0.5, 12.0, 34.0, settle * 0.5, settle + 5.0};
+    for (double seconds : mid) {
+        if (seconds <= hold + 0.2) continue;
+        for (uint64_t k = blocks(1.0); k > 0; --k) both(programme(0.9f));
+        n60_idle_status st{};
+        for (uint64_t k = blocks(seconds); k > 0; --k) st = both(silence);
+        check(st.idle != 0, c.name, "resting before the quiet fade-in", rate, seconds);
+        // One non-zero sample, the smallest step, at the end of the block: that very block is rendered in full.
+        st = both([&](auto &in) { in[a.lanes - 1][kBlock - 1] = kLsb; });
+        check(st.idle == 0, c.name, "wakes in the block of the first non-zero sample", rate, seconds);
+        readout = std::max(readout, readoutDiff(c, a.g, b.g));
+        // Then a fade from one step up to full programme over two seconds: any level step would show here.
+        const uint64_t fade = blocks(2.0);
+        for (uint64_t k = 0; k < fade; ++k) {
+            const float gain = kLsb * std::pow(0.9f / kLsb, static_cast<float>(k) / static_cast<float>(fade));
+            check(both(programme(gain)).idle == 0, c.name, "stays awake through the fade-in", rate, seconds);
+            if (k % 8 == 0) readout = std::max(readout, readoutDiff(c, a.g, b.g));
+        }
+        for (uint64_t k = blocks(1.0); k > 0; --k) both(programme(0.9f));
+        readout = std::max(readout, readoutDiff(c, a.g, b.g));
+    }
+    check(worst <= kResume, c.name, "output matches the never-idle twin after a quiet fade-in", rate, worst, kResume);
+    check(readout <= 0.01f, c.name, "gains match the never-idle twin at and after the wake", rate, readout);
+    std::printf("  quiet %-44s %.0f: worst diff %g, readouts %g\n", c.name, rate, worst, readout);
 }
 
 // Waking costs no more than any other rendered block: nothing is caught up. The best of several wakes against the slowest
@@ -307,19 +479,22 @@ void wakeCost(double rate) {
 // No arguments: every case at every rate, then the wake cost. ctest splits the same work into entries (core/CMakeLists.txt):
 //   cases <first> <last> <firstRate> <lastRate>   those cases (last -1: to the end) at those indices of kRates
 //   wake                                          the wake cost alone
+//   quiet [0|1]                                   quiet programme and quiet fade-ins (44.1, 96, 384 kHz), one graph or both
 int main(int argc, char **argv) {
     const std::vector<Case> all = cases();
     long first = 0, last = -1, rateFirst = 0, rateLast = static_cast<long>(std::size(kRates)) - 1;
     bool wake = true;
     const bool wakeOnly = argc == 2 && std::strcmp(argv[1], "wake") == 0;
+    const bool quietOnly = (argc == 2 || argc == 3) && std::strcmp(argv[1], "quiet") == 0;
+    const long quietGraph = argc == 3 ? std::strtol(argv[2], nullptr, 10) : -1;  // -1: both
     if (argc == 6 && std::strcmp(argv[1], "cases") == 0) {
         first = std::strtol(argv[2], nullptr, 10);
         last = std::strtol(argv[3], nullptr, 10);
         rateFirst = std::strtol(argv[4], nullptr, 10);
         rateLast = std::strtol(argv[5], nullptr, 10);
         wake = false;
-    } else if (argc != 1 && !wakeOnly) {
-        std::fprintf(stderr, "usage: test_idle_rest [wake | cases <first> <last> <firstRate> <lastRate>]\n");
+    } else if (argc != 1 && !wakeOnly && !quietOnly) {
+        std::fprintf(stderr, "usage: test_idle_rest [wake | quiet [0|1] | cases <first> <last> <firstRate> <lastRate>]\n");
         return 2;
     }
     if (last < 0) last = static_cast<long>(all.size()) - 1;
@@ -328,7 +503,17 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "no such case or rate\n");
         return 2;
     }
-    if (wakeOnly) first = last + 1;
+    if (wakeOnly || quietOnly) first = last + 1;
+    if (quietOnly) wake = false;
+    if (quietOnly || argc == 1) {
+        std::vector<std::thread> threads;
+        for (double rate : {44100.0, 96000.0, 384000.0})
+            threads.emplace_back([&all, rate, quietGraph] {
+                if (quietGraph != 1) quiet(all[0], rate);               // the representative graph
+                if (quietGraph != 0) quiet(all[all.size() - 4], rate);  // gain rider and every loudness part
+            });
+        for (std::thread &t : threads) t.join();
+    }
     for (long n = first; n <= last; ++n) {
         const Case &c = all[static_cast<size_t>(n)];
         std::vector<Result> results(static_cast<size_t>(rateLast - rateFirst + 1));

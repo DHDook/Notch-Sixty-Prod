@@ -25,6 +25,7 @@
 //  - reset: a new snapshot starts parked and neutral; enabling a part from parked clears its state, as the kernel does.
 //    State is not carried across a rebuild (ledger).
 #include "stages_loudness.hpp"
+#include "idle.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -41,6 +42,7 @@ namespace {
 constexpr double kPi = 3.14159265358979323846264338327950288;
 constexpr size_t kAlign = 16;
 constexpr float kParkEps = 1.0e-5f;
+constexpr double kRestStateEps = 1.0e-20;  // E23 S5f: a filter state at or below this (-400 dB) is silence
 constexpr float kEpsilon = 1.0e-12f;  // the kernel's N60_DYNAMICS_EPSILON
 constexpr double kQ = 0.7071067811865476;
 
@@ -339,6 +341,67 @@ void unparkLeveler(LdShared &S) {
     S.levParked = 0;
 }
 
+// The match, contour and leveler laws, shared by the per-sample render and the rest step (restLoudness), so they cannot drift.
+bool matchGated(const float *p, float lufs) { return p[kMatchGate] > 0.5f && lufs < kGateLufs; }
+float matchTargetDb(const float *p, float lufs) {
+    return matchGated(p, lufs) ? 0.0f : clampf(p[kTargetLufs] - lufs, -p[kMaxCorrection], p[kMaxCorrection]);
+}
+float contourMaster(const float *p) {
+    const float master = p[kMasterGain];
+    return !std::isfinite(master) || master < 0.0f ? 1.0f : master;
+}
+float contourVolumeScale(float master) {
+    if (master <= dbToLinear(kFullContourDb)) return 1.0f;
+    if (master >= dbToLinear(kFlatContourDb)) return 0.0f;
+    return clampf((kFlatContourDb - linearToDb(master)) / (kFlatContourDb - kFullContourDb), 0.0f, 1.0f);
+}
+float contourPhons(const float *p, float master, float measuredLufs) {
+    if (isIntegrated(p[kLevelSource])) return p[kRefPhons] + (measuredLufs - kIntegratedRefLufs);
+    const float masterDb = linearToDb(std::fmax(master, kEpsilon));
+    // ABI v67: a calibrated seat level replaces the assumed one. Validation allows source 2 only in a block that has [33].
+    return isCalibrated(p[kLevelSource]) ? p[kSeatLevel] + masterDb : p[kRefPhons] + (masterDb - kFlatContourDb);
+}
+void contourBandTargets(const float *p, bool enabled, float estimated, float &lowTarget, float &highTarget) {
+    const float phonDelta = p[kRefPhons] - estimated;
+    const float strength = p[kStrength];
+    lowTarget = 0.0f;
+    highTarget = 0.0f;
+    if (enabled && phonDelta >= 0.0f) {
+        lowTarget = std::fmin(p[kMaxBoost], phonDelta * kLowDbPerPhon) * strength;
+        highTarget = std::fmin(p[kMaxBoost], phonDelta * kHighDbPerPhon) * strength;
+    } else if (enabled) {
+        const float surplus = -phonDelta;
+        lowTarget = -std::fmin(p[kMaxCut], surplus * kLowCutDbPerPhon) * strength;
+        highTarget = -std::fmin(p[kMaxCut], surplus * kHighCutDbPerPhon) * strength;
+    }
+}
+double contourBandMix(const float *p, double lowGainDb, double highGainDb) {
+    const float normalization = std::fmax(p[kMaxBoost], std::fmax(p[kMaxCut], 1.0f));
+    return std::fmin(std::fmax(std::fmax(std::fabs(lowGainDb), std::fabs(highGainDb)) / double(normalization), 0.0), 1.0);
+}
+double levelerConfidence(const LdShared &S, const float *p) {
+    const double modIndex = std::sqrt(std::fmax(S.modMs, 0.0)) / std::fmax(S.voiceEnv, 1.0e-6);
+    double mapped = (modIndex - double(p[kConfFloor])) / std::fmax(double(p[kConfCeil]) - double(p[kConfFloor]), 1.0e-6);
+    mapped = std::fmin(std::fmax(mapped, 0.0), 1.0);
+    return p[kVoiceGate] > 0.5f ? double(p[kMinConf]) + (1.0 - double(p[kMinConf])) * mapped : 1.0;
+}
+double levelerTargetBoost(const float *p, bool enabled, double progDbfs, double gapDb, double confidence) {
+    if (!enabled || progDbfs < double(p[kProgramGate])) return 0.0;
+    const double excess = std::fmax(0.0, gapDb - double(p[kTargetGap]));
+    const double fraction = p[kBoostRatio] > 1.0f ? (1.0 - 1.0 / double(p[kBoostRatio])) : 0.0;
+    return std::fmin(double(p[kLevMaxBoost]), excess * fraction) * confidence;
+}
+void levelerModulation(LdShared &S, double envInput) {
+    S.voiceEnv = smoothTowardD(S.voiceEnv, envInput, S.envPole);
+    const double modHp = S.voiceEnv - S.modPrev + S.modHpPole * S.modHpOut;
+    S.modPrev = S.voiceEnv;
+    S.modHpOut = modHp;
+    const double modLp = (1.0 - S.modLpPole) * modHp + S.modLpPole * S.modLpOut;
+    S.modLpOut = modLp;
+    const double modPower = modLp * modLp;
+    S.modMs = smoothTowardD(S.modMs, modPower, S.measPole);
+}
+
 // `instant` is the K-weighted mean square of this frame, valid when a measurement is needed (computed by the chunk pre-pass).
 void matchSample(LdShared &S, const float *p, float *left, float *right, double instant) {
     const bool enabled = p[kMatchOn] > 0.5f;
@@ -378,10 +441,7 @@ void matchSample(LdShared &S, const float *p, float *left, float *right, double 
         return;
     }
     S.matchParked = 0;
-    float targetGainDb = 0.0f;
-    if (!(p[kMatchGate] > 0.5f && measuredLufs < kGateLufs)) {
-        targetGainDb = clampf(p[kTargetLufs] - measuredLufs, -p[kMaxCorrection], p[kMaxCorrection]);
-    }
+    const float targetGainDb = matchTargetDb(p, measuredLufs);
     const double coef = targetGainDb < S.matchGainDb ? S.attackPole : S.releasePole;
     S.matchGainDb = smoothTowardD(S.matchGainDb, targetGainDb, coef);
     const float gain = dbToLinear(S.matchGainDb);
@@ -397,8 +457,7 @@ void contourSample(LdShared &S, const float *p, float *left, float *right, doubl
     const bool enabled = p[kContourOn] > 0.5f;
     const bool perBand = p[kPerBand] > 0.5f;
     const float strength = p[kStrength];
-    float master = p[kMasterGain];
-    if (!std::isfinite(master) || master < 0.0f) master = 1.0f;
+    const float master = contourMaster(p);
     if (!enabled && S.contourParked != 0) return;
     if (enabled && S.contourParked != 0) unparkContour(S);
     if (!perBand) {
@@ -412,16 +471,7 @@ void contourSample(LdShared &S, const float *p, float *left, float *right, doubl
             wetR = runBq(S.lowShelf, S.lowShR, dryR);
             wetR = runBq(S.highShelf, S.highShR, wetR);
         }
-        float volumeScale = 0.0f;
-        const float fullLin = dbToLinear(kFullContourDb);
-        const float flatLin = dbToLinear(kFlatContourDb);
-        if (master <= fullLin) {
-            volumeScale = 1.0f;
-        } else if (master < flatLin) {
-            const float masterDb = linearToDb(master);
-            volumeScale = (kFlatContourDb - masterDb) / (kFlatContourDb - kFullContourDb);
-            volumeScale = clampf(volumeScale, 0.0f, 1.0f);
-        }
+        const float volumeScale = contourVolumeScale(master);
         const double target = enabled ? double(volumeScale) : 0.0;
         S.mix = smoothTowardD(S.mix, target, S.bypassCoef);
         S.lowGainDb = double(kMaxBassDb) * strength * S.mix;
@@ -445,25 +495,10 @@ void contourSample(LdShared &S, const float *p, float *left, float *right, doubl
     const float highL = pre != nullptr ? pre->a2[j] : runBq(S.highBand, S.highBandL, dryL);
     const float highR = pre != nullptr ? pre->a3[j] : runBq(S.highBand, S.highBandR, dryR);
     const float measuredLufs = meanSquareLufs(meanSquare);
-    float estimated;
-    if (isIntegrated(p[kLevelSource])) {
-        estimated = p[kRefPhons] + (measuredLufs - kIntegratedRefLufs);
-    } else {
-        const float masterDb = linearToDb(std::fmax(master, kEpsilon));
-        // ABI v67: a calibrated seat level replaces the assumed one. Validation allows source 2 only in a block that has [33].
-        estimated = isCalibrated(p[kLevelSource]) ? p[kSeatLevel] + masterDb : p[kRefPhons] + (masterDb - kFlatContourDb);
-    }
+    const float estimated = contourPhons(p, master, measuredLufs);
     S.phons = estimated;
-    const float phonDelta = p[kRefPhons] - estimated;
-    float lowTarget = 0.0f, highTarget = 0.0f;
-    if (enabled && phonDelta >= 0.0f) {
-        lowTarget = std::fmin(p[kMaxBoost], phonDelta * kLowDbPerPhon) * strength;
-        highTarget = std::fmin(p[kMaxBoost], phonDelta * kHighDbPerPhon) * strength;
-    } else if (enabled) {
-        const float surplus = -phonDelta;
-        lowTarget = -std::fmin(p[kMaxCut], surplus * kLowCutDbPerPhon) * strength;
-        highTarget = -std::fmin(p[kMaxCut], surplus * kHighCutDbPerPhon) * strength;
-    }
+    float lowTarget, highTarget;
+    contourBandTargets(p, enabled, estimated, lowTarget, highTarget);
     const double coef = enabled ? S.responsePole : S.bypassCoef;
     S.lowGainDb = smoothTowardD(S.lowGainDb, lowTarget, coef);
     S.highGainDb = smoothTowardD(S.highGainDb, highTarget, coef);
@@ -480,8 +515,7 @@ void contourSample(LdShared &S, const float *p, float *left, float *right, doubl
     const float highGain = dbToLinear(static_cast<float>(S.highGainDb));
     *left = dryL + lowL * (lowGain - 1.0f) + highL * (highGain - 1.0f);
     *right = dryR + lowR * (lowGain - 1.0f) + highR * (highGain - 1.0f);
-    const float normalization = std::fmax(p[kMaxBoost], std::fmax(p[kMaxCut], 1.0f));
-    S.mix = std::fmin(std::fmax(std::fmax(std::fabs(S.lowGainDb), std::fabs(S.highGainDb)) / double(normalization), 0.0), 1.0);
+    S.mix = contourBandMix(p, S.lowGainDb, S.highGainDb);
 }
 
 // `dialL`/`dialR` are the band-pass outputs of the chunk pre-pass for frame j (null arrays on the scalar fade-out path).
@@ -507,25 +541,9 @@ void levelerSample(LdShared &S, const float *p, float *left, float *right, const
     S.progDbfs = 10.0 * std::log10(std::fmax(S.progMs, double(kEpsilon)));
     S.bandDbfs = 10.0 * std::log10(std::fmax(S.bandMs, double(kEpsilon)));
     S.gapDb = S.progDbfs - S.bandDbfs;
-    const double envInput = std::sqrt(std::fmax(dialoguePower, 0.0));
-    S.voiceEnv = smoothTowardD(S.voiceEnv, envInput, S.envPole);
-    const double modHp = S.voiceEnv - S.modPrev + S.modHpPole * S.modHpOut;
-    S.modPrev = S.voiceEnv;
-    S.modHpOut = modHp;
-    const double modLp = (1.0 - S.modLpPole) * modHp + S.modLpPole * S.modLpOut;
-    S.modLpOut = modLp;
-    const double modPower = modLp * modLp;
-    S.modMs = smoothTowardD(S.modMs, modPower, S.measPole);
-    const double modIndex = std::sqrt(std::fmax(S.modMs, 0.0)) / std::fmax(S.voiceEnv, 1.0e-6);
-    double mapped = (modIndex - double(p[kConfFloor])) / std::fmax(double(p[kConfCeil]) - double(p[kConfFloor]), 1.0e-6);
-    mapped = std::fmin(std::fmax(mapped, 0.0), 1.0);
-    S.confidence = p[kVoiceGate] > 0.5f ? double(p[kMinConf]) + (1.0 - double(p[kMinConf])) * mapped : 1.0;
-    double targetBoost = 0.0;
-    if (enabled && S.progDbfs >= double(p[kProgramGate])) {
-        const double excess = std::fmax(0.0, S.gapDb - double(p[kTargetGap]));
-        const double fraction = p[kBoostRatio] > 1.0f ? (1.0 - 1.0 / double(p[kBoostRatio])) : 0.0;
-        targetBoost = std::fmin(double(p[kLevMaxBoost]), excess * fraction) * S.confidence;
-    }
+    levelerModulation(S, std::sqrt(std::fmax(dialoguePower, 0.0)));
+    S.confidence = levelerConfidence(S, p);
+    const double targetBoost = levelerTargetBoost(p, enabled, S.progDbfs, S.gapDb, S.confidence);
     const double coef = !enabled ? S.bypassCoef : (targetBoost > S.boostDb ? S.levAttackPole : S.levReleasePole);
     S.boostDb = smoothTowardD(S.boostDb, targetBoost, coef);
     if (!enabled && nearZero(S.boostDb)) {
@@ -580,25 +598,9 @@ void levelerSampleCentre(LdShared &S, const float *p, float *left, float *right,
     S.progDbfs = 10.0 * std::log10(std::fmax(S.progMs, double(kEpsilon)));
     S.bandDbfs = 10.0 * std::log10(std::fmax(S.bandMs, double(kEpsilon)));
     S.gapDb = S.progDbfs - S.bandDbfs;
-    const double envInput = std::sqrt(std::fmax(dialoguePower, 0.0));
-    S.voiceEnv = smoothTowardD(S.voiceEnv, envInput, S.envPole);
-    const double modHp = S.voiceEnv - S.modPrev + S.modHpPole * S.modHpOut;
-    S.modPrev = S.voiceEnv;
-    S.modHpOut = modHp;
-    const double modLp = (1.0 - S.modLpPole) * modHp + S.modLpPole * S.modLpOut;
-    S.modLpOut = modLp;
-    const double modPower = modLp * modLp;
-    S.modMs = smoothTowardD(S.modMs, modPower, S.measPole);
-    const double modIndex = std::sqrt(std::fmax(S.modMs, 0.0)) / std::fmax(S.voiceEnv, 1.0e-6);
-    double mapped = (modIndex - double(p[kConfFloor])) / std::fmax(double(p[kConfCeil]) - double(p[kConfFloor]), 1.0e-6);
-    mapped = std::fmin(std::fmax(mapped, 0.0), 1.0);
-    S.confidence = p[kVoiceGate] > 0.5f ? double(p[kMinConf]) + (1.0 - double(p[kMinConf])) * mapped : 1.0;
-    double targetBoost = 0.0;
-    if (enabled && S.progDbfs >= double(p[kProgramGate])) {
-        const double excess = std::fmax(0.0, S.gapDb - double(p[kTargetGap]));
-        const double fraction = p[kBoostRatio] > 1.0f ? (1.0 - 1.0 / double(p[kBoostRatio])) : 0.0;
-        targetBoost = std::fmin(double(p[kLevMaxBoost]), excess * fraction) * S.confidence;
-    }
+    levelerModulation(S, std::sqrt(std::fmax(dialoguePower, 0.0)));
+    S.confidence = levelerConfidence(S, p);
+    const double targetBoost = levelerTargetBoost(p, enabled, S.progDbfs, S.gapDb, S.confidence);
     const double coef = !enabled ? S.bypassCoef : (targetBoost > S.boostDb ? S.levAttackPole : S.levReleasePole);
     S.boostDb = smoothTowardD(S.boostDb, targetBoost, coef);
     if (!enabled && nearZero(S.boostDb)) {
@@ -622,6 +624,148 @@ void levelerSampleCentre(LdShared &S, const float *p, float *left, float *right,
 float getParam(const float *params, uint32_t idx, uint32_t changed, float value) { return idx == changed ? value : params[idx]; }
 
 void store(LdShared &S, Tel slot, float v) { S.tel[slot].store(floatToBits(v), std::memory_order_relaxed); }
+
+void storeTelemetry(LdShared &S) {
+    store(S, kTLufs, meanSquareLufs(S.meanSquare));
+    store(S, kTMatch, S.matchGainDb);
+    store(S, kTScale, static_cast<float>(S.mix));
+    store(S, kTLowComp, static_cast<float>(S.lowGainDb));
+    store(S, kTHighComp, static_cast<float>(S.highGainDb));
+    store(S, kTPhons, S.phons);
+    store(S, kTProg, S.progDbfs);
+    store(S, kTBand, S.bandDbfs);
+    store(S, kTGap, S.gapDb);
+    store(S, kTConf, S.confidence);
+    store(S, kTBoost, S.boostDb);
+}
+
+// ---- rest step (E23 S5f) ------------------------------------------------------------------------------------------
+
+bool filterSilent(const BqState &s) { return std::fabs(s.z1) <= kRestStateEps && std::fabs(s.z2) <= kRestStateEps; }
+
+// Drains the filters the current mode runs: false while one still rings, else all are zeroed. The other modes' filters are
+// not looked at: they hold what they had when a live switch left them, here as in a render.
+bool restFilters(LdShared &S, bool measure, bool contour, bool perBand, bool leveler, bool centre) {
+    BqState *run[14];
+    uint32_t count = 0;
+    const auto add = [&](BqState &a, BqState &b) { run[count++] = &a; run[count++] = &b; };
+    if (measure) {
+        add(S.kHpL, S.kHpR);
+        add(S.kShL, S.kShR);
+    }
+    if (contour && perBand) {
+        add(S.lowBandL, S.lowBandR);
+        add(S.highBandL, S.highBandR);
+    } else if (contour) {
+        add(S.lowShL, S.lowShR);
+        add(S.highShL, S.highShR);
+    }
+    if (leveler) {
+        add(S.hpL, S.hpR);
+        add(S.lpL, S.lpR);
+        if (centre) add(S.hpC, S.lpC);
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!filterSilent(*run[i])) return false;
+    }
+    for (uint32_t i = 0; i < count; ++i) *run[i] = BqState{0.0, 0.0};
+    return true;
+}
+
+// The rest step runs the render's own recurrences, frame by frame and in the same order, so its control state is the
+// same as after a render. It leaves out the filters, the gain application and, where a target is constant over the block,
+// the logarithms and powers that would recompute it. A closed form (coef^n) differs in the last bits, which is enough to
+// move a float gain.
+
+// The match part over `n` silent frames. The mean square only decays, so the gain's target moves one way (and drops to 0 once,
+// at the gate): equal targets at the block's first and last frame mean it was constant.
+void restMatch(LdShared &S, const float *p, uint32_t n) {
+    double ms = S.meanSquare, last = ms;
+    for (uint32_t i = 0; i < n; ++i) last = smoothTowardD(last, 0.0, S.measCoef);
+    if (p[kMatchOn] > 0.5f) {
+        const float first = meanSquareLufs(smoothTowardD(ms, 0.0, S.measCoef)), end = meanSquareLufs(last);
+        const float target = matchTargetDb(p, first);
+        double gain = S.matchGainDb;
+        if (matchGated(p, first) == matchGated(p, end) && target == matchTargetDb(p, end)) {
+            const double coef = target < gain ? S.attackPole : S.releasePole;
+            for (uint32_t i = 0; i < n; ++i) gain = smoothTowardD(gain, target, coef);
+        } else {
+            for (uint32_t i = 0; i < n; ++i) {
+                ms = smoothTowardD(ms, 0.0, S.measCoef);
+                const float t = matchTargetDb(p, meanSquareLufs(ms));
+                gain = smoothTowardD(gain, t, t < gain ? S.attackPole : S.releasePole);
+            }
+        }
+        S.matchGainDb = static_cast<decltype(S.matchGainDb)>(gain);
+    }
+    S.meanSquare = last;
+}
+
+// The contour part, enabled, over `n` silent frames; `msBefore` is the match part's mean square before them.
+void restContour(LdShared &S, const float *p, uint32_t n, double msBefore, bool measure) {
+    const float master = contourMaster(p);
+    if (!(p[kPerBand] > 0.5f)) {
+        const double target = double(contourVolumeScale(master));
+        for (uint32_t i = 0; i < n; ++i) S.mix = smoothTowardD(S.mix, target, S.bypassCoef);
+        S.lowGainDb = double(kMaxBassDb) * p[kStrength] * S.mix;
+        S.highGainDb = double(kMaxTrebleDb) * p[kStrength] * S.mix;
+        S.phons = 0.0f;
+        return;
+    }
+    double ms = measure ? smoothTowardD(msBefore, 0.0, S.measCoef) : msBefore;
+    const float first = contourPhons(p, master, meanSquareLufs(ms));
+    const float last = contourPhons(p, master, meanSquareLufs(S.meanSquare));
+    float lowTarget, highTarget, lowLast, highLast;
+    contourBandTargets(p, true, first, lowTarget, highTarget);
+    contourBandTargets(p, true, last, lowLast, highLast);
+    if (lowTarget == lowLast && highTarget == highLast) {  // both targets move one way with the level
+        for (uint32_t i = 0; i < n; ++i) {
+            S.lowGainDb = smoothTowardD(S.lowGainDb, lowTarget, S.responsePole);
+            S.highGainDb = smoothTowardD(S.highGainDb, highTarget, S.responsePole);
+        }
+    } else {  // only the integrated source moves them, and it is measured
+        for (uint32_t i = 0; i < n; ++i, ms = smoothTowardD(ms, 0.0, S.measCoef)) {
+            contourBandTargets(p, true, contourPhons(p, master, meanSquareLufs(ms)), lowTarget, highTarget);
+            S.lowGainDb = smoothTowardD(S.lowGainDb, lowTarget, S.responsePole);
+            S.highGainDb = smoothTowardD(S.highGainDb, highTarget, S.responsePole);
+        }
+    }
+    S.phons = last;
+    S.mix = contourBandMix(p, S.lowGainDb, S.highGainDb);
+}
+
+// The leveler, enabled, over `n` silent frames: its recurrences run per frame (a few multiplies), and the logarithms and roots
+// only while the programme level is near or above the gate, and on the last frame.
+void restLeveler(LdShared &S, const float *p, uint32_t n, bool centre) {
+    // 1 dB below the gate and below: certainly gated, whatever the rounding of the logarithm.
+    const double nearGate = std::pow(10.0, (double(p[kProgramGate]) - 1.0) / 10.0);
+    for (uint32_t i = 0; i < n; ++i) {
+        const bool last = i + 1 == n;
+        if (centre) {
+            S.centreMs = smoothTowardD(S.centreMs, 0.0, S.detectorPole);
+            if (S.centreActive != 0 || S.centreMs >= nearGate) {
+                const double centreDb = 10.0 * std::log10(std::fmax(S.centreMs, double(kEpsilon)));
+                if (S.centreActive == 0 && centreDb >= double(p[kProgramGate])) S.centreActive = 1;
+                else if (S.centreActive != 0 && centreDb < double(p[kProgramGate]) - double(kCentreHystDb)) S.centreActive = 0;
+            }
+            const float target = S.centreActive != 0 ? 1.0f : 0.0f;
+            S.centreMix = smoothTowardD(S.centreMix, target, S.centreRamp);
+            if (std::fabs(S.centreMix - target) < 1.0e-9) S.centreMix = target;
+        }
+        S.progMs = smoothTowardD(S.progMs, 0.0, S.detectorPole);
+        S.bandMs = smoothTowardD(S.bandMs, 0.0, S.detectorPole);
+        levelerModulation(S, 0.0);
+        double targetBoost = 0.0;
+        if (last || S.progMs >= nearGate) {
+            S.progDbfs = 10.0 * std::log10(std::fmax(S.progMs, double(kEpsilon)));
+            S.bandDbfs = 10.0 * std::log10(std::fmax(S.bandMs, double(kEpsilon)));
+            S.gapDb = S.progDbfs - S.bandDbfs;
+            S.confidence = levelerConfidence(S, p);
+            targetBoost = levelerTargetBoost(p, true, S.progDbfs, S.gapDb, S.confidence);
+        }
+        S.boostDb = smoothTowardD(S.boostDb, targetBoost, targetBoost > S.boostDb ? S.levAttackPole : S.levReleasePole);
+    }
+}
 
 }  // namespace
 
@@ -793,17 +937,33 @@ void runLoudness(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frame
         }
         done += n;
     }
-    store(S, kTLufs, meanSquareLufs(S.meanSquare));
-    store(S, kTMatch, S.matchGainDb);
-    store(S, kTScale, static_cast<float>(S.mix));
-    store(S, kTLowComp, static_cast<float>(S.lowGainDb));
-    store(S, kTHighComp, static_cast<float>(S.highGainDb));
-    store(S, kTPhons, S.phons);
-    store(S, kTProg, S.progDbfs);
-    store(S, kTBand, S.bandDbfs);
-    store(S, kTGap, S.gapDb);
-    store(S, kTConf, S.confidence);
-    store(S, kTBoost, S.boostDb);
+    storeTelemetry(S);
+}
+
+bool restLoudness(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) N60_RT_NONBLOCKING {
+    const float *p = paramsOf(h, r);
+    LdShared &S = *reinterpret_cast<LdShared *>(sharedState(h, r));
+    // A moved parameter is redesigned by the full render.
+    if (p[kMatchAttack] != S.seen[kMatchAttack] || p[kMatchRelease] != S.seen[kMatchRelease] || p[kStrength] != S.seen[kStrength]
+        || levelerMoved(S, p)) return false;
+    const bool matchOn = p[kMatchOn] > 0.5f;
+    const bool contourOn = p[kContourOn] > 0.5f;
+    const bool levOn = p[kLevOn] > 0.5f;
+    const bool measure = matchOn || (contourOn && p[kPerBand] > 0.5f && isIntegrated(p[kLevelSource]));
+    // A part that still has to unpark, or is fading out, needs the full render (the fades are over within the audible tail).
+    if (measure ? S.matchParked != 0 : S.matchParked == 0) return false;
+    if (!matchOn && !nearZero(S.matchGainDb)) return false;
+    if (contourOn != (S.contourParked == 0) || levOn != (S.levParked == 0)) return false;
+    const bool centre = r.paramCount >= kParamsCentre && p[kCentre] != 0.0f;
+    const float *in[3] = {lanes[r.laneA], lanes[r.laneB], centre ? lanes[static_cast<uint32_t>(p[kCentre]) - 1] : nullptr};
+    if (frames == 0 || !idleInputSilent(in, centre ? 3u : 2u, frames)) return false;
+    if (!restFilters(S, measure, contourOn, p[kPerBand] > 0.5f, levOn, centre)) return false;
+    const double msBefore = S.meanSquare;
+    if (measure) restMatch(S, p, frames);
+    if (contourOn) restContour(S, p, frames, msBefore, measure);
+    if (levOn) restLeveler(S, p, frames, centre);
+    storeTelemetry(S);
+    return true;
 }
 
 n60_status validateLoudnessParam(const SnapHeader *h, const StageRec &r, uint32_t idx, float value) N60_RT_NONBLOCKING {

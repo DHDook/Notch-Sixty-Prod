@@ -2193,8 +2193,9 @@ void runSnapshot(SnapHeader *h, float *const *lanes, uint32_t frames, std::atomi
 
 // E23 S5a. The graph is idle: the lanes hold exact zeros, and only the keep-running stages (meters, input-over detector,
 // analyser taps, thermal limiter, upmix, howl guard) see them. Every other stage is skipped.
-void runSnapshotIdle(SnapHeader *h, float *const *lanes, uint32_t frames, std::atomic<uint64_t> &sanitisedSamples,
+uint32_t runSnapshotIdle(SnapHeader *h, float *const *lanes, uint32_t frames, std::atomic<uint64_t> &sanitisedSamples,
                      bool settling, JobHost &jobs) N60_RT_NONBLOCKING {
+    uint32_t rendered = 0;  // settling stages that needed a full render
     h->follower = 0;
     h->tailHost = nullptr;
     StageRec *table = stages(h);
@@ -2206,6 +2207,13 @@ void runSnapshotIdle(SnapHeader *h, float *const *lanes, uint32_t frames, std::a
             continue;
         }
         if (!settling || !idleSettles(r.kind)) continue;
+        // E23 S5f: loudness and protection move only their control state, once their filters and rings are silent. Both write
+        // nothing then, so the lanes stay exact zeros.
+        if (shedPlain(h, r)) {
+            if (r.kind == N60_STAGE_LOUDNESS && restLoudness(h, r, lanes, frames)) continue;
+            if (r.kind == N60_STAGE_PROTECTION && systemProtectionRest(h, r, lanes, frames)) continue;
+        }
+        ++rendered;
         // E23 S5e: the same arithmetic as a full render of a silent block, so detectors, gains and measurements reach the
         // state they always did. PROTECTION keeps its two-step job schedule. Other parallel phases run serially here, which is far below a render.
         const bool ran = parallel && r.kind == N60_STAGE_PROTECTION && r.laneCount >= 2 && jobs.protHi != nullptr
@@ -2214,6 +2222,7 @@ void runSnapshotIdle(SnapHeader *h, float *const *lanes, uint32_t frames, std::a
         // Exact zeros for the stages after it and for the output: what it wrote is its own decayed residue, below the bound.
         for (uint32_t c = 0; c < h->outputChannels; ++c) std::memset(lanes[c], 0, static_cast<size_t>(frames) * sizeof(float));
     }
+    return rendered;
 }
 
 }  // namespace n60
