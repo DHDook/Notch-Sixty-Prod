@@ -11,9 +11,19 @@ final class LiveOutputSwitchTests: XCTestCase {
         var failStartOn: Set<String> = []
         var calls: [String] = []
 
+        var blocker: String?
+        var mustStayStopped = false
+        var unplugOnStop: String?
+        func beginSwitch() {}
+        func finishSwitch() {}
+
         init(processing: Bool, selected: String?) { isProcessing = processing; selectedOutputUID = selected }
 
-        func stopProcessing() { calls.append("stop"); isProcessing = false }
+        func stopProcessing() {
+            calls.append("stop")
+            isProcessing = false
+            availableOutputs.removeAll { $0.uid == unplugOnStop }
+        }
         func selectOutput(uid: String?) throws { calls.append("select:\(uid ?? "none")"); selectedOutputUID = uid }
         func startProcessing() async throws {
             calls.append("start:\(selectedOutputUID ?? "none")")
@@ -67,6 +77,25 @@ final class LiveOutputSwitchTests: XCTestCase {
         XCTAssertEqual(t.selectedOutputUID, "dac-a")
         XCTAssertTrue(t.isProcessing)
         XCTAssertEqual(t.calls, ["stop", "select:dac-b", "start:dac-b", "stop", "select:dac-a", "start:dac-a"])
+    }
+
+    func testAFailureWhileProcessingWasOffSelectsWithoutStarting() async {
+        let t = FakeTransport(processing: true, selected: "dac-a")
+        t.mustStayStopped = true
+        let outcome = await LiveOutputSwitch(transport: t).switchOutput(to: "dac-b")
+        XCTAssertEqual(outcome, .selected(name: "DAC B"))
+        XCTAssertEqual(t.calls, ["stop", "select:dac-b"])
+        XCTAssertFalse(t.isProcessing)
+    }
+
+    func testAFailedSwitchFromADisconnectedOutputSaysItWillNotResume() async {
+        let t = FakeTransport(processing: true, selected: "dac-a")
+        t.unplugOnStop = "dac-a"
+        t.failStartOn = ["dac-b"]
+        let outcome = await LiveOutputSwitch(transport: t).switchOutput(to: "dac-b")
+        guard case let .stoppedAfterFailure(reason) = outcome else { return XCTFail("expected stop, got \(outcome)") }
+        XCTAssertTrue(reason.contains("disconnected") && reason.contains("will not resume"), reason)
+        XCTAssertEqual(t.calls, ["stop", "select:dac-b", "start:dac-b", "stop"])
     }
 
     func testBothDevicesFailingLeavesProcessingStopped() async {

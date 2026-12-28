@@ -30,20 +30,28 @@ final class UserDefaultsPreviousOutputStore: PreviousOutputStoring {
 /// E36 G58 (owner, 28 Dec 2026): whether the user listens through the virtual audio driver, remembered across launches.
 protocol DriverChoiceStoring: AnyObject {
     var listensThroughDriver: Bool { get set }
+    /// E36 S10: the output the last normal Quit gave the Mac back to, while the driver choice was remembered.
+    var handedBackOutputUID: String? { get set }
 }
 
 /// For this run only (tests and previews).
 final class SessionDriverChoiceStore: DriverChoiceStoring {
     var listensThroughDriver = false
+    var handedBackOutputUID: String?
 }
 
 final class UserDefaultsDriverChoiceStore: DriverChoiceStoring {
     static let key = "e36.listensThroughDriver"
+    static let handedBackKey = "e36.handedBackOutputUID"
     private let defaults: UserDefaults
     init(defaults: UserDefaults = ProductProcessEnvironment.preferences) { self.defaults = defaults }
     var listensThroughDriver: Bool {
         get { defaults.bool(forKey: Self.key) }
         set { defaults.set(newValue, forKey: Self.key) }
+    }
+    var handedBackOutputUID: String? {
+        get { defaults.string(forKey: Self.handedBackKey) }
+        set { defaults.set(newValue, forKey: Self.handedBackKey) }
     }
 }
 

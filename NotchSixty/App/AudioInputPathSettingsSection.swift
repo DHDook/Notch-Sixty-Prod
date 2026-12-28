@@ -24,15 +24,10 @@ struct AudioInputPathSettingsSection: View {
                 Text(waiting).font(DesignType.caption.font.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
             }
 
-            Toggle("Use the virtual audio driver", isOn: Binding(
-                get: { model.selectedPath == .virtualDriver },
-                set: { model.select($0 ? .virtualDriver : .processTap) }
-            ))
-            .disabled(!presentation.canSwitchToDriver && model.selectedPath != .virtualDriver)
-            if model.selectedPath != .virtualDriver, let reason = presentation.switchUnavailableReason {
-                Text(reason).font(DesignType.caption.font).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            // E36 S10: the switch itself is on the Dashboard.
+            Text(AudioInputPathPresentation.switchLocationNote)
+                .font(DesignType.caption.font)
+                .fixedSize(horizontal: false, vertical: true)
 
             // Wraps onto a second line instead of forcing the window wider (AGENTS.md section 13).
             ViewThatFits(in: .horizontal) {

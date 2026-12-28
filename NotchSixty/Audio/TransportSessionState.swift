@@ -56,6 +56,9 @@ final class TransportSessionState {
     /// E39 S6f: set by `ProductController`: the normal start, awaited by a setup change that stopped playback. It starts
     /// nothing once `userStops` differs from the count it is given.
     @ObservationIgnored var setupChangeStart: (@MainActor (_ userStops: Int) async throws -> Void)?
+    /// E36 S10: the Dashboard's output switch is between its stop and its start.
+    private(set) var outputSwitchInProgress = false
+    func setOutputSwitchInProgress(_ on: Bool) { outputSwitchInProgress = on }
     /// E39 S6f: a setup change is being written or is starting playback again; a second one is refused.
     @ObservationIgnored var setupChangeRunning = false
     /// E39 S6f (G56): restarts asked for by `setupChangeRestart` that have not ended. Tones and sweeps wait for them.

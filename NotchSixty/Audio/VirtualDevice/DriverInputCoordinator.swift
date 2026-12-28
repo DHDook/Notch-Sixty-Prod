@@ -18,6 +18,10 @@ import Foundation
 // Remembered choice (E36 G58, owner, 28 Dec 2026): stored once the driver path engages; cleared by the user's switch off
 // or by the user moving the Mac's output away. Quit, a crash, a vanished driver and the app's own fallbacks keep it, and
 // the next launch takes the driver path by the same steps as the switch.
+//
+// Changed while closed (E36 S10, owner, 28 Dec 2026): a normal Quit records the output it handed back to. The next launch
+// finding another real output drops the choice and leaves that output alone, whoever moved it. No record (a crash, a
+// force quit, an older build) restores the driver.
 
 /// What the engine side does around a source change. Production closures are `DriverEngineSwitcher`'s (E36 S3b);
 /// tests record the order.
@@ -43,6 +47,8 @@ final class DriverInputCoordinator {
     private(set) var statusMessage: String?
     static let outputChangedMessage = "The virtual audio driver was turned off because the Mac's sound output changed."
     static let playbackFailedMessage = "The virtual audio driver was turned off because processing failed."
+    static let movedWhileClosedMessage =
+        "The virtual audio driver was not turned back on because the Mac's sound output changed while Notch Sixty was closed."
     /// This run has chosen the driver path, so a stored previous output is its own and not a crashed run's.
     private var choseDriverPath = false
     /// The engine has not been moved to the driver's ring: its session, if it runs, is still the tap's.
@@ -198,12 +204,18 @@ final class DriverInputCoordinator {
         // A notification still queued must not start a tap session during Quit.
         path = .processTap
         tapStartPending = false
+        // Read before the restore: macOS may announce the new output later (G49).
+        let current = output.defaultOutputUID()
+        let handedBack = current == nil || current == virtualDeviceUID ? store.previousOutputUID : current
         releaseOutput()
+        choice.handedBackOutputUID = choice.listensThroughDriver
+            ? handedBack.flatMap { $0 != virtualDeviceUID && output.isDevicePresent(uid: $0) ? $0 : nil } : nil
     }
 
     /// First launch after a crash: gives the output back if the crashed run left the virtual device as the default. Runs
     /// again on every `prepareForUse`, so it does nothing once this run has chosen the driver path.
     func recoverAfterCrash() {
+        forgetChoiceIfOutputMovedWhileClosed()
         guard !choseDriverPath, let previous = store.previousOutputUID else { return }
         let current = output.defaultOutputUID()
         if current == nil || current == virtualDeviceUID, previous != virtualDeviceUID { recoveredOutput = previous }
@@ -211,6 +223,16 @@ final class DriverInputCoordinator {
     }
 
     // MARK: Steps
+
+    /// The record is read once and cleared, so it only ever spans one normal Quit and the launch after it.
+    private func forgetChoiceIfOutputMovedWhileClosed() {
+        guard let handedBack = choice.handedBackOutputUID else { return }
+        choice.handedBackOutputUID = nil
+        guard choice.listensThroughDriver, outputMovedOffVirtualDevice(), output.defaultOutputUID() != handedBack else { return }
+        choice.listensThroughDriver = false
+        statusMessage = Self.movedWhileClosedMessage
+        hooks.announce(Self.movedWhileClosedMessage)
+    }
 
     private func engageDriver() {
         pollsAwaitingTakeover = nil

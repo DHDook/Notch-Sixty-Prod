@@ -573,7 +573,7 @@ final class ProductController: @MainActor ObservableObject {
         hardwareAcceptance.prepareForUse()
         outputFollow.reconcile()
         if FeatureFlags().isEnabled(.virtualDriver) {
-            audioInputPath.coordinator?.recoverAfterCrash()
+            audioInputPath.recoverAtLaunch()
             audioInputPath.startMonitoring()
         }
     }
