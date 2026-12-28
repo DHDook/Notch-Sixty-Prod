@@ -815,24 +815,107 @@ final class E39SetupChangePagesTests: XCTestCase {
         mac.hold.releaseNow()
     }
 
-    /// What the group's message asks for: the Mac set to the leader, then Start. The first alone releases nothing.
-    func testSettingTheMacToTheLeaderThenStartingEndsTheKeptState() async throws {
+    // MARK: Start while the Mac is kept silent for a group (E36 G72)
+
+    /// A group led by "other" playing after Start, kept silent with the Mac's output on `macOn` (nil: unreadable).
+    private func startedWhileKept(macOn: String?) async throws -> (App, SilentMac) {
         try requireGraduated(.multiDAC)
         let app = try await app(.pairGroup)
         installStart(app)
         let mac = try SilentMac(app.engine, playingOn: "dac", root: root)
-        var finished = false
-        await ProductionClockDoctorCard.useAsGroupLeader("other", profiles: app.profiles, engine: app.engine) { _ in
-            finished = true
-        }?.value
-        XCTAssertTrue(finished && mac.hold.isKeeping)
-        XCTAssertTrue(mac.hold.message?.contains("then press Start") == true, mac.hold.message ?? "")
-        mac.output.current = "other"
+        await ProductionClockDoctorCard.useAsGroupLeader("other", profiles: app.profiles, engine: app.engine) { _ in }?.value
+        XCTAssertEqual(mac.hold.message, MacOutputHold.groupKeptMessage(leader: name("other", app)))
+        mac.output.current = macOn
+        try await mac.product.startProcessing()
+        XCTAssertEqual(app.engine.lifecycleState, .running)
+        return (app, mac)
+    }
+
+    private func name(_ uid: String, _ app: App) -> String? { app.engine.outputDevices.first { $0.uid == uid }?.name }
+
+    private func assertAwaiting(_ mac: SilentMac, _ app: App, leader: String, line: UInt = #line) async throws {
         try await Task.sleep(for: .milliseconds(100))  // several checks of the kept hold
-        XCTAssertTrue(mac.hold.isKeeping, "the move alone releases nothing")
+        XCTAssertTrue(mac.hold.isHolding && mac.hold.isKeeping, "nothing is let out", line: line)
+        let text = mac.hold.message ?? ""
+        XCTAssertTrue(text.contains(name(leader, app) ?? "?") && text.contains("released by itself"), text, line: line)
+    }
+
+    private func assertReleases(_ mac: SilentMac, line: UInt = #line) async throws {
+        let end = Date().addingTimeInterval(5)
+        while mac.hold.isHolding, Date() < end { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertFalse(mac.hold.isHolding, line: line)
+        XCTAssertNil(mac.hold.message, line: line)
+    }
+
+    /// The old leader, a device outside the group and an output that cannot be read.
+    func testStartKeepsTheMacSilentUntilItPlaysToTheLeader() async throws {
+        for macOn in ["dac", "third", nil] {
+            let (app, mac) = try await startedWhileKept(macOn: macOn)
+            try await assertAwaiting(mac, app, leader: "other")
+            XCTAssertEqual(mac.output.current, macOn, "a group never moves the Mac's output")
+            mac.output.current = "other"
+            try await assertReleases(mac)
+            XCTAssertEqual(app.engine.lifecycleState, .running)
+        }
+    }
+
+    func testStartReleasesAtOnceWithTheMacOnTheLeaderOrTheDriver() async throws {
+        for macOn in ["other", N60_VD_DEVICE_UID] {
+            let (_, mac) = try await startedWhileKept(macOn: macOn)
+            XCTAssertFalse(mac.hold.isHolding, macOn)
+            XCTAssertNil(mac.hold.message, macOn)
+        }
+    }
+
+    /// What the group's message asks for before Start: the setting change alone releases nothing.
+    func testSettingTheMacToTheLeaderReleasesNothingUntilStart() async throws {
+        try requireGraduated(.multiDAC)
+        let app = try await app(.pairGroup)
+        installStart(app)
+        let mac = try SilentMac(app.engine, playingOn: "dac", root: root)
+        await ProductionClockDoctorCard.useAsGroupLeader("other", profiles: app.profiles, engine: app.engine) { _ in }?.value
+        mac.output.current = "other"
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(mac.hold.isKeeping)
         try await mac.product.startProcessing()
         XCTAssertFalse(mac.hold.isHolding)
-        XCTAssertNil(mac.hold.message)
+    }
+
+    func testTurningSilencingOffReleasesAHoldThatWaitsAfterStart() async throws {
+        let (app, mac) = try await startedWhileKept(macOn: "dac")
+        try await assertAwaiting(mac, app, leader: "other")
+        try XCTUnwrap(mac.product.processingOffSilence).setSettingOn(false)
+        try await assertReleases(mac)
+        XCTAssertEqual(app.engine.lifecycleState, .running, "playback goes on")
+    }
+
+    func testQuitReleasesAHoldThatWaitsAfterStart() async throws {
+        let (_, mac) = try await startedWhileKept(macOn: "dac")
+        mac.hold.shutdown()
+        XCTAssertFalse(mac.hold.isHolding)
+    }
+
+    func testALeaderChangedWhileTheHoldWaitsIsTheOneWaitedFor() async throws {
+        let (app, mac) = try await startedWhileKept(macOn: "third")
+        await ProductionClockDoctorCard.useAsGroupLeader("dac", profiles: app.profiles, engine: app.engine) { _ in }?.value
+        await finished(app)
+        XCTAssertEqual(app.engine.activeOutputGroup?.leaderUID, "dac")
+        try await assertAwaiting(mac, app, leader: "dac")
+        mac.output.current = "other"  // the old leader is no longer enough
+        try await assertAwaiting(mac, app, leader: "dac")
+        mac.output.current = "dac"
+        try await assertReleases(mac)
+    }
+
+    func testAGroupLeftWhileTheHoldWaitsStillWaitsForTheMac() async throws {
+        let (app, mac) = try await startedWhileKept(macOn: "dac")
+        await LeaveOutputGroup.leave(playingOn: "third", profiles: app.profiles) { _ in }?.value
+        await finished(app)
+        XCTAssertNil(app.engine.activeOutputGroup)
+        XCTAssertTrue(mac.hold.isHolding, "the Mac is not on the output in use")
+        XCTAssertNotNil(mac.hold.message)
+        mac.output.current = "third"
+        try await assertReleases(mac)
     }
 
     private func routedPage(_ app: App, task: @escaping (Task<Void, Never>?) -> Void) -> OutputRoutingPageModel {
