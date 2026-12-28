@@ -5,6 +5,8 @@ import SwiftUI
 /// (AGENTS section 13): one line when wide, two groups stacked when narrow.
 struct ProductionPlaybackControlsRow: View {
     var engine: AudioIOEngine
+    /// Not observed here: only `DashboardInputLine` redraws when the input path changes (E23 G127).
+    private let inputPath: AudioInputPathModel
     @AppStorage(OutputSelectionMode.defaultsKey,
         store: ProductProcessEnvironment.preferences)
     private var storedOutputMode = OutputSelectionMode.fixed.rawValue
@@ -19,10 +21,11 @@ struct ProductionPlaybackControlsRow: View {
     @State private var leavingGroup: OutputGroupLeave?
 
     init(
-        engine: AudioIOEngine, profiles: ProductProfileController? = nil, rateModel: OutputSampleRatePickerModel = OutputSampleRatePickerModel(),
+        engine: AudioIOEngine, inputPath: AudioInputPathModel, profiles: ProductProfileController? = nil, rateModel: OutputSampleRatePickerModel = OutputSampleRatePickerModel(),
         followsPlayerRate: @escaping () -> Bool = { UserDefaultsRateFollowingStore().isEnabled }
     ) {
         self.engine = engine
+        self.inputPath = inputPath
         self.profiles = profiles
         self.followsPlayerRate = followsPlayerRate
         _rateModel = State(initialValue: rateModel)
@@ -54,6 +57,7 @@ struct ProductionPlaybackControlsRow: View {
     }
 
     var body: some View {
+        let _ = ViewBodyProbe.tick("playbackRow.body")
         VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
             Text("Playback").font(DesignType.sectionTitle.font)
             ViewThatFits(in: .horizontal) {
@@ -206,10 +210,8 @@ struct ProductionPlaybackControlsRow: View {
             HStack(spacing: DesignSpacing.s.pt) {
                 Text("Input").font(DesignType.caption.font.weight(.semibold)).foregroundStyle(.secondary)
                     .frame(width: 44, alignment: .leading)
-                // The engine has one program input today: the device-scoped process tap on the selected output. A choice
-                // between the tap and the optional virtual driver arrives with E36 (G100).
-                Text("System audio (process tap)").foregroundStyle(.secondary)
-                    .help("Notch Sixty hears the audio your apps send to the selected output.")
+                // Display only (owner, 27 Dec 2026, E38 G100): it names the path in use; Settings switches it.
+                DashboardInputLine(model: inputPath)
                 Spacer(minLength: 0)
             }
             .accessibilityElement(children: .combine)
@@ -249,5 +251,17 @@ struct ProductionPlaybackControlsRow: View {
                     .accessibilityHint("Plays the sum of left and right on both speakers")
                     .accessibilityIdentifier("dashboard.mono")
         }
+    }
+}
+
+/// E36 G57: the Input line's text, observing the input path model by itself.
+struct DashboardInputLine: View {
+    @ObservedObject var model: AudioInputPathModel
+
+    var body: some View {
+        let _ = ViewBodyProbe.tick("inputLine.body")
+        let line = model.dashboardInput
+        Text(line.text).foregroundStyle(.secondary)
+            .help(line.help)
     }
 }

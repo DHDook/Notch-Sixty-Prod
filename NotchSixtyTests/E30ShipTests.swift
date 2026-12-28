@@ -195,7 +195,7 @@ final class E30ShipTests: XCTestCase {
                 let page = HostedPage(
                     ProductionStatusDashboardView(
                         engine: rig.engine, profiles: rig.profiles, navigation: ProductionNavigation(), failsafeMessage: nil,
-                        resume: ResumeProcessingCoordinator()),
+                        resume: ResumeProcessingCoordinator(), inputPath: .tapOnly()),
                     size: size)
                 XCTAssertEqual(texts(page).contains { $0.hasPrefix("This room correction may be out of date") }, months > 0, "\(texts(page))")
                 assertFits(page, size, "Dashboard, reminder \(months)")
@@ -251,7 +251,7 @@ final class E30ShipTests: XCTestCase {
         let dashboard = HostedPage(
             ProductionStatusDashboardView(
                 engine: engine, profiles: ProductController(audioEngine: engine).profiles, navigation: ProductionNavigation(),
-                failsafeMessage: nil, resume: ResumeProcessingCoordinator()),
+                failsafeMessage: nil, resume: ResumeProcessingCoordinator(), inputPath: .tapOnly()),
             size: Self.sizes[0])
         dashboard.settle()
         XCTAssertEqual(texts(dashboard).filter { $0 == warning }.count, 1)

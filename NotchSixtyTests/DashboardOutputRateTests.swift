@@ -1102,7 +1102,7 @@ final class DashboardOutputRateTests: XCTestCase {
     private func hostRow(_ current: Double, width: Double = 1_232) async throws
         -> (rig: Rig, model: OutputSampleRatePickerModel, page: HostedPage) {
         let rig = try makeRig(current), model = OutputSampleRatePickerModel(controller: rig.device)
-        let page = HostedPage(ProductionPlaybackControlsRow(engine: rig.engine, rateModel: model, followsPlayerRate: { false }),
+        let page = HostedPage(ProductionPlaybackControlsRow(engine: rig.engine, inputPath: .tapOnly(), rateModel: model, followsPlayerRate: { false }),
                               size: CGSize(width: width, height: 400))
         await until("bound") { model.current == current && model.route != nil }
         return (rig, model, page)
@@ -1157,7 +1157,7 @@ final class DashboardOutputRateTests: XCTestCase {
         func hosted(_ rate: Double) -> HostedPage {
             rig.catalog.devices = [Self.dac(rate)]
             _ = try? rig.engine.refreshOutputDevices()
-            return HostedPage(ProductionPlaybackControlsRow(engine: rig.engine, rateModel: OutputSampleRatePickerModel(controller: rig.device)),
+            return HostedPage(ProductionPlaybackControlsRow(engine: rig.engine, inputPath: .tapOnly(), rateModel: OutputSampleRatePickerModel(controller: rig.device)),
                               size: CGSize(width: 1_232, height: 400))
         }
         XCTAssertEqual(height(hosted(768_000)), height(hosted(48_000)), accuracy: 1)
@@ -1241,7 +1241,7 @@ final class DashboardOutputRateTests: XCTestCase {
     /// The warning wraps and both switch buttons fit at the page's content widths and much narrower.
     func testTheWarningAndItsButtonsStayInsideTheRow() async throws {
         let (rig, model, _) = try await hostRow(768_000)
-        let row = NSHostingController(rootView: ProductionPlaybackControlsRow(engine: rig.engine, rateModel: model, followsPlayerRate: { false }))
+        let row = NSHostingController(rootView: ProductionPlaybackControlsRow(engine: rig.engine, inputPath: .tapOnly(), rateModel: model, followsPlayerRate: { false }))
         for width in [1_232.0, 1_500, 640, 480] {
             XCTAssertLessThanOrEqual(row.sizeThatFits(in: CGSize(width: width, height: 1_000)).width, width + 0.5)
         }
@@ -1263,7 +1263,7 @@ final class DashboardOutputRateTests: XCTestCase {
             let model = OutputSampleRatePickerModel(controller: rig.device)
             // Hosted, the row binds the model, and it fits with the longest label showing.
             for width in [1_232.0, 1_500, 640] {
-                let row = HostedPage(ProductionPlaybackControlsRow(engine: rig.engine, rateModel: model), size: CGSize(width: width, height: 300))
+                let row = HostedPage(ProductionPlaybackControlsRow(engine: rig.engine, inputPath: .tapOnly(), rateModel: model), size: CGSize(width: width, height: 300))
                 XCTAssertFalse(focusRings(row).isEmpty)
                 for frame in controlFrames(row) { XCTAssertLessThanOrEqual(frame.maxX, width + 0.5, "\(frame) in \(width)") }
             }
@@ -1289,7 +1289,7 @@ final class DashboardOutputRateTests: XCTestCase {
             for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {
                 let page = HostedPage(ProductionStatusDashboardView(
                     engine: rig.engine, profiles: product.profiles, navigation: ProductionNavigation(), failsafeMessage: nil,
-                    resume: product.resume), size: size)
+                    resume: product.resume, inputPath: product.audioInputPath), size: size)
                 XCTAssertLessThanOrEqual(page.hosting.fittingSize.width, size.width + 0.5)
                 for frame in controlFrames(page) { XCTAssertLessThanOrEqual(frame.maxX, size.width + 0.5, "\(frame) at \(size.width)") }
             }

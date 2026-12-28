@@ -178,7 +178,7 @@ final class MonoOutputTests: XCTestCase {
             for mono in [false, true] {
                 try engine.setMonoOutput(mono)
                 let page = HostedPage(
-                    ProductionStatusDashboardView(engine: engine, profiles: product.profiles, navigation: ProductionNavigation(), failsafeMessage: nil, resume: product.resume),
+                    ProductionStatusDashboardView(engine: engine, profiles: product.profiles, navigation: ProductionNavigation(), failsafeMessage: nil, resume: product.resume, inputPath: product.audioInputPath),
                     size: size)
                 XCTAssertLessThanOrEqual(page.hosting.fittingSize.width, size.width + 0.5, "no horizontal growth at \(size.width)")
                 for control in page.controls {

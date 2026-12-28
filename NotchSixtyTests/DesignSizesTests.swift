@@ -33,7 +33,7 @@ final class DesignSizesTests: XCTestCase {
         var pages: [(String, AnyView)] = [
             ("Dashboard", AnyView(ProductionDashboardView(engine: engine))),
             ("Status dashboard", AnyView(ProductionStatusDashboardView(
-                engine: engine, profiles: product.profiles, navigation: ProductionNavigation(), failsafeMessage: nil, resume: product.resume))),
+                engine: engine, profiles: product.profiles, navigation: ProductionNavigation(), failsafeMessage: nil, resume: product.resume, inputPath: product.audioInputPath))),
             ("Meters", AnyView(ProductionMetersView(engine: engine, assistant: product.headroomAssistant, startPlayback: { try await product.startProcessing() }))),
             ("Dynamics", AnyView(ProductionDynamicsView(engine: engine, reference: product.reference, profiles: product.profiles, openEqualizer: {}))),
             ("Headphones", AnyView(ProductionHeadphoneWorkspace(

@@ -198,7 +198,7 @@ final class DriverInputCoordinatorTests: XCTestCase {
     }
 
     /// Hooks with settable failures, sharing one event list with the output.
-    private final class Rig {
+    final class Rig {
         let plug = Plug(), output = FakeOutput(), store = FakeStore(), log = LogBox()
         var preflightFailure: String?
         var startFailure: String?
