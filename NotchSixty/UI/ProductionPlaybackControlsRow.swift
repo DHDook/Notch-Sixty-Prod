@@ -1,6 +1,7 @@
 import SwiftUI
 
 /// E38 S27: the Dashboard's Playback controls row (owner, 12 Dec 2026): Output device, Input, Balance and Mono.
+/// Output and Input are pickers that work while audio plays (E36 S10, owner, 28 Dec 2026).
 /// Reuses the engine setters and `ProductionBalanceBar` of the legacy dashboard; Mono sits beside Balance. The row reflows
 /// (AGENTS section 13): one line when wide, two groups stacked when narrow.
 struct ProductionPlaybackControlsRow: View {
@@ -44,12 +45,13 @@ struct ProductionPlaybackControlsRow: View {
             return "The clock leader of the group of devices Notch Sixty plays to. Choosing a device outside the group leaves it."
         }
         return followingMacOS ? "Following macOS: change the output in System Settings."
-            : "The output device Notch Sixty plays to. Change it while processing is stopped."
+            : "The output device Notch Sixty plays to; your Mac's sound output moves with it. While processing runs, "
+                + "it fades out, stays silent while it moves, and starts again."
     }
 
-    private func chooseOutput(_ uid: String?) throws {
-        guard let profiles else { return try engine.selectOutput(uid: uid) }
-        leavingGroup = try profiles.chooseOutput(uid)
+    private func chooseOutput(_ uid: String?) {
+        DashboardOutputChoice.choose(uid, engine: engine, profiles: profiles,
+                                     finished: { actionError = $0 }, leaveGroup: { leavingGroup = $0 })
     }
 
     private func perform(_ action: () throws -> Void) {
@@ -81,12 +83,21 @@ struct ProductionPlaybackControlsRow: View {
             }
             if let actionError {
                 Label(actionError, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("dashboard.outputError")
+            }
+            if let note = DashboardOutputChoice.correctionNote(engine: engine, profiles: profiles) {
+                Label(note, systemImage: "info.circle").foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("dashboard.correctionNote")
             }
         }
         .padding(DesignSpacing.m.pt)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("dashboard.playbackControls")
-        .leaveOutputGroupDialog($leavingGroup, profiles: profiles, error: $actionError)
+        .leaveOutputGroupDialog($leavingGroup, profiles: profiles, error: $actionError) {
+            engine.transport.macOutputHold?.notePick($0)
+        }
         .task(id: engine.selectedOutputDevice?.deviceID) {
             if FeatureFlags().isEnabled(.everyday) { rateModel.route = engine.userRateRoute }  // E30 S6: fades a playing change
             rateModel.bind(deviceID: engine.selectedOutputDevice?.deviceID)
@@ -190,14 +201,14 @@ struct ProductionPlaybackControlsRow: View {
                     .frame(width: 44, alignment: .leading)
                 Picker("Output device", selection: Binding(
                     get: { engine.routeConfiguration.selectedOutputUID },
-                    set: { uid in perform { try chooseOutput(uid) } }
+                    set: { uid in chooseOutput(uid) }
                 )) {
                     Text("No Output").tag(String?.none)
                     ForEach(engine.outputDevices) { device in Text(device.name).tag(Optional(device.uid)) }
                 }
                 .labelsHidden()
                 .fixedSize()
-                .disabled((engine.lifecycleState != .idle && !playsGroup) || followingMacOS)
+                .disabled(!DashboardOutputChoice.isEnabled(engine: engine, playsGroup: playsGroup, followingMacOS: followingMacOS))
                 .help(outputHelp)
                 Button { perform { try engine.refreshOutputDevices() } } label: {
                     Label("Refresh outputs", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
@@ -207,14 +218,21 @@ struct ProductionPlaybackControlsRow: View {
                 .disabled(engine.lifecycleState != .idle)
                 rateLabelled
             }
-            HStack(spacing: DesignSpacing.s.pt) {
+            if let message = engine.transport.macOutputHold?.message {
+                // A set width, so it wraps instead of widening the column (AGENTS.md section 13).
+                Text(message).font(DesignType.caption.font).foregroundStyle(.red)
+                    .frame(width: 380, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("dashboard.holdMessage")
+            }
+            HStack(alignment: .firstTextBaseline, spacing: DesignSpacing.s.pt) {
                 Text("Input").font(DesignType.caption.font.weight(.semibold)).foregroundStyle(.secondary)
                     .frame(width: 44, alignment: .leading)
-                // Display only (owner, 27 Dec 2026, E38 G100): it names the path in use; Settings switches it.
                 DashboardInputLine(model: inputPath)
+                    .disabled(engine.transport.outputSwitchInProgress)
                 Spacer(minLength: 0)
             }
-            .accessibilityElement(children: .combine)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("dashboard.input")
         }
     }
@@ -254,14 +272,42 @@ struct ProductionPlaybackControlsRow: View {
     }
 }
 
-/// E36 G57: the Input line's text, observing the input path model by itself.
+/// The Input picker (E36 S10), observing the input path model by itself (E36 G57). Where the driver path is not offered
+/// it is the plain line naming the path.
 struct DashboardInputLine: View {
     @ObservedObject var model: AudioInputPathModel
+
+    /// The same `select` the switch in Settings used.
+    var selection: Binding<AudioInputPath> {
+        Binding(get: { model.selectedPath }, set: { model.select($0) })
+    }
 
     var body: some View {
         let _ = ViewBodyProbe.tick("inputLine.body")
         let line = model.dashboardInput
-        Text(line.text).foregroundStyle(.secondary)
-            .help(line.help)
+        if model.offersDriverPath {
+            VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
+                Picker("Input path", selection: selection) {
+                    Text(DashboardInputPresentation(driverInUse: false).text).tag(AudioInputPath.processTap)
+                    Text(model.driverChoiceTitle).tag(AudioInputPath.virtualDriver)
+                        .selectionDisabled(!model.canChooseDriver)
+                }
+                .labelsHidden()
+                .fixedSize()
+                .help(line.help)
+                .accessibilityLabel("Input path")
+                .accessibilityIdentifier("dashboard.inputPicker")
+                if let caption = model.dashboardInputCaption {
+                    // A set width, so a long reason wraps instead of widening the column (AGENTS.md section 13).
+                    Text(caption).font(DesignType.caption.font).foregroundStyle(.secondary)
+                        .frame(width: 320, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("dashboard.inputCaption")
+                }
+            }
+        } else {
+            Text(line.text).foregroundStyle(.secondary)
+                .help(line.help)
+        }
     }
 }

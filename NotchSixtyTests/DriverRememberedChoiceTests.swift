@@ -39,7 +39,7 @@ final class DriverRememberedChoiceTests: XCTestCase {
             self.coordinator = coordinator
             model = AudioInputPathModel(probe: { coordinator.status }, downloadURL: nil, openURL: { _ in },
                                         coordinator: coordinator)
-            coordinator.recoverAfterCrash()
+            model.recoverAtLaunch()
             if monitoring { model.startMonitoring(everySeconds: 3600) }
         }
 
@@ -323,6 +323,60 @@ final class DriverRememberedChoiceTests: XCTestCase {
         XCTAssertFalse(run.engine.restartsSilent)
         XCTAssertEqual(run.engine.log, [])
         run.quit()
+    }
+
+    // MARK: E36 S10: the output changed while the app was closed
+
+    func testAnOutputChangedWhileClosedIsLeftAloneAndTheChoiceForgotten() async {
+        let mac = rememberedMac()
+        XCTAssertEqual(mac.choice.handedBackOutputUID, "dac.uid")
+        mac.output.current = "headphones.uid"
+        let run = Run(mac, running: false)
+        XCTAssertFalse(run.model.hasRememberedChoiceToApply)
+        XCTAssertEqual(run.model.waitingMessage, DriverInputCoordinator.movedWhileClosedMessage)
+        await run.launch(resumes: true)
+        assertNormalCapture(mac, run, keeps: false)
+        XCTAssertEqual(mac.output.current, "headphones.uid")
+        XCTAssertEqual(mac.output.log, [], "the Mac's output is not touched")
+        XCTAssertEqual(run.engine.log, ["start:tap"])
+        run.quit()
+        XCTAssertNil(mac.choice.handedBackOutputUID)
+    }
+
+    func testAnUnchangedOutputRestoresTheDriverAndTheHandBackIsReadOnce() async {
+        let mac = rememberedMac()
+        let run = Run(mac, running: false)
+        XCTAssertNil(mac.choice.handedBackOutputUID, "read once, so a later crash finds no record")
+        await run.launch(resumes: true)
+        XCTAssertEqual(run.model.selectedPath, .virtualDriver)
+        run.quit()
+        XCTAssertEqual(mac.choice.handedBackOutputUID, "dac.uid")
+    }
+
+    /// A crash, a force quit, or an update from a version that stored only the choice.
+    func testWithNoHandBackRecordTheDriverIsRestored() async {
+        let mac = rememberedMac()
+        mac.choice.handedBackOutputUID = nil
+        mac.output.current = "headphones.uid"
+        let run = Run(mac, running: false)
+        await run.launch(resumes: true)
+        XCTAssertEqual(run.model.selectedPath, .virtualDriver)
+        XCTAssertEqual(mac.output.current, virtual)
+        run.quit()
+    }
+
+    func testAnOldFormatStoreHasNoHandBackRecord() throws {
+        let name = "DriverRememberedChoiceTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(true, forKey: "e36.listensThroughDriver")
+        let store = UserDefaultsDriverChoiceStore(defaults: defaults)
+        XCTAssertTrue(store.listensThroughDriver)
+        XCTAssertNil(store.handedBackOutputUID)
+        store.handedBackOutputUID = "dac.uid"
+        XCTAssertEqual(UserDefaultsDriverChoiceStore(defaults: defaults).handedBackOutputUID, "dac.uid")
+        store.handedBackOutputUID = nil
+        XCTAssertNil(UserDefaultsDriverChoiceStore(defaults: defaults).handedBackOutputUID)
     }
 
     func testTheStoredChoiceSurvivesInItsOwnSuite() throws {

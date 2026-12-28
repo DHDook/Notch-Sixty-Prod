@@ -189,7 +189,7 @@ extension ProductProfileController {
         facts.devices = engine.outputDevices
         facts.liveANC = engine.activeQuietZoneRuntimeTarget.active
         facts.liveMIMO = engine.mimoGraphTreatment.isArmed
-        facts.changeRunning = engine.transport.setupChangeRunning
+        facts.changeRunning = engine.transport.setupChangeRunning || engine.transport.outputSwitchInProgress
         facts.legacyRoutingOn = engine.multiOutputRoutingConfiguration?.enabled == true
         facts.headphoneProfileOn = engine.headphoneDeviceProfileConfiguration?.enabled == true
         facts.takesLiveSpeakerTrims = engine.takesLiveSpeakerTrims(from: engine.outputDeviceProfileConfiguration)
@@ -340,6 +340,7 @@ extension ProductProfileController {
 
     private func requireSetupChangePossible() throws -> PlaybackSystemState {
         try engine.requireNoSetupChange()
+        if engine.transport.outputSwitchInProgress { throw SpeakerSetupRefusal.changeRunning }  // E36 S10
         // E30 G45: with processing stopped too, or the change is built for a rate the output is about to leave.
         if engine.recovery.userRateChangeInFlight { throw OutputSampleRateError.rateChanging }
         guard let stored = selectedSystemProfile?.state else { throw ProductProfileError.selectedSystemProfileRequired }

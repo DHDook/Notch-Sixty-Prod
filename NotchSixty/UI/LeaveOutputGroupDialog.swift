@@ -5,9 +5,10 @@ import SwiftUI
 extension View {
     /// Asks while `leave` holds a device. `error` gets the reason when the change is refused, or fails when playback starts again.
     func leaveOutputGroupDialog(
-        _ leave: Binding<OutputGroupLeave?>, profiles: ProductProfileController?, error: Binding<String?>
+        _ leave: Binding<OutputGroupLeave?>, profiles: ProductProfileController?, error: Binding<String?>,
+        chosen: @escaping (String) -> Void = { _ in }
     ) -> some View {
-        modifier(LeaveOutputGroupDialog(leave: leave, profiles: profiles, error: error))
+        modifier(LeaveOutputGroupDialog(leave: leave, profiles: profiles, error: error, chosen: chosen))
     }
 }
 
@@ -15,6 +16,8 @@ private struct LeaveOutputGroupDialog: ViewModifier {
     @Binding var leave: OutputGroupLeave?
     var profiles: ProductProfileController?
     @Binding var error: String?
+    /// E36 S10: the output was chosen; the Dashboard moves the Mac's output with it at the next start.
+    var chosen: (String) -> Void
 
     func body(content: Content) -> some View {
         if let profiles {
@@ -26,6 +29,7 @@ private struct LeaveOutputGroupDialog: ViewModifier {
                     Button("Leave the group", role: .destructive) {
                         do {
                             error = try profiles.leaveOutputGroup(playingOn: choice.deviceUID)
+                            chosen(choice.deviceUID)
                         } catch { self.error = error.localizedDescription }
                     }
                     Button("Cancel", role: .cancel) {}

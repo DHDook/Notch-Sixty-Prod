@@ -690,6 +690,22 @@ final class E39SetupChangePagesTests: XCTestCase {
 
     // MARK: Choosing an output (G45, Q15)
 
+    /// E36 S10: the protected order cannot leave a group, so while playing on the tap path the Dashboard refuses.
+    func testTheDashboardRefusesToLeaveAPlayingGroupOnTheTapPath() async throws {
+        try requireGraduated(.multiDAC)
+        let app = try await app(.activeGroup, playing: true)
+        app.engine.transport.macOutputHold = MacOutputHold(
+            engine: app.engine, output: InertSystemOutput(), makeTap: { InertHoldingTap() }, driver: nil,
+            followsMacOS: { false })
+        let before = app.setup
+        var said: String?
+        DashboardOutputChoice.choose("third", engine: app.engine, profiles: app.profiles,
+                                     finished: { said = $0 }, leaveGroup: { XCTAssertNil($0) })
+        XCTAssertEqual(said, DashboardOutputChoice.groupRefusal)
+        XCTAssertTrue(app.playing)
+        XCTAssertEqual(app.setup, before)
+    }
+
     func testChoosingAnOutputDuringAGroupAsksAndTheAnswerIsOneChange() async throws {
         try requireGraduated(.multiDAC)
         for start in [Start.activeGroup, .pairGroup, .arrangedGroup] {
@@ -703,6 +719,13 @@ final class E39SetupChangePagesTests: XCTestCase {
                 let question = try XCTUnwrap(try app.profiles.chooseOutput("third"))
                 XCTAssertEqual(question.title, "Leave the group and play on The third?")
                 XCTAssertEqual(app.setup, before, "nothing changes before the answer")
+                // E36 S10: the Dashboard's picker asks the same question, playing or not, and interrupts nothing.
+                var asked: OutputGroupLeave?
+                DashboardOutputChoice.choose("third", engine: app.engine, profiles: app.profiles,
+                                             finished: { XCTAssertNil($0) }, leaveGroup: { asked = $0 })
+                XCTAssertEqual(asked?.title, question.title)
+                XCTAssertEqual(app.playing, playing)
+                XCTAssertEqual(app.setup, before)
                 XCTAssertEqual(question.message.contains("subwoofer"), start == .arrangedGroup)
                 if start == .activeGroup {
                     // Q15: the new device has no crossover, so the tweeters would get everything.

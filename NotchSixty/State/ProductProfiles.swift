@@ -1793,6 +1793,8 @@ final class ProductProfileController: ObservableObject {
             return .notFound
         }
         if let refusal = setupChangeRefusal() { return .refused(refusal) }
+        // E36 S10: the output is being switched with other apps held silent; a system applied now would be built on it.
+        if engine.transport.outputSwitchInProgress { return .refused("An output switch is already in progress.") }
         if hardwareMappingRequirement(for: profile.id) != nil {
             // Safe-select the restored profile so the user can inspect/remap
             // it, but do not activate any imported hardware-domain state.

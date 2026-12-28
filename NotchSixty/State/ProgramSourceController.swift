@@ -124,7 +124,7 @@ final class ProgramSourceController: ObservableObject {
         }
     }
 
-    static let driverSourceNote = "Needs the driver: the fold runs only while the virtual driver is the audio input path (Settings). With the driver path off, the player or macOS folds as before."
+    static let driverSourceNote = "Needs the driver: the fold runs only while the virtual driver is the audio input path (the Input picker on the Dashboard). With the driver path off, the player or macOS folds as before."
 
     static let rebuildNote = "Changing the source, LFE or headroom restarts audio briefly and turns Quiet Zone off."
 

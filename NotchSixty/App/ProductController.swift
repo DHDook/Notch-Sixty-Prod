@@ -531,6 +531,9 @@ final class ProductController: @MainActor ObservableObject {
                 do { try await startProcessing(unlessStoppedSince: stops) } catch { profiles.reportRestartFailure(error) }
             }
         }
+        audioEngine.transport.macOutputHold = MacOutputHold.production(  // E36 S10
+            engine: audioEngine, driver: audioInputPath.coordinator,
+            followsMacOS: { [weak self] in self?.outputFollow.isFollowing == true })
         audioEngine.transport.setupChangeStart = { [weak self] stops in
             try await self?.startProcessing(unlessStoppedSince: stops)
         }
@@ -573,7 +576,7 @@ final class ProductController: @MainActor ObservableObject {
         hardwareAcceptance.prepareForUse()
         outputFollow.reconcile()
         if FeatureFlags().isEnabled(.virtualDriver) {
-            audioInputPath.coordinator?.recoverAfterCrash()
+            audioInputPath.recoverAtLaunch()
             audioInputPath.startMonitoring()
         }
     }
@@ -692,6 +695,7 @@ final class ProductController: @MainActor ObservableObject {
             throw error
         }
         if asked == audioEngine.transport.userStops { profiles.systemVolumeSwitchStarted() }
+        await audioEngine.transport.macOutputHold?.processingStarted()  // E36 S10: a pick made while stopped
     }
 
     /// `silentWhileOff` (E38 I6 fix): start the session silent while processing stays off (the coordinator only). A
@@ -926,6 +930,7 @@ final class ProductController: @MainActor ObservableObject {
         processingOffSilence?.shutdownForTermination()
         audioEngine.shutdownForTermination()
         audioInputPath.coordinator?.shutdownForTermination()
+        audioEngine.transport.macOutputHold?.shutdown()  // E36 S10: after the sessions are gone
         audioInputPath.stopMonitoring()
         recovery.markCleanTermination()
     }

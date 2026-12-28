@@ -1,0 +1,581 @@
+import CoreAudio
+import XCTest
+@testable import NotchSixty
+
+/// E36 S10 (G59): on the tap path the Dashboard's picker moves the Mac's output too, behind a holding tap. The production
+/// engine, product start path and profile controller run; the Mac's default output and the holding tap are fakes, so no
+/// test changes this Mac's output or creates a tap. Control plane only, so these run once, not per rate.
+@MainActor
+final class MacOutputHoldTests: XCTestCase {
+    private typealias Fakes = DriverInputCoordinatorTests
+    private var harness: DashboardPickerTests!
+
+    override func setUp() async throws {
+        harness = DashboardPickerTests()
+        try await harness.setUp()
+    }
+
+    override func tearDown() async throws {
+        try await harness.tearDown()
+        harness = nil
+    }
+
+    private final class Tap: HoldingTap {
+        var startsOK = true
+        var runs = true
+        var isOpen = false
+        var made = 0
+        var onStart: (() -> Void)?
+        var onClose: (() -> Void)?
+        private var count = 0
+        var runCount: Int {
+            if isOpen && runs { count += 1 }
+            return count
+        }
+        func start() -> Bool {
+            made += 1
+            onStart?()
+            isOpen = startsOK
+            return startsOK
+        }
+        func close() {
+            guard isOpen else { return }
+            onClose?()
+            isOpen = false
+        }
+    }
+
+    private struct Refused: LocalizedError { var errorDescription: String? { "failsafe refused" } }
+
+    @MainActor private final class Rig {
+        let app: DashboardPickerTests.App
+        let product: ProductController
+        let output = Fakes.FakeOutput()
+        let tap = Tap()
+        var hold: MacOutputHold!
+        /// What the next hold made is; the first tap unless a test replaces it.
+        var nextTap: Tap?
+        var log: [String] = []
+        var followsMacOS = false
+        var failStartOn: Set<String> = []
+        var neverRuns: Set<String> = []
+        /// Runs inside a start, before it.
+        var duringStart: (() async -> Void)?
+        var engine: AudioIOEngine { app.engine }
+        /// The product starts only a route on the selected output, so the routing follows the pick as a profile would.
+        func route(to uid: String) throws {
+            try engine.replaceSpeakerRoutingConfiguration(XCTUnwrap(SpeakerRoutingTemplate.mainsPlusSub.build(
+                mains: [.init(lane: 0, name: "Left", endpoints: [.init(deviceUID: uid, channelIndex: 0)]),
+                        .init(lane: 1, name: "Right", endpoints: [.init(deviceUID: uid, channelIndex: 1)])],
+                crossoverHz: [])))
+        }
+        init(app: DashboardPickerTests.App, product: ProductController) {
+            self.app = app
+            self.product = product
+        }
+    }
+
+    private func rig(playing: Bool = true) throws -> Rig {
+        let app = playing ? try harness.playing(active: false) : try harness.make()
+        let rig = Rig(app: app, product: harness.product(app))
+        rig.output.current = "dac"
+        var timing = MacOutputHold.Timing()
+        timing.firstCallback = .milliseconds(100)
+        timing.moveConfirmed = .milliseconds(100)
+        timing.running = .milliseconds(100)
+        timing.appsFollow = .zero
+        timing.alive = .milliseconds(50)
+        timing.keptCheck = .milliseconds(20)
+        rig.hold = MacOutputHold(
+            engine: app.engine, output: rig.output, makeTap: { rig.nextTap ?? rig.tap }, driver: nil,
+            followsMacOS: { rig.followsMacOS }, timing: timing)
+        app.engine.transport.macOutputHold = rig.hold
+        rig.tap.onStart = { [unowned rig] in
+            XCTAssertEqual(rig.engine.lifecycleState, .running, "other apps are silenced before our session stops")
+            rig.log.append("hold")
+        }
+        rig.tap.onClose = { [unowned rig] in rig.log.append("release") }
+        rig.output.onSet = { [unowned rig] uid in
+            rig.log.append("mac:\(uid)")
+            if playing {
+                XCTAssertTrue(rig.tap.isOpen, "the Mac's output only moves behind the hold")
+                XCTAssertEqual(rig.engine.lifecycleState, .idle)
+            }
+        }
+        let start = app.engine.transport.setupChangeStart
+        app.engine.transport.setupChangeStart = { [unowned rig] stops in
+            let uid = rig.engine.selectedOutputDevice?.uid ?? "none"
+            rig.log.append("start:\(uid)")
+            await rig.duringStart?()
+            if rig.failStartOn.contains(uid) { throw Refused() }
+            if rig.neverRuns.contains(uid) { return }
+            try rig.route(to: uid)
+            try await start?(stops)
+        }
+        return rig
+    }
+
+    private func choose(_ uid: String, _ rig: Rig) async -> String? { await harness.choose(uid, rig.app) }
+
+    private func assertBack(_ rig: Rig, _ error: String?, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(error?.contains("Back on the previous output") == true, error ?? "no error", file: file, line: line)
+        XCTAssertEqual(rig.engine.routeConfiguration.selectedOutputUID, "dac", file: file, line: line)
+        XCTAssertEqual(rig.output.current, "dac", file: file, line: line)
+        XCTAssertEqual(rig.engine.lifecycleState, .running, file: file, line: line)
+        XCTAssertFalse(rig.tap.isOpen, "no hold left behind", file: file, line: line)
+        XCTAssertNil(rig.hold.message, file: file, line: line)
+    }
+
+    private func assertKept(_ rig: Rig, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(rig.tap.isOpen, "nothing raw is let out", file: file, line: line)
+        XCTAssertEqual(rig.hold.message, MacOutputHold.keptMessage, file: file, line: line)
+        XCTAssertNotEqual(rig.engine.lifecycleState, .running, file: file, line: line)
+    }
+
+    // MARK: The order
+
+    func testAPickWhilePlayingHoldsStopsMovesStartsAndReleasesInThatOrder() async throws {
+        let rig = try rig()
+        rig.tap.onClose = { [unowned rig] in
+            XCTAssertEqual(rig.engine.lifecycleState, .running, "the hold closes last")
+            rig.log.append("release")
+        }
+        let error = await choose("other", rig)
+        XCTAssertNil(error)
+        XCTAssertEqual(rig.log, ["hold", "mac:other", "start:other", "release"])
+        XCTAssertEqual(rig.output.current, "other")
+        XCTAssertFalse(rig.tap.isOpen)
+        XCTAssertNil(rig.hold.message)
+    }
+
+    // MARK: Failures
+
+    func testAHoldThatCannotBeMadeOrNeverRunsChangesNothing() async throws {
+        for startsOK in [false, true] {
+            let rig = try rig()
+            rig.tap.startsOK = startsOK
+            rig.tap.runs = false
+            let error = await choose("other", rig)
+            XCTAssertNotNil(error)
+            XCTAssertEqual(rig.engine.routeConfiguration.selectedOutputUID, "dac")
+            XCTAssertEqual(rig.engine.lifecycleState, .running)
+            XCTAssertEqual(rig.output.log, [])
+            XCTAssertFalse(rig.tap.isOpen)
+        }
+    }
+
+    func testANewOutputThatWillNotStartPutsTheMacAndTheSessionBack() async throws {
+        let rig = try rig()
+        rig.failStartOn = ["other"]
+        let error = await choose("other", rig)
+        XCTAssertTrue(error?.contains("failsafe refused") == true, error ?? "no error")
+        assertBack(rig, error)
+        XCTAssertEqual(rig.log, ["hold", "mac:other", "start:other", "mac:dac", "start:dac", "release"])
+    }
+
+    func testAStartThatNeverReachesRunningGoesBack() async throws {
+        let rig = try rig()
+        rig.neverRuns = ["other"]
+        assertBack(rig, await choose("other", rig))
+    }
+
+    func testAMoveMacOSRefusesGoesBack() async throws {
+        let rig = try rig()
+        rig.output.refuseSet = true
+        let error = await choose("other", rig)
+        XCTAssertTrue(error?.contains("did not move") == true, error ?? "no error")
+        assertBack(rig, error)
+        XCTAssertEqual(rig.log, ["hold", "mac:other", "start:dac", "release"])
+    }
+
+    func testAMoveMacOSNeverConfirmsGoesBack() async throws {
+        let rig = try rig()
+        rig.output.ignoreSet = true
+        let error = await choose("other", rig)
+        XCTAssertTrue(error?.contains("did not move") == true, error ?? "no error")
+        assertBack(rig, error)
+        XCTAssertEqual(rig.output.log, ["set:other", "set:dac"], "the late move is replaced by the old output")
+    }
+
+    /// The new output fails and macOS then refuses the way back.
+    private func kept() async throws -> Rig {
+        let rig = try rig()
+        rig.failStartOn = ["other"]
+        rig.duringStart = { [unowned rig] in rig.output.refuseSet = true }
+        let error = await choose("other", rig)
+        XCTAssertTrue(error?.contains("would not move the sound output back") == true, error ?? "no error")
+        assertKept(rig)
+        rig.duringStart = nil
+        rig.output.refuseSet = false
+        rig.failStartOn = []
+        try rig.route(to: XCTUnwrap(rig.engine.routeConfiguration.selectedOutputUID))
+        return rig
+    }
+
+    func testWhenTheWayBackFailsTheMacStaysSilentUntilStartIsPressed() async throws {
+        let rig = try await kept()
+        try await rig.product.startProcessing()
+        XCTAssertEqual(rig.engine.lifecycleState, .running)
+        XCTAssertEqual(rig.engine.routeConfiguration.selectedOutputUID, rig.output.current)
+        XCTAssertFalse(rig.tap.isOpen)
+        XCTAssertNil(rig.hold.message)
+    }
+
+    func testStopNoOutputAndQuitEachReleaseAKeptMac() async throws {
+        let stopped = try await kept()
+        stopped.engine.stop()
+        XCTAssertFalse(stopped.tap.isOpen)
+        XCTAssertNil(stopped.hold.message)
+
+        let cleared = try await kept()
+        let error = await withCheckedContinuation { continuation in
+            DashboardOutputChoice.choose(nil, engine: cleared.engine, profiles: cleared.app.profiles,
+                                         finished: { continuation.resume(returning: $0) }, leaveGroup: { _ in })
+        }
+        XCTAssertNil(error)
+        XCTAssertFalse(cleared.tap.isOpen)
+        XCTAssertNil(cleared.engine.routeConfiguration.selectedOutputUID)
+
+        let quit = try await kept()
+        quit.product.shutdownForTermination()
+        XCTAssertFalse(quit.tap.isOpen)
+    }
+
+    func testAnotherPickFromAKeptMacReusesTheOneHold() async throws {
+        let rig = try await kept()
+        let error = await choose("dac", rig)
+        XCTAssertNil(error)
+        XCTAssertEqual(rig.tap.made, 1)
+        XCTAssertFalse(rig.tap.isOpen)
+        XCTAssertEqual(rig.output.current, "dac")
+        XCTAssertEqual(rig.engine.lifecycleState, .running)
+    }
+
+    func testWhenNeitherOutputStartsTheMacStaysSilent() async throws {
+        let rig = try rig()
+        rig.failStartOn = ["dac", "other"]
+        let error = await choose("other", rig)
+        XCTAssertTrue(error?.contains("would not start either") == true, error ?? "no error")
+        assertKept(rig)
+        XCTAssertEqual(rig.output.current, "dac")
+    }
+
+    // MARK: Interruptions
+
+    func testASecondPickDuringASwitchIsRefusedAndMakesNoSecondHold() async throws {
+        let rig = try rig()
+        var second: String?
+        rig.duringStart = { [unowned rig] in
+            rig.duringStart = nil
+            second = await self.choose("dac", rig)
+        }
+        let first = await choose("other", rig)
+        XCTAssertNil(first)
+        XCTAssertNotNil(second)
+        XCTAssertEqual(rig.tap.made, 1)
+        XCTAssertFalse(rig.tap.isOpen)
+        XCTAssertEqual(rig.output.current, "other")
+    }
+
+    func testStopDuringASwitchStartsNothingAndReleasesTheHold() async throws {
+        let rig = try rig()
+        rig.output.onSet = { [unowned rig] _ in rig.engine.stop() }
+        // Stop ends the switch: nothing is started and nothing goes back.
+        let error = await choose("other", rig)
+        XCTAssertNil(error)
+        XCTAssertEqual(rig.engine.lifecycleState, .idle)
+        XCTAssertFalse(rig.tap.isOpen)
+        XCTAssertEqual(rig.log, ["hold", "release"], "no start after Stop")
+    }
+
+    func testQuitDuringASwitchStartsNothingAndReleasesTheHold() async throws {
+        let rig = try rig()
+        rig.output.onSet = { [unowned rig] _ in rig.product.shutdownForTermination() }
+        _ = await choose("other", rig)
+        XCTAssertFalse(rig.tap.isOpen)
+        XCTAssertFalse(rig.log.contains { $0.hasPrefix("start:") })
+    }
+
+    // MARK: A pick while stopped
+
+    func testAPickWhileStoppedMovesTheMacOnlyAfterTheNextStart() async throws {
+        let rig = try rig(playing: false)
+        rig.output.onSet = { [unowned rig] uid in
+            XCTAssertEqual(rig.engine.lifecycleState, .running, "the new output's session is up first")
+            rig.log.append("mac:\(uid)")
+        }
+        let error = await choose("other", rig)
+        XCTAssertNil(error)
+        XCTAssertEqual(rig.output.log, [])
+        try rig.route(to: "other")
+        try await rig.product.startProcessing()
+        XCTAssertEqual(rig.engine.lifecycleState, .running, rig.engine.lastErrorDescription ?? "")
+        XCTAssertEqual(rig.output.log, ["set:other"])
+        XCTAssertEqual(rig.tap.made, 0)
+    }
+
+    func testAPendingMoveIsDroppedWhenTheUserChangedTheMacsOutputThemself() async throws {
+        let rig = try rig()
+        rig.engine.stop()
+        rig.output.onSet = nil
+        _ = await choose("other", rig)
+        rig.output.current = "hdmi"
+        try rig.route(to: "other")
+        try rig.engine.start()
+        await rig.hold.processingStarted()
+        XCTAssertEqual(rig.output.log, [])
+    }
+
+    // MARK: Releasing only when it is safe
+
+    func testStartFromAKeptMacMovesItToTheSessionBeforeReleasing() async throws {
+        let rig = try await kept()
+        rig.output.current = "hdmi"
+        rig.output.log = []
+        rig.log = []
+        rig.output.onSet = { [unowned rig] uid in
+            XCTAssertTrue(rig.tap.isOpen)
+            rig.log.append("mac:\(uid)")
+        }
+        try await rig.product.startProcessing()
+        let selected = try XCTUnwrap(rig.engine.routeConfiguration.selectedOutputUID)
+        XCTAssertEqual(rig.log, ["mac:\(selected)", "release"])
+        XCTAssertFalse(rig.tap.isOpen)
+    }
+
+    func testStartFromAKeptMacStaysSilentWhileTheMacCannotBeMoved() async throws {
+        let rig = try await kept()
+        rig.output.current = "hdmi"
+        rig.output.refuseSet = true
+        rig.output.onSet = { [unowned rig] _ in XCTAssertTrue(rig.tap.isOpen) }
+        try await rig.product.startProcessing()
+        XCTAssertTrue(rig.tap.isOpen)
+        XCTAssertEqual(rig.hold.message, MacOutputHold.keptMessage)
+    }
+
+    func testASelectionChangedDuringTheStartIsNotReleasedAsIfItHadWorked() async throws {
+        let rig = try rig()
+        let start = rig.engine.transport.setupChangeStart
+        rig.engine.transport.setupChangeStart = { [unowned rig] stops in
+            let first = rig.log.filter { $0.hasPrefix("start:") }.isEmpty
+            try await start?(stops)
+            guard first else { return }
+            rig.engine.stop(cause: .reconfiguration)
+            try rig.engine.selectOutput(uid: "dac")
+            try rig.route(to: "dac")
+            try rig.engine.start()
+        }
+        let error = await choose("other", rig)
+        XCTAssertTrue(error?.contains("changed while it was being switched") == true, error ?? "no error")
+        assertBack(rig, error)
+    }
+
+    func testAReaderThatStoppedIsReplacedWhileTheMacIsKeptSilent() async throws {
+        let rig = try await kept()
+        let next = Tap()
+        rig.nextTap = next
+        rig.tap.runs = false
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(next.isOpen)
+        XCTAssertFalse(rig.tap.isOpen)
+        XCTAssertEqual(rig.hold.message, MacOutputHold.keptMessage)
+        next.runs = false
+        next.startsOK = false
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(rig.hold.message, MacOutputHold.lostMessage)
+        rig.engine.stop()
+        XCTAssertFalse(next.isOpen)
+    }
+
+    func testAnEngineStartFromAKeptMacReleasesToo() async throws {
+        let rig = try await kept()
+        try rig.engine.start()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(rig.tap.isOpen)
+        XCTAssertNil(rig.hold.message)
+    }
+
+    func testAnAnnouncementDuringOurOwnMoveKeepsTheDriverChoice() {
+        let rig = Fakes.Rig()
+        rig.output.refuseSet = true
+        rig.coordinator.switchTo(.virtualDriver)
+        rig.coordinator.appWillMoveOutput(to: "speakers")
+        rig.output.current = "speakers"
+        rig.coordinator.defaultOutputChanged()
+        rig.coordinator.appMovedOutput(to: "speakers")
+        XCTAssertEqual(rig.coordinator.path, .virtualDriver)
+    }
+
+    func testAWaitingDriverIsNotEngagedWhileTheOutputIsBeingSwitched() {
+        let rig = Fakes.Rig()
+        rig.output.refuseSet = true
+        rig.coordinator.switchTo(.virtualDriver)
+        rig.output.refuseSet = false
+        rig.output.log = []
+        rig.coordinator.appIsSwitchingOutput = { true }
+        rig.coordinator.reconcile()
+        XCTAssertEqual(rig.output.log, [])
+        rig.coordinator.appIsSwitchingOutput = { false }
+        rig.coordinator.reconcile()
+        XCTAssertEqual(rig.output.log, ["set:\(N60_VD_DEVICE_UID)"])
+    }
+
+    func testAFailedPickPutsTheMacBackEvenWhenItWasNotOnThePreviousOutput() async throws {
+        let rig = try rig()
+        rig.output.current = "hdmi"
+        rig.failStartOn = ["other"]
+        let error = await choose("other", rig)
+        XCTAssertTrue(error?.contains("Back on the previous output") == true, error ?? "no error")
+        XCTAssertEqual(rig.output.current, "hdmi")
+        XCTAssertEqual(rig.engine.lifecycleState, .running)
+        XCTAssertFalse(rig.tap.isOpen)
+    }
+
+    func testNoPlaybackSystemIsAppliedWhileTheOutputIsBeingSwitched() async throws {
+        let rig = try rig()
+        let id = try XCTUnwrap(rig.app.profiles.selectedSystemProfileID)
+        var refused = false
+        rig.duringStart = { [unowned rig] in
+            if case .refused = rig.app.profiles.selectSystemProfile(id) { refused = true }
+            XCTAssertTrue(rig.app.profiles.setupFacts.changeRunning)
+        }
+        let error = await choose("other", rig)
+        XCTAssertNil(error)
+        XCTAssertTrue(refused)
+    }
+
+    func testAPickTheMacAlreadyPlaysWorksAfterAnEarlierStoppedPickWasStarted() async throws {
+        let rig = try rig(playing: false)
+        rig.output.onSet = nil
+        let first = await choose("other", rig)
+        XCTAssertNil(first)
+        try rig.route(to: "other")
+        try await rig.product.startProcessing()
+        XCTAssertEqual(rig.output.current, "other")
+        rig.output.current = "dac"  // moved in System Settings
+        let error = await choose("dac", rig)
+        XCTAssertNil(error)
+        XCTAssertEqual(rig.engine.lifecycleState, .running)
+        XCTAssertFalse(rig.tap.isOpen)
+    }
+
+    func testStopWhileAKeptStartMovesTheMacLeavesNoHold() async throws {
+        let rig = try await kept()
+        rig.output.current = "hdmi"
+        rig.output.onSet = { [unowned rig] _ in rig.engine.stop() }
+        try await rig.product.startProcessing()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertFalse(rig.tap.isOpen)
+        XCTAssertFalse(rig.hold.isKeeping)
+    }
+
+    func testStopWhileADeadReaderIsBeingReplacedLeavesNoHold() async throws {
+        let rig = try await kept()
+        let next = Tap()
+        next.runs = false
+        rig.nextTap = next
+        rig.tap.runs = false
+        for _ in 0..<200 where !next.isOpen { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(next.isOpen)
+        rig.engine.stop()
+        next.runs = true
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertFalse(next.isOpen)
+        XCTAssertFalse(rig.tap.isOpen)
+    }
+
+    func testClearingAFailedStartToStartAgainKeepsTheMacSilent() async throws {
+        let rig = try await kept()
+        try rig.route(to: "dac")  // not the selected output, so the start fails
+        XCTAssertThrowsError(try rig.engine.start())
+        XCTAssertEqual(rig.engine.lifecycleState, .failed)
+        rig.engine.stop()  // what every Start control does first from `failed`
+        XCTAssertTrue(rig.tap.isOpen)
+        XCTAssertTrue(rig.hold.isKeeping)
+    }
+
+    func testTheStopControlReleasesAKeptMacFromAFailedStartToo() async throws {
+        let rig = try await kept()
+        try rig.route(to: "dac")
+        XCTAssertThrowsError(try rig.engine.start())
+        rig.engine.switchProcessingOff()
+        XCTAssertFalse(rig.tap.isOpen)
+        XCTAssertNil(rig.hold.message)
+    }
+
+    func testAPickRefusedFromAKeptMacStaysKept() async throws {
+        let rig = try await kept()
+        let next = Tap()
+        next.startsOK = false
+        rig.nextTap = next
+        rig.tap.runs = false
+        let error = await choose("dac", rig)
+        XCTAssertNotNil(error)
+        XCTAssertTrue(rig.hold.isKeeping)
+        XCTAssertNotNil(rig.hold.message)
+        rig.engine.stop()
+        XCTAssertFalse(rig.tap.isOpen)
+    }
+
+    // MARK: When the Mac's output is left alone
+
+    func testFollowMacOSAFoldSourceAndAnOutputAlreadyThereMoveNothing() async throws {
+        let rig = try rig(playing: false)
+        rig.output.onSet = nil
+        try rig.engine.selectOutput(uid: "other")
+        rig.followsMacOS = true
+        _ = await rig.hold.move(to: "other")
+        rig.followsMacOS = false
+        rig.output.current = "other"
+        _ = await rig.hold.move(to: "other")
+        rig.output.current = "hdmi"
+        let plan = ProgramFoldDownPlan(layout: .fiveOne, foldDown: ProgramFoldDown(programSourceDeviceUID: "dac"))
+        try rig.engine.applyProgramFoldDown(XCTUnwrap(plan))
+        _ = await rig.hold.move(to: "other")
+        XCTAssertEqual(rig.output.log, [])
+    }
+
+    func testWithTheDriverOnOnlyTheOutputItHandsBackToChanges() {
+        let rig = Fakes.Rig()
+        rig.coordinator.switchTo(.virtualDriver)
+        XCTAssertEqual(rig.output.current, N60_VD_DEVICE_UID)
+        rig.output.log = []
+        rig.coordinator.userPickedOutput("speakers")
+        XCTAssertEqual(rig.output.log, [])
+        rig.coordinator.switchTo(.processTap)
+        XCTAssertEqual(rig.output.current, "speakers")
+    }
+
+    func testOurOwnMoveWhileTheDriverWaitsIsNotTheUsersChange() {
+        let rig = Fakes.Rig()
+        rig.output.refuseSet = true
+        rig.coordinator.switchTo(.virtualDriver)
+        rig.output.current = "speakers"
+        rig.coordinator.appMovedOutput(to: "speakers")
+        rig.coordinator.defaultOutputChanged()
+        XCTAssertEqual(rig.coordinator.path, .virtualDriver, "the driver choice is kept")
+        rig.output.current = "hdmi"
+        rig.coordinator.defaultOutputChanged()
+        XCTAssertEqual(rig.coordinator.path, .processTap, "the user's own change still turns it off")
+    }
+
+    // MARK: The holding tap
+
+    func testTheHoldingTapIsOneGlobalMutingTapAndAFailedOneLeavesNothing() throws {
+        let description = CoreAudioHoldingTap.tapSpec(excluding: 7).makeDescription()
+        XCTAssertTrue(description.isPrivate)
+        XCTAssertTrue(description.isExclusive, "everything but the processes listed")
+        XCTAssertEqual(description.processes, [7])
+        XCTAssertNil(description.deviceUID)
+        XCTAssertEqual(description.muteBehavior, .mutedWhenTapped)
+
+        let hal = CaptureSourceTests.FakeHAL()
+        hal.aggregateStatus = -1
+        let tap = CoreAudioHoldingTap(store: hal)
+        XCTAssertFalse(tap.start())
+        XCTAssertEqual(hal.calls, ["createTap", "createAggregate", "destroyTap 101"])
+        XCTAssertEqual(tap.runCount, 0)
+        tap.close()
+        XCTAssertEqual(hal.calls.count, 3)
+    }
+}

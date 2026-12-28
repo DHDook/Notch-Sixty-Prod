@@ -221,7 +221,7 @@ enum ProductionUserGuideCatalog {
                     "daily-controls",
                     "Daily controls",
                     [
-                        "Use the Dashboard for output selection, processing start/stop, software master volume, mute and Global Bypass. The summary cards report the current state of the major processing families without requiring you to open each editor.",
+                        "Use the Dashboard for output and input selection, processing start/stop, software master volume, mute and Global Bypass. The Output picker chooses where you hear sound, and your Mac's own sound output moves with it (not while Follow macOS output is on, while the virtual driver is on, or with a separate programme source device). It works while audio plays: other apps are silenced, it fades out, moves and starts again on the new output, and goes back to the previous one, saying why, if the new one cannot start. If it cannot get back either, your Mac is kept silent until you press Start, choose No Output or quit. Picked while stopped, the Mac's output moves at the next Start. Correction stays with the Playback System, so check it after moving between speakers and headphones, and turn the volume down first. With the optional virtual audio driver installed, the Input picker switches between normal capture and the driver. The summary cards report the current state of the major processing families without requiring you to open each editor.",
                         "The signature VU meters use RMS level referenced so that 0 VU corresponds to −18 dBFS. They are a monitoring aid, not a loudness standard or a substitute for true-peak protection."
                     ]
                 )

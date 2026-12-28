@@ -42,7 +42,7 @@ struct AudioInputPathPresentation: Equatable {
             actions = [.openDownloadPage, .recheck]
         case .installed(let version):
             headline = "Driver installed (protocol \(version))"
-            detail = "Ready. Switch below to send other apps' audio through the driver instead of the default capture path."
+            detail = "Ready. Choose it in the Dashboard's Input picker to send other apps' audio through the driver instead of the default capture path."
             actions = version < currentVersion ? [.openDownloadPage, .recheck] : [.recheck]
         case .needsUpdate(let version):
             headline = "Driver needs an update (protocol \(version))"
@@ -68,6 +68,8 @@ struct AudioInputPathPresentation: Equatable {
     static let supportedLayoutsNote =
         "The driver carries stereo, 5.1, 7.1, 5.1.4 and 7.1.4 programs. 3.1, 5.1.2 and 9.1.6 are not supported on the driver path; use the default capture path for them."
 
+    static let switchLocationNote = "Turn the driver on or off with the Input picker on the Dashboard."
+
     static let crashWarning =
         "If Notch Sixty stops unexpectedly while the driver path is on, macOS goes back to a real output within a few seconds and plays it unprocessed. With active speakers (no passive crossover) that can be very loud or unbalanced, so turn the volume down before using the driver path."
 
@@ -82,7 +84,7 @@ struct AudioInputPathPresentation: Equatable {
     static let downloadUnavailable = "The download page is not published yet."
 }
 
-/// E36 G57: the Dashboard's display-only Input line (E38 G100: no picker there; Settings has the switch).
+/// E36 G57: the path the Dashboard names as in use; the text of the Input picker's choices (E36 S10).
 struct DashboardInputPresentation: Equatable {
     let text: String
     let help: String
@@ -145,6 +147,23 @@ final class AudioInputPathModel: ObservableObject {
         return true
     }
     var dashboardInput: DashboardInputPresentation { DashboardInputPresentation(driverInUse: driverInUse) }
+    /// E36 S10: the Dashboard offers the choice only while the path is watched; false leaves it the plain line.
+    var offersDriverPath: Bool { coordinator != nil && isMonitoring }
+    /// The driver can be chosen, or already is (so it can be shown, and the tap chosen instead).
+    var canChooseDriver: Bool { status.isUsable || selectedPath == .virtualDriver }
+    /// A chosen driver that is not carrying the audio says so, so the picker never names a path that is not in use.
+    var driverChoiceTitle: String {
+        selectedPath == .virtualDriver && !driverInUse
+            ? "Virtual audio driver (waiting, using process tap)" : DashboardInputPresentation(driverInUse: true).text
+    }
+    /// Why the choice is waiting, or why the driver cannot be chosen.
+    var dashboardInputCaption: String? {
+        if let waitingMessage { return waitingMessage }
+        if selectedPath == .processTap, let reason = presentation.switchUnavailableReason {
+            return "Virtual audio driver not available. \(reason); see Settings."
+        }
+        return nil
+    }
     /// Every driver-only feature with its availability and "Needs the driver" note (E36 S6a; one registry).
     var unlocks: [DriverUnlockPresentation] { DriverUnlockRegistry.presentation(path: selectedPath, status: status) }
 
@@ -229,6 +248,14 @@ final class AudioInputPathModel: ObservableObject {
         !launchChoiceSettled && monitorTask != nil && selectedPath == .processTap && coordinator?.remembersDriver == true
     }
 
+    /// Launch, before anything starts: recovers from a crash and drops a remembered driver choice whose output was changed
+    /// while the app was closed (E36 S10).
+    func recoverAtLaunch() {
+        guard let coordinator else { return }
+        coordinator.recoverAfterCrash()
+        publish(coordinator)
+    }
+
     /// Launch: takes the remembered driver path before `start` (what launch starts anyway), so processing never starts on
     /// the tap first. `start` is given true when the path was taken. The driver stays the Mac's output only if a session
     /// then runs; otherwise, and when `blocker` or the driver refuses, the app is on normal capture with a message, the
@@ -266,10 +293,12 @@ final class AudioInputPathModel: ObservableObject {
     }
 
     private var monitorTask: Task<Void, Never>?
+    @Published private(set) var isMonitoring = false
 
     /// Re-checks the driver every two seconds, so a driver that vanishes or returns is noticed without opening Settings.
     func startMonitoring(everySeconds interval: Double = 2) {
         guard monitorTask == nil else { return }
+        isMonitoring = true
         outputObserver?.start { [weak self] in
             Task { @MainActor [weak self] in self?.defaultOutputChanged() }
         }
@@ -285,6 +314,7 @@ final class AudioInputPathModel: ObservableObject {
         outputObserver?.stop()
         monitorTask?.cancel()
         monitorTask = nil
+        isMonitoring = false
     }
 
     /// Production wiring (E36 S5): real Core Audio status, system output and persisted previous-output record.
