@@ -29,6 +29,7 @@ final class DriverSessionWiringTests: XCTestCase {
     final class FakeEngine: InputSwitchEngine {
         var running = true
         var failed = false
+        var refusalLeavesIdle = false
         var startError: Error?
         var opener: (() throws -> Void)?
         var log: [String] = []
@@ -38,11 +39,13 @@ final class DriverSessionWiringTests: XCTestCase {
         var isFailedForInputSwitch: Bool { failed }
         func stopForInputSwitch() { log.append("stop"); running = false; failed = false }
         /// The user's Stop (any path that ends in `AudioIOEngine.stop`).
+        var notes: [String] = []
+        func noteInputSwitch(_ message: String) { notes.append(message) }
         func userStop() { log.append("userStop"); running = false; failed = false }
         func startForInputSwitch() throws {
             if failed { stopForInputSwitch() }
             log.append("start:\(selection.current == nil ? "tap" : "driver")")
-            do { try opener?() } catch { failed = true; throw error }
+            do { try opener?() } catch { failed = !refusalLeavesIdle; throw error }
             if let startError { failed = true; throw startError }
             running = true
         }
@@ -196,6 +199,49 @@ final class DriverSessionWiringTests: XCTestCase {
         XCTAssertEqual(coordinator.path, .processTap)
     }
 
+    /// Output moved away: back to the tap through the real switcher; a processing-off session stays off.
+    func testMovingTheOutputAwayNeverStartsAStoppedEngine() {
+        for stopped in [false, true] {
+            let selection = DriverCaptureSelection(), plug = DriverPlug()
+            let engine = FakeEngine(selection: selection)
+            let switcher = DriverEngineSwitcher(selection: selection, request: { [plug] in
+                DriverCaptureSelection.Request(plugIn: 77, appGroupID: Self.group, access: plug)
+            })
+            switcher.attach(engine)
+            let lease = DriverLeaseWriter(access: plug, scheduler: VirtualDeviceDriverTests.ManualScheduler(), sessionToken: 3)
+            let output = DriverInputCoordinatorTests.FakeOutput()
+            let coordinator = DriverInputCoordinator(
+                driver: DriverStatusModel(discovery: DriverDiscovery(access: plug), lease: lease),
+                output: output, store: DriverInputCoordinatorTests.FakeStore(), hooks: switcher.hooks)
+            coordinator.switchTo(.virtualDriver)
+            if stopped { engine.userStop() }
+            engine.log.removeAll()
+            output.current = "other.uid"
+            coordinator.defaultOutputChanged()
+            XCTAssertEqual(engine.log, stopped ? [] : ["stop", "start:tap"])
+            XCTAssertEqual(engine.notes, [DriverInputCoordinator.outputChangedMessage])
+            XCTAssertNil(selection.current)
+            XCTAssertEqual(output.current, "other.uid")
+            withExtendedLifetime(switcher) {}
+        }
+    }
+
+    /// The ring start was refused with the engine still idle: switching back must still start the tap session.
+    func testSwitchingBackAfterARefusedIdleStartStartsTheTapSession() {
+        let (coordinator, engine, _, _, _) = makeSwitch()
+        struct Refused: Error {}
+        var refuse = true
+        engine.opener = { if refuse { throw Refused() } }
+        engine.refusalLeavesIdle = true
+        coordinator.switchTo(.virtualDriver)
+        XCTAssertFalse(engine.running)
+        refuse = false
+        engine.log.removeAll()
+        coordinator.switchTo(.processTap)
+        XCTAssertEqual(engine.log, ["start:tap"])
+        XCTAssertTrue(engine.running)
+    }
+
     func testStoppedEngineIsNotStartedBySwitching() {
         let (coordinator, engine, selection, _, _) = makeSwitch()
         engine.running = false
@@ -226,7 +272,8 @@ final class DriverSessionWiringTests: XCTestCase {
         coordinator.switchTo(.virtualDriver)
         XCTAssertEqual(coordinator.lifecycle.state, .waitingForInputDevice)
         XCTAssertNil(selection.current)
-        XCTAssertEqual(engine.log, ["stop"], "stopped for the fade, not restarted on a tap")
+        XCTAssertEqual(engine.log, [], "the running tap session is left alone")
+        XCTAssertTrue(engine.running)
     }
 
     // MARK: S7 gaps G21 and G22

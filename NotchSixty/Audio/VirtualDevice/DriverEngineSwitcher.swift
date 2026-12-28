@@ -12,6 +12,7 @@ protocol InputSwitchEngine: AnyObject {
     var isFailedForInputSwitch: Bool { get }
     func stopForInputSwitch()
     func startForInputSwitch() throws
+    func noteInputSwitch(_ message: String)
 }
 
 @MainActor
@@ -25,6 +26,7 @@ extension AudioIOEngine: InputSwitchEngine {
         stop()
     }
     var isFailedForInputSwitch: Bool { lifecycleState == .failed }
+    func noteInputSwitch(_ message: String) { setLastError(message) }
     func startForInputSwitch() throws {
         // `start` does nothing from the failed state, so a retry after a failed start clears it first.
         if lifecycleState == .failed { stop() }
@@ -65,14 +67,24 @@ final class DriverEngineSwitcher {
             fadeOut: { [weak self] in self?.fadeOut() },
             applySource: { [weak self] path in self?.apply(path) },
             fadeIn: {},
-            applyFailure: { [weak self] in self?.failure })
+            applyFailure: { [weak self] in self?.failure },
+            preflight: { [weak self] in
+                guard let self, request() == nil else { return nil }
+                return Self.notReadyMessage
+            },
+            announce: { [weak self] message in self?.engine?.noteInputSwitch(message) })
     }
+
+    static let notReadyMessage = "The virtual audio driver is not ready (no app group or driver object)."
 
     private func fadeOut() {
         guard let engine else { return }
-        wasRunning = engine.isRunningForInputSwitch
+        // A restart still owed (refused while idle, or left `failed` with no Stop since) counts as running: otherwise a
+        // switch back would start no tap session and the output would return to the DAC unmuted.
+        let owed = retry == .afterFade || (retry == .afterFailedStart && engine.isFailedForInputSwitch)
+        wasRunning = engine.isRunningForInputSwitch || owed
         retry = .none
-        if wasRunning { engine.stopForInputSwitch() }
+        if engine.isRunningForInputSwitch { engine.stopForInputSwitch() }
     }
 
     private func apply(_ path: AudioInputPath) {
@@ -82,7 +94,7 @@ final class DriverEngineSwitcher {
         case .virtualDriver:
             guard var built = request() else {
                 selection.set(nil)
-                failure = "The virtual audio driver is not ready (no app group or driver object)."
+                failure = Self.notReadyMessage
                 if wasRunning { retry = .afterFade }
                 return
             }

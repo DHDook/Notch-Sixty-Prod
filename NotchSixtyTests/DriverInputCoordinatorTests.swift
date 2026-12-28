@@ -11,12 +11,17 @@ final class DriverInputCoordinatorTests: XCTestCase {
     final class FakeOutput: SystemOutputControlling {
         var current: String? = "dac.uid"
         var log: [String] = []
+        /// Shares the hooks' event list, so a test sees the order of output moves and engine steps.
+        var events: LogBox?
         var refuseSet = false
         var absent: Set<String> = []
+        var virtualDevicePresent = true
+        func isDevicePresent(uid: String) -> Bool { uid != N60_VD_DEVICE_UID || virtualDevicePresent }
         func defaultOutputUID() -> String? { current }
         func setDefaultOutput(uid: String) -> Bool {
             log.append("set:\(uid)")
-            guard !refuseSet, !absent.contains(uid) else { return false }
+            events?.events.append("set:\(uid)")
+            guard !refuseSet, !absent.contains(uid), isDevicePresent(uid: uid) else { return false }
             current = uid
             return true
         }
@@ -170,5 +175,290 @@ final class DriverInputCoordinatorTests: XCTestCase {
         XCTAssertEqual(model.selectedPath, .processTap)
         XCTAssertEqual(output.current, "dac.uid")
         XCTAssertNil(model.waitingMessage)
+    }
+
+    // MARK: Never an unmuted gap (the DAC may only be the default output while the tap session mutes it)
+
+    /// Hooks with settable failures, sharing one event list with the output.
+    private final class Rig {
+        let plug = Plug(), output = FakeOutput(), store = FakeStore(), log = LogBox()
+        var preflightFailure: String?
+        var startFailure: String?
+        var notes: [String] = []
+        private(set) var coordinator: DriverInputCoordinator!
+        let lease: DriverLeaseWriter
+
+        @MainActor
+        init() {
+            output.events = log
+            lease = DriverLeaseWriter(access: plug, scheduler: VirtualDeviceDriverTests.ManualScheduler(), sessionToken: 3)
+            let driver = DriverStatusModel(discovery: DriverDiscovery(access: plug), lease: lease)
+            var failure: String?
+            let hooks = InputSwitchHooks(
+                fadeOut: { [log] in log.events.append("fadeOut") },
+                applySource: { [log, unowned self] in
+                    log.events.append("source:\($0.rawValue)")
+                    failure = startFailure
+                },
+                fadeIn: { [log] in log.events.append("fadeIn") },
+                applyFailure: { failure },
+                preflight: { [unowned self] in preflightFailure },
+                announce: { [unowned self] in notes.append($0) })
+            coordinator = DriverInputCoordinator(driver: driver, output: output, store: store, hooks: hooks)
+        }
+
+        /// The driver path, running, with the lists emptied.
+        @MainActor
+        func engage() {
+            coordinator.switchTo(.virtualDriver)
+            log.events.removeAll()
+            output.log.removeAll()
+        }
+    }
+
+    private let virtual = N60_VD_DEVICE_UID
+
+    func testTheOutputMovesBeforeTheTapSessionStopsAndReturnsOnlyAfterItStarts() {
+        let rig = Rig()
+        rig.coordinator.switchTo(.virtualDriver)
+        XCTAssertEqual(rig.log.events, ["set:\(virtual)", "fadeOut", "source:virtualDriver", "fadeIn"])
+        rig.log.events.removeAll()
+        rig.coordinator.switchTo(.processTap)
+        XCTAssertEqual(rig.log.events, ["fadeOut", "source:processTap", "fadeIn", "set:dac.uid"])
+        XCTAssertFalse(rig.lease.isActive)
+    }
+
+    func testADriverThatCannotBeEngagedLeavesTheTapSessionRunning() {
+        let failures: [(String, (Rig) -> Void)] = [
+            ("lease refused", { $0.plug.leaseWriteStatus = kAudioHardwareUnspecifiedError }),
+            ("driver missing", { $0.plug.installed = false }),
+            ("source not ready", { $0.preflightFailure = "Not ready." }),
+            ("output refused", { $0.output.refuseSet = true }),
+        ]
+        for (name, arrange) in failures {
+            let rig = Rig()
+            arrange(rig)
+            XCTAssertEqual(rig.coordinator.switchTo(.virtualDriver), .virtualDriver, "\(name): the choice stands")
+            rig.coordinator.reconcile()
+            XCTAssertEqual(rig.coordinator.lifecycle.state, .waitingForInputDevice, name)
+            XCTAssertFalse(rig.log.events.contains { $0 == "fadeOut" || $0.hasPrefix("source:") }, "\(name): \(rig.log.events)")
+            XCTAssertEqual(rig.output.current, "dac.uid", name)
+            XCTAssertNil(rig.store.previousOutputUID, name)
+            XCTAssertFalse(rig.lease.isActive, name)
+            XCTAssertNotNil(rig.coordinator.statusMessage, name)
+
+            // Turning the switch off again touches neither the engine nor the output.
+            rig.log.events.removeAll()
+            rig.coordinator.switchTo(.processTap)
+            XCTAssertTrue(rig.log.events.isEmpty, "\(name): \(rig.log.events)")
+            XCTAssertNil(rig.coordinator.statusMessage, name)
+        }
+    }
+
+    func testTheDriverEngagesLaterAndOnlyThenStopsTheTapSession() {
+        let rig = Rig()
+        rig.output.refuseSet = true
+        rig.coordinator.switchTo(.virtualDriver)
+        rig.log.events.removeAll()
+        rig.output.refuseSet = false
+        rig.coordinator.reconcile()
+        XCTAssertEqual(rig.log.events, ["set:\(virtual)", "fadeOut", "source:virtualDriver", "fadeIn"])
+        XCTAssertEqual(rig.coordinator.lifecycle.state, .running)
+    }
+
+    func testARingSessionThatFailsToStartKeepsOtherAppsOnTheSilentVirtualDevice() {
+        let rig = Rig()
+        rig.startFailure = "no ring"
+        rig.coordinator.switchTo(.virtualDriver)
+        XCTAssertEqual(rig.coordinator.lifecycle.state, .waitingForInputDevice)
+        XCTAssertEqual(rig.output.current, virtual)
+        XCTAssertTrue(rig.lease.isActive)
+    }
+
+    func testATapSessionThatFailsToStartKeepsTheOutputOnTheVirtualDeviceUntilItDoes() {
+        let rig = Rig()
+        rig.engage()
+        rig.startFailure = "no permission"
+        XCTAssertEqual(rig.coordinator.switchTo(.processTap), .processTap)
+        XCTAssertEqual(rig.coordinator.lifecycle.state, .waitingForInputDevice)
+        XCTAssertEqual(rig.output.current, virtual, "other apps stay silent rather than direct to the DAC")
+        XCTAssertTrue(rig.lease.isActive)
+        XCTAssertTrue(rig.coordinator.statusMessage?.contains("no permission") == true)
+
+        rig.coordinator.reconcile()
+        XCTAssertEqual(rig.output.current, virtual)
+        rig.coordinator.recoverAfterCrash()
+        XCTAssertEqual(rig.output.current, virtual, "not a crashed run's leftover")
+
+        rig.startFailure = nil
+        rig.coordinator.reconcile()
+        XCTAssertEqual(rig.output.current, "dac.uid")
+        XCTAssertFalse(rig.lease.isActive)
+        XCTAssertNil(rig.store.previousOutputUID)
+        XCTAssertNil(rig.coordinator.statusMessage)
+        XCTAssertEqual(rig.coordinator.lifecycle.state, .running)
+        rig.log.events.removeAll()
+        rig.coordinator.reconcile()
+        XCTAssertTrue(rig.log.events.isEmpty, "nothing left to retry")
+    }
+
+    func testQuitWhileTheTapSessionIsStillPendingRestoresTheOutput() {
+        let rig = Rig()
+        rig.engage()
+        rig.startFailure = "no permission"
+        rig.coordinator.switchTo(.processTap)
+        rig.coordinator.shutdownForTermination()
+        XCTAssertEqual(rig.output.current, "dac.uid")
+        XCTAssertFalse(rig.lease.isActive)
+    }
+
+    func testBackToTheDriverFromAPendingTapSessionDoesNotFadeAgain() {
+        let rig = Rig()
+        rig.engage()
+        rig.startFailure = "no permission"
+        rig.coordinator.switchTo(.processTap)
+        rig.startFailure = nil
+        rig.log.events.removeAll()
+        rig.coordinator.switchTo(.virtualDriver)
+        XCTAssertEqual(rig.log.events, ["source:virtualDriver", "fadeIn"], "the switcher keeps its pending retry")
+        XCTAssertEqual(rig.coordinator.lifecycle.state, .running)
+        XCTAssertEqual(rig.store.previousOutputUID, "dac.uid")
+    }
+
+    // MARK: The output moved away by the user or macOS (owner ruling, 27 Dec 2026)
+
+    func testMovingTheOutputAwayTurnsTheDriverOffAndLeavesThePickedOutputAlone() {
+        for picked in ["dac.uid", "headphones.uid"] {
+            for viaListener in [true, false] {
+                let rig = Rig()
+                rig.engage()
+                rig.output.current = picked
+                if viaListener { rig.coordinator.defaultOutputChanged() } else { rig.coordinator.reconcile() }
+                XCTAssertEqual(rig.coordinator.path, .processTap, picked)
+                XCTAssertEqual(rig.output.current, picked)
+                XCTAssertTrue(rig.output.log.isEmpty, "never sets an output: \(rig.output.log)")
+                XCTAssertNil(rig.store.previousOutputUID)
+                XCTAssertFalse(rig.lease.isActive)
+                XCTAssertEqual(rig.log.events, ["fadeOut", "source:processTap", "fadeIn"])
+                XCTAssertEqual(rig.coordinator.statusMessage, DriverInputCoordinator.outputChangedMessage)
+                XCTAssertEqual(rig.notes, [DriverInputCoordinator.outputChangedMessage])
+                XCTAssertEqual(rig.coordinator.lifecycle.state, .running)
+                rig.coordinator.reconcile()
+                rig.coordinator.defaultOutputChanged()
+                XCTAssertEqual(rig.coordinator.path, .processTap, "it never takes the output back")
+                XCTAssertEqual(rig.output.current, picked)
+            }
+        }
+    }
+
+    func testAnUnreadableOutputAndTheAppsOwnChangesDoNotTurnTheDriverOff() {
+        let rig = Rig()
+        rig.coordinator.switchTo(.virtualDriver)
+        rig.coordinator.defaultOutputChanged()
+        XCTAssertEqual(rig.coordinator.path, .virtualDriver, "its own takeover")
+        rig.output.current = nil
+        rig.coordinator.defaultOutputChanged()
+        rig.coordinator.reconcile()
+        XCTAssertEqual(rig.coordinator.path, .virtualDriver, "unreadable is not a change")
+        rig.output.current = virtual
+        rig.coordinator.switchTo(.processTap)
+        rig.coordinator.defaultOutputChanged()
+        XCTAssertNil(rig.coordinator.statusMessage, "its own restore")
+        rig.coordinator.switchTo(.virtualDriver)
+        rig.coordinator.defaultOutputChanged()
+        XCTAssertEqual(rig.coordinator.path, .virtualDriver)
+        XCTAssertTrue(rig.notes.isEmpty)
+    }
+
+    func testAVanishedVirtualDeviceWaitsRatherThanCountingAsTheUsersChange() {
+        for driverGone in [true, false] {
+            let rig = Rig()
+            rig.engage()
+            if driverGone { rig.plug.installed = false }
+            rig.output.virtualDevicePresent = false
+            rig.output.current = "dac.uid"
+            rig.coordinator.defaultOutputChanged()
+            rig.coordinator.reconcile()
+            XCTAssertEqual(rig.coordinator.path, .virtualDriver, "driverGone \(driverGone)")
+            XCTAssertEqual(rig.coordinator.lifecycle.state, .waitingForInputDevice)
+            XCTAssertTrue(rig.notes.isEmpty)
+
+            rig.plug.installed = true
+            rig.output.virtualDevicePresent = true
+            rig.coordinator.reconcile()
+            XCTAssertEqual(rig.coordinator.lifecycle.state, .running)
+            XCTAssertEqual(rig.output.current, virtual)
+        }
+    }
+
+    func testADeviceBackBeforeTheNextPollIsStillNotTheUsersChange() {
+        let rig = Rig()
+        rig.engage()
+        rig.output.virtualDevicePresent = false
+        rig.output.current = "dac.uid"
+        rig.coordinator.defaultOutputChanged()
+        XCTAssertEqual(rig.coordinator.lifecycle.state, .waitingForInputDevice)
+        rig.output.virtualDevicePresent = true
+        rig.coordinator.reconcile()
+        XCTAssertEqual(rig.coordinator.path, .virtualDriver)
+        XCTAssertEqual(rig.coordinator.lifecycle.state, .running)
+        XCTAssertEqual(rig.output.current, virtual)
+        XCTAssertTrue(rig.notes.isEmpty)
+    }
+
+    func testAnOutputMovedWhileTheRingSessionIsFailingAlsoTurnsTheDriverOff() {
+        let rig = Rig()
+        rig.startFailure = "no ring"
+        rig.coordinator.switchTo(.virtualDriver)
+        rig.output.current = "dac.uid"
+        rig.startFailure = nil
+        rig.coordinator.reconcile()
+        XCTAssertEqual(rig.coordinator.path, .processTap)
+        XCTAssertEqual(rig.output.current, "dac.uid")
+        XCTAssertFalse(rig.lease.isActive)
+    }
+
+    func testTheModelShowsTheDriverOffAfterTheOutputChanged() {
+        let rig = Rig()
+        let coordinator: DriverInputCoordinator = rig.coordinator
+        let model = AudioInputPathModel(probe: { coordinator.status }, downloadURL: nil, openURL: { _ in }, coordinator: coordinator)
+        var activity = 0
+        model.onPathActivity = { activity += 1 }
+        model.select(.virtualDriver)
+        activity = 0
+        rig.output.current = "dac.uid"
+        model.defaultOutputChanged()
+        XCTAssertEqual(model.selectedPath, .processTap)
+        XCTAssertEqual(model.waitingMessage, DriverInputCoordinator.outputChangedMessage)
+        XCTAssertEqual(activity, 1)
+    }
+
+    // MARK: Opening the menu bar panel or a window reruns `prepareForUse`
+
+    func testPreparingAgainWithTheDriverPathOnLeavesTheOutputOnTheVirtualDevice() throws {
+        try requireGraduated(.virtualDriver)
+        let rig = Rig()
+        let coordinator: DriverInputCoordinator = rig.coordinator
+        let model = AudioInputPathModel(probe: { coordinator.status }, downloadURL: nil, openURL: { _ in }, coordinator: coordinator)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            model.stopMonitoring()
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let product = ProductController(audioEngine: AudioIOEngine(deviceCatalog: NoDevices()),
+                                        storageDirectory: folder, audioInputPath: model)
+        product.prepareForUse()
+        model.select(.virtualDriver)
+        XCTAssertEqual(rig.output.current, virtual)
+
+        product.prepareForUse()
+        product.prepareForUse()
+        XCTAssertEqual(rig.output.current, virtual, "other apps must not be sent back to the DAC")
+        XCTAssertEqual(rig.store.previousOutputUID, "dac.uid")
+        XCTAssertEqual(model.selectedPath, .virtualDriver)
+    }
+
+    private final class NoDevices: OutputDeviceCataloging {
+        func outputDevices() throws -> [AudioOutputDevice] { [] }
     }
 }
