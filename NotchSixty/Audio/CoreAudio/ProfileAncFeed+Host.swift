@@ -29,6 +29,29 @@ extension ProfileAncFeed {
 
     func releaseLease() { N60AncLaneFeedReleaseLease(pointer) }
 
+    // MARK: Binding
+
+    /// Registers this feed as `host`'s EXTERNAL processor, with its quiescence query (E23: a disarmed feed with nothing
+    /// to do lets the graph idle), and has the host keep it alive until the graph is retired. Control thread, IO stopped,
+    /// once per graph. False when the core refuses; the host then holds nothing.
+    func bind(to host: UnifiedGraphHost) -> Bool {
+        guard let raw = host.rawGraph.map({ OpaquePointer($0) }) else { return false }
+        let process = unsafeBitCast(
+            N60AncLaneFeedProcess as @convention(c) (
+                UnsafeMutableRawPointer?, UnsafePointer<UnsafePointer<Float>>, UnsafePointer<UnsafeMutablePointer<Float>>,
+                UInt32, UInt32
+            ) -> Int32,
+            to: n60_external_process_fn.self)
+        guard n60_graph_set_external_processor(raw, process, UnsafeMutableRawPointer(pointer), channels) == N60_STATUS_OK
+        else { return false }
+        guard n60_graph_set_external_quiescence(raw, N60AncLaneFeedQuiescent) == N60_STATUS_OK else {
+            _ = n60_graph_set_external_processor(raw, nil, nil, 0)
+            return false
+        }
+        host.retainedResource = self
+        return true
+    }
+
     // MARK: Feed-forward filter
 
     func setFeedForwardWeights(left: [Float], right: [Float]) -> Bool {

@@ -9,6 +9,7 @@
 //  6. Programme and spare channels pass through untouched; a wrong channel count is refused and counted.
 //  7. The live feed-forward path plays only while armed with a lease, and consumes the reference ring.
 //  8. The realtime call allocates nothing.
+//  9. E23 G126: the quiescence query the graph's idle path asks.
 #include <atomic>
 #include <cmath>
 #include <limits>
@@ -205,8 +206,109 @@ static void directStereoTests() {
     }
 }
 
+// E23 G126: N60AncLaneFeedQuiescent is 1 only when the process call would add nothing, record nothing and count nothing.
+static int quiet(Rig &r) { return N60AncLaneFeedQuiescent(r.feed); }
+
+static void quiescenceTests() {
+    for (double rate : kRates) {
+        const uint64_t leaseLong = static_cast<uint64_t>(rate * 600.0);
+        const auto fade = static_cast<uint64_t>(rate * 0.1);
+        CHECK(N60AncLaneFeedQuiescent(nullptr) == 0, "a null feed is not quiescent");
+        {
+            Rig r;  // the tonal snapshot is enabled here
+            CHECK(rigInit(r, rate, true, false, 0.02), "rig at %.0f", rate);
+            CHECK(!quiet(r), "a published snapshot not yet adopted at %.0f", rate);
+            block(r);
+            CHECK(!quiet(r), "an enabled snapshot (telemetry) at %.0f", rate);
+            N60ActiveQuietZoneSnapshot off = N60ActiveQuietZoneSnapshotMakeBypassed();
+            N60AncLaneFeedSetTonalSnapshot(r.feed, &off);
+            CHECK(!quiet(r), "a fresh bypassed snapshot at %.0f", rate);
+            block(r);
+            CHECK(quiet(r), "disarmed, bypassed, nothing pending at %.0f", rate);
+
+            N60AncLaneFeedArm(r.feed);
+            CHECK(!quiet(r), "armed at %.0f", rate);
+            N60AncLaneFeedDisarm(r.feed);
+            CHECK(quiet(r), "disarmed again, the gain never left zero at %.0f", rate);
+
+            N60AncLaneFeedRenewLease(r.feed, leaseLong);
+            CHECK(!quiet(r), "a live lease, before any block at %.0f", rate);
+            block(r);
+            CHECK(!quiet(r), "a live lease at %.0f", rate);
+            N60AncLaneFeedReleaseLease(r.feed);
+            block(r);
+            CHECK(quiet(r), "lease released at %.0f", rate);
+
+            const N60AncLaneFeedTap taps[] = {N60AncLaneFeedTapAmbient, N60AncLaneFeedTapQuietZone,
+                                              N60AncLaneFeedTapSpeakerDrive};
+            for (N60AncLaneFeedTap tap : taps) {
+                N60AncLaneFeedSetTapDemand(r.feed, tap, true);
+                CHECK(!quiet(r), "tap %d demanded at %.0f", static_cast<int>(tap), rate);
+                N60AncLaneFeedSetTapDemand(r.feed, tap, false);
+                CHECK(quiet(r), "tap %d released at %.0f", static_cast<int>(tap), rate);
+            }
+
+            CHECK(N60AncLaneFeedSetInnerProcessor(r.feed, innerScaleHalf, nullptr), "inner at %.0f", rate);
+            CHECK(!quiet(r), "a hosted rack at %.0f", rate);
+            N60AncLaneFeedSetInnerProcessor(r.feed, nullptr, nullptr);
+            CHECK(quiet(r), "rack removed at %.0f", rate);
+            N60AncLaneFeedDestroy(r.feed);
+        }
+        {
+            Rig r;  // the fade: disarmed is not enough until the gain is exactly zero
+            CHECK(rigInit(r, rate, true, false, 0.02), "rig at %.0f", rate);
+            N60AncLaneFeedArm(r.feed);
+            N60AncLaneFeedRenewLease(r.feed, leaseLong);
+            runFrames(r, fade);
+            CHECK(sourcePeak(r) > 0.0, "playing at %.0f", rate);
+            N60ActiveQuietZoneSnapshot off = N60ActiveQuietZoneSnapshotMakeBypassed();
+            N60AncLaneFeedSetTonalSnapshot(r.feed, &off);
+            N60AncLaneFeedDisarm(r.feed);
+            N60AncLaneFeedReleaseLease(r.feed);
+            CHECK(!quiet(r), "disarmed with the fade still up at %.0f", rate);
+            runFrames(r, fade);
+            CHECK(quiet(r), "faded out at %.0f", rate);
+            N60AncLaneFeedDestroy(r.feed);
+        }
+        {
+            Rig r;  // an expired lease holds it until a block has seen it end
+            CHECK(rigInit(r, rate, false, false, 0.02), "rig at %.0f", rate);
+            N60AncLaneFeedRenewLease(r.feed, 1);
+            CHECK(!quiet(r), "a one-frame lease at %.0f", rate);
+            block(r);
+            block(r);
+            CHECK(quiet(r), "the expired lease was seen at %.0f", rate);
+            N60AncLaneFeedDestroy(r.feed);
+        }
+        {
+            Rig r;  // feed-forward: armed, or reference not yet consumed
+            CHECK(rigInit(r, rate, false, true, 0.02), "rig at %.0f", rate);
+            float w[8] = {-0.5f, 0, 0, 0, 0, 0, 0, 0}, z[8] = {};
+            CHECK(N60AncLaneFeedSetFeedForwardWeights(r.feed, w, z, 1u), "weights at %.0f", rate);
+            block(r);
+            CHECK(quiet(r), "attached but not armed at %.0f", rate);
+            float chunk[kBlock] = {};
+            N60AncLaneFeedPushReference(r.feed, N60AncLaneFeedReferenceOutputIndex(r.feed), chunk, kBlock);
+            CHECK(!quiet(r), "reference waiting at %.0f", rate);
+            runFrames(r, 2u * kBlock);
+            CHECK(quiet(r), "reference consumed at %.0f", rate);
+            N60AncLaneFeedPushReference(r.feed, N60AncLaneFeedReferenceOutputIndex(r.feed), chunk, kBlock);
+            CHECK(N60AncLaneFeedFeedForwardArm(r.feed, 0.010, 0.005) == N60FeedForwardLiveArmOK, "ff arm at %.0f", rate);
+            CHECK(!quiet(r), "feed-forward arm requested at %.0f", rate);
+            block(r);
+            CHECK(!quiet(r), "feed-forward armed at %.0f", rate);
+            N60AncLaneFeedFeedForwardDisarm(r.feed);
+            for (int i = 0; i < 4; ++i) block(r);
+            runFrames(r, fade);
+            CHECK(quiet(r), "feed-forward disarmed and faded at %.0f", rate);
+            N60AncLaneFeedDestroy(r.feed);
+        }
+    }
+}
+
 int main() {
     directStereoTests();
+    quiescenceTests();
     for (double rate : kRates) {
         const uint64_t leaseLong = static_cast<uint64_t>(rate * 600.0);
 

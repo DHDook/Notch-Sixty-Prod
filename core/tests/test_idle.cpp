@@ -858,6 +858,82 @@ void nanAndAllocAt(double rate) {
     check(st.idle == 1, "silent block keeps idle", rate, st.idle);
 }
 
+// ---- 4b. a bound host processor and the howl guard (E23 G126, ABI v76) --------------------------------------
+
+struct Host {
+    int quiet = 1;
+    uint32_t calls = 0;
+};
+int passProcessor(void *context, const float *const *in, float *const *out, uint32_t channels, uint32_t frames) {
+    ++static_cast<Host *>(context)->calls;
+    for (uint32_t c = 0; c < channels; ++c) {
+        if (out[c] != in[c]) std::memmove(out[c], in[c], frames * sizeof(float));
+    }
+    return 1;
+}
+int hostQuiet(void *context) { return static_cast<Host *>(context)->quiet; }
+
+std::vector<float> guardParams(float errorLane, float referenceLane) {
+    std::vector<float> g(28, -100.0f);
+    const float head[12] = {errorLane, referenceLane, 6, 3, 6, 6, 3, 0.9f, -60, 0.005f, 0, 0};
+    std::copy(head, head + 12, g.begin());
+    return g;
+}
+
+void hostedAt(double rate) {
+    const uint32_t blocks = static_cast<uint32_t>(1.5 * rate / kBlock) + 40;
+    // The guard over an anti-noise lane alone does not block; one that listens to a microphone or reference lane does.
+    const float inputs[3][2] = {{-1, -1}, {0, -1}, {-1, 0}};
+    for (const auto &in : inputs) {
+        Built b;
+        b.begin(rate, 2);
+        b.add(N60_STAGE_SANITISE, 1, {});
+        b.add(N60_STAGE_ANC_GUARD, 700, guardParams(in[0], in[1]), 0, 1);
+        Rig r;
+        check(r.build(b.finish(), true), "build guard graph", rate);
+        if (r.g == nullptr) return;
+        const n60_idle_status st = runSilence(r, blocks);
+        if (in[0] < 0 && in[1] < 0) {
+            check(st.idle == 1 && st.blockers == 0, "a guard on the anti-noise lane alone idles", rate, st.idle, st.blockers);
+        } else {
+            check(st.idle == 0 && (st.blockers & N60_IDLE_BLOCK_ANC) != 0, "a listening guard blocks idle", rate, st.idle, st.blockers);
+        }
+    }
+    const TwinResult guard = twinCase("howl guard", rate, [](Built &b) { b.add(N60_STAGE_ANC_GUARD, 700, guardParams(-1, -1), 0, 1); });
+    check(guard.idled && guard.worst <= kResume, "the guard resumes like a twin that never idled", rate, guard.idled, guard.worst);
+
+    // A bound processor blocks unless it registered a quiescence query that says yes.
+    Built b;
+    b.begin(rate, 2);
+    b.add(N60_STAGE_SANITISE, 1, {});
+    b.add(N60_STAGE_EXTERNAL, 730, {1}, 0x3);
+    Rig r;
+    check(r.build(b.finish(), true), "build external graph", rate);
+    if (r.g == nullptr) return;
+    Host host;
+    check(n60_graph_set_external_quiescence(r.g, hostQuiet) != N60_STATUS_OK, "a query needs a processor", rate);
+    check(n60_graph_set_external_processor(r.g, passProcessor, &host, 2) == N60_STATUS_OK, "register", rate);
+    n60_idle_status st = runSilence(r, blocks);
+    check(st.idle == 0 && (st.blockers & N60_IDLE_BLOCK_EXTERNAL) != 0, "no query: blocked", rate, st.idle, st.blockers);
+    check(n60_graph_set_external_quiescence(r.g, hostQuiet) == N60_STATUS_OK, "register query", rate);
+    st = runSilence(r, blocks);
+    check(st.idle == 1 && st.blockers == 0, "a quiescent processor idles", rate, st.idle, st.blockers);
+    const uint32_t calls = host.calls;
+    st = runSilence(r, 8);
+    check(host.calls == calls, "idle blocks do not call the processor", rate, host.calls, calls);
+    host.quiet = 0;
+    st = r.step(0.0f);
+    check(st.idle == 0 && (st.blockers & N60_IDLE_BLOCK_EXTERNAL) != 0 && host.calls == calls + 1,
+          "work to do wakes the graph and is called in the same block", rate, st.idle, host.calls - calls);
+    host.quiet = 1;
+    st = runSilence(r, blocks);
+    check(st.idle == 1, "idle again", rate, st.idle);
+    check(n60_graph_set_external_processor(r.g, passProcessor, &host, 2) == N60_STATUS_OK, "register again", rate);
+    st = r.step(0.0f);
+    check(st.idle == 0 && (st.blockers & N60_IDLE_BLOCK_EXTERNAL) != 0, "a new registration drops the old query", rate, st.idle, st.blockers);
+    n60_graph_set_external_processor(r.g, nullptr, nullptr, 0);
+}
+
 }  // namespace
 
 // ---- E14 S4 (G8): the upmix keeps running while idle ----------------------------------------------------------
@@ -1024,6 +1100,7 @@ int main() {
         fullChainAt(rate);
         wakeAt(rate);
         blockersAt(rate);
+        hostedAt(rate);
         nanAndAllocAt(rate);
         kindsAt(rate);
         cascadeAt(rate);

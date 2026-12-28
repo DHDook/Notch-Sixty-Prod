@@ -325,6 +325,25 @@ uint32_t multibandTail(const SnapHeader *h, const StageRec &r) {
 // FRAC_DELAY: ring of 8192 frames and a Thiran all-pass of order at most 3.
 constexpr double kFracDelayFrames = 8192.0 + 4096.0;
 
+// A bound host processor blocks idle unless it registered a quiescence query that says yes (ABI v76). Asked on every silent
+// block, idle ones included, so a processor that has work again is called again by that block.
+bool externalIdleBlocked(const ExternalSlot *x) N60_RT_NONBLOCKING {
+    if (x == nullptr || x->fn.load(std::memory_order_acquire) == nullptr) return false;
+    const n60_external_quiescent_fn query = x->quiescent.load(std::memory_order_acquire);
+    if (query == nullptr) return true;
+    N60_RT_TRUST_BEGIN  // the callback obeys the realtime rules by contract (graph.h)
+    return query(x->context) == 0;
+    N60_RT_TRUST_END
+}
+
+// Guard params [0] and [1] are its error and reference lanes; -1 (both, for a host-fed pair) leaves only the anti-noise lane,
+// which is exact zero whenever the graph may idle.
+bool guardIdleBlocked(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING {
+    if (r.kind != N60_STAGE_ANC_GUARD) return false;
+    const float *p = paramsOf(h, r);
+    return r.paramCount < 2 || p[0] >= 0.0f || p[1] >= 0.0f;
+}
+
 }  // namespace
 
 IdleClass idleClassOf(uint32_t kind) N60_RT_NONBLOCKING {
@@ -341,11 +360,13 @@ IdleClass idleClassOf(uint32_t kind) N60_RT_NONBLOCKING {
         // E38 S18: the HPR dynamics restore is the same: its STFT grids are not shift-invariant, so it keeps running, and its tail
         // (latency, look-ahead and two stage-A frames) holds entry until its output is exact zero.
         case N60_STAGE_DYN_RESTORE_HPR:
+        // The howl guard keeps running: its histories, ramps and counters then match a graph that never idles. A guard that
+        // listens to a microphone or a reference lane still refuses idle (guardIdleBlocked).
+        case N60_STAGE_ANC_GUARD:
         case N60_STAGE_UPMIX: return IdleClass::Keep;
         case N60_STAGE_GENERATOR:  // PROBE_FEED runs as the generator
         case N60_STAGE_ANC_INJECT:
         case N60_STAGE_ANC_CAPTURE:
-        case N60_STAGE_ANC_GUARD:
         case N60_STAGE_MIMO:
         case N60_STAGE_MIMO_ROUTED:
         case N60_STAGE_EXTERNAL: return IdleClass::Blocker;
@@ -515,6 +536,7 @@ uint32_t idleBlockers(const SnapHeader *h) N60_RT_NONBLOCKING {
     for (uint32_t i = 0; i < h->stageCount; ++i) {
         const StageRec &r = table[i];
         if (protectionIdleBlocked(h, r)) bits |= N60_IDLE_BLOCK_RIDER;
+        if (guardIdleBlocked(h, r)) bits |= N60_IDLE_BLOCK_ANC;
         switch (idleClassOf(r.kind)) {
             case IdleClass::Safe:
             case IdleClass::Keep: break;
@@ -530,13 +552,12 @@ uint32_t idleBlockers(const SnapHeader *h) N60_RT_NONBLOCKING {
                     case N60_STAGE_ANC_CAPTURE:
                         if (r.paramCount > 0 && paramsOf(h, r)[0] != 0.0f) bits |= N60_IDLE_BLOCK_ANC;
                         break;
-                    case N60_STAGE_ANC_GUARD: bits |= N60_IDLE_BLOCK_ANC; break;
                     case N60_STAGE_MIMO:
                     case N60_STAGE_MIMO_ROUTED:
                         if (mimoIdleBlocked(h, r)) bits |= N60_IDLE_BLOCK_MIMO;
                         break;
                     default:  // EXTERNAL
-                        if (h->external != nullptr && h->external->fn.load(std::memory_order_acquire) != nullptr) bits |= N60_IDLE_BLOCK_EXTERNAL;
+                        if (externalIdleBlocked(h->external)) bits |= N60_IDLE_BLOCK_EXTERNAL;
                         break;
                 }
                 break;

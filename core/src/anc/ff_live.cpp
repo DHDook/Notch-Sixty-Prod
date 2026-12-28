@@ -461,6 +461,8 @@ N60FeedForwardLiveEchoStatus N60FeedForwardLiveGetEchoStatus(const N60FeedForwar
 
 void N60FeedForwardLiveReset(N60FeedForwardLive *live) { live->core.reset(); }
 
+bool N60FeedForwardLiveIsQuiescent(const N60FeedForwardLive *live) { return live->core.quiescent(); }
+
 N60FeedForwardLiveStatus N60FeedForwardLiveGetStatus(const N60FeedForwardLive *live) {
     return live->core.status();
 }
