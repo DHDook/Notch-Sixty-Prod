@@ -78,21 +78,62 @@ extension SystemHALPropertyStore: DriverPluginAccess {
     }
 
     func readUInt32(object: AudioObjectID, selector: UInt32) -> (status: OSStatus, value: UInt32) {
-        var address = AudioObjectPropertyAddress(
-            mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain
-        )
-        var value: UInt32 = 0
-        var size = UInt32(MemoryLayout<UInt32>.size)
-        let status = AudioObjectGetPropertyData(object, &address, 0, nil, &size, &value)
-        return (status, value)
+        DriverPropertyWire.system.readUInt32(object: object, selector: selector)
     }
 
     func writeData(object: AudioObjectID, selector: UInt32, data: Data) -> OSStatus {
-        var address = AudioObjectPropertyAddress(
-            mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain
-        )
-        return data.withUnsafeBytes { buffer in
-            AudioObjectSetPropertyData(object, &address, 0, nil, UInt32(buffer.count), buffer.baseAddress!)
+        DriverPropertyWire.system.writeData(object: object, selector: selector, data: data)
+    }
+}
+
+/// How a custom property's bytes cross the HAL. The HAL carries custom properties only as CFString or CFPropertyList
+/// (`AudioServerPlugInCustomPropertyInfo`), so each protocol value travels as a CFData of its raw bytes: a read returns a
+/// retained CFData that this releases, and a write passes a CFDataRef that stays ours. The two Core Audio calls are
+/// closures so the wire form is tested without a plug-in.
+struct DriverPropertyWire {
+    typealias Get = (AudioObjectID, UnsafePointer<AudioObjectPropertyAddress>, UnsafeMutablePointer<UInt32>,
+                     UnsafeMutableRawPointer) -> OSStatus
+    typealias Set = (AudioObjectID, UnsafePointer<AudioObjectPropertyAddress>, UInt32, UnsafeRawPointer) -> OSStatus
+
+    var get: Get
+    var set: Set
+
+    static var system: DriverPropertyWire {
+        DriverPropertyWire(
+            get: { AudioObjectGetPropertyData($0, $1, 0, nil, $2, $3) },
+            set: { AudioObjectSetPropertyData($0, $1, 0, nil, $2, $3) })
+    }
+
+    private static func address(_ selector: UInt32) -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(
+            mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    }
+
+    /// A uint32 property. Anything but a CFData of four bytes is an error, never a value.
+    func readUInt32(object: AudioObjectID, selector: UInt32) -> (status: OSStatus, value: UInt32) {
+        var address = Self.address(selector)
+        var reference: UnsafeMutableRawPointer?
+        let expected = UInt32(MemoryLayout<UnsafeMutableRawPointer?>.size)
+        var size = expected
+        let status = withUnsafeMutableBytes(of: &reference) { get(object, &address, &size, $0.baseAddress!) }
+        guard status == noErr else { return (status, 0) }
+        guard size == expected, let reference else { return (kAudioHardwareBadPropertySizeError, 0) }
+        let returned = Unmanaged<AnyObject>.fromOpaque(reference).takeRetainedValue()
+        guard CFGetTypeID(returned) == CFDataGetTypeID(), let data = returned as? Data else {
+            return (kAudioHardwareIllegalOperationError, 0)
+        }
+        guard data.count == MemoryLayout<UInt32>.size else { return (kAudioHardwareBadPropertySizeError, 0) }
+        return (noErr, data.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) })
+    }
+
+    func writeData(object: AudioObjectID, selector: UInt32, data: Data) -> OSStatus {
+        var address = Self.address(selector)
+        guard let value = data.withUnsafeBytes({
+            CFDataCreate(kCFAllocatorDefault, $0.bindMemory(to: UInt8.self).baseAddress, $0.count)
+        }) else { return kAudioHardwareUnspecifiedError }
+        return withExtendedLifetime(value) {
+            var reference = Unmanaged.passUnretained(value).toOpaque()
+            return withUnsafeBytes(of: &reference) { set(object, &address, UInt32($0.count), $0.baseAddress!) }
         }
     }
 }

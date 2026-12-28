@@ -50,6 +50,105 @@ final class VirtualDeviceDriverTests: XCTestCase {
         return (DriverStatusModel(discovery: DriverDiscovery(access: plugIn), lease: lease), lease)
     }
 
+    /// Stands in for the two Core Audio calls: keeps what was written and hands back a retained reference, as the HAL does.
+    private final class FakeHAL {
+        var reply: CFTypeRef?
+        var replySize = UInt32(MemoryLayout<UnsafeRawPointer>.size)
+        var status: OSStatus = noErr
+        var written: [(selector: UInt32, size: UInt32, value: CFTypeRef)] = []
+
+        var wire: DriverPropertyWire {
+            DriverPropertyWire(
+                get: { [self] _, _, size, out in
+                    size.pointee = replySize
+                    let reference = reply.map { UnsafeMutableRawPointer(Unmanaged.passRetained($0 as AnyObject).toOpaque()) }
+                    if status == noErr { out.storeBytes(of: reference, as: UnsafeMutableRawPointer?.self) }
+                    return status
+                },
+                set: { [self] _, address, size, data in
+                    let reference = data.load(as: UnsafeRawPointer.self)
+                    written.append((address.pointee.mSelector, size, Unmanaged<AnyObject>.fromOpaque(reference).takeUnretainedValue()))
+                    return status
+                })
+        }
+    }
+
+    private func data(_ bytes: [UInt8]) -> CFData { CFDataCreate(kCFAllocatorDefault, bytes, bytes.count) }
+
+    func testAWriteSendsTheRawBytesAsACFData() throws {
+        let hal = FakeHAL()
+        let selectors = [N60_VD_PROP_LEASE, N60_VD_PROP_CLOCK_SCALAR, N60_VD_PROP_DAC_RATES, N60_VD_PROP_LAYOUT,
+                         N60_VD_PROP_LATENCY]
+        for (index, selector) in selectors.enumerated() {
+            let bytes = Data((0..<(4 + index * 60)).map { UInt8(truncatingIfNeeded: $0) })
+            XCTAssertEqual(hal.wire.writeData(object: 77, selector: selector, data: bytes), noErr)
+            let write = try XCTUnwrap(hal.written.last)
+            XCTAssertEqual(write.selector, selector)
+            XCTAssertEqual(write.size, UInt32(MemoryLayout<CFPropertyList>.size), "the HAL is handed a reference")
+            XCTAssertEqual(CFGetTypeID(write.value), CFDataGetTypeID())
+            XCTAssertEqual(write.value as? Data, bytes)
+        }
+        hal.status = kAudioHardwareIllegalOperationError
+        XCTAssertEqual(hal.wire.writeData(object: 77, selector: N60_VD_PROP_LAYOUT, data: Data([1, 0, 0, 0])),
+                       kAudioHardwareIllegalOperationError)
+    }
+
+    func testAReadUnwrapsTheCFDataAndReleasesIt() {
+        let hal = FakeHAL()
+        let version = data([1, 0, 0, 0])
+        hal.reply = version
+        let before = CFGetRetainCount(version)
+        let reads = 8
+        // The pool drops bridging references, so only a reply that was never released stays counted.
+        autoreleasepool {
+            for _ in 0..<reads {
+                let read = hal.wire.readUInt32(object: 77, selector: N60_VD_PROP_PROTOCOL_VERSION)
+                XCTAssertEqual(read.status, noErr)
+                XCTAssertEqual(read.value, 1)
+            }
+        }
+        XCTAssertLessThan(CFGetRetainCount(version), before + reads, "each retained reply is released once")
+    }
+
+    func testAReadRefusesTheWrongTypeSizeOrNothing() {
+        let hal = FakeHAL()
+        func status() -> OSStatus { hal.wire.readUInt32(object: 77, selector: N60_VD_PROP_PROTOCOL_VERSION).status }
+        hal.reply = "1" as CFString
+        XCTAssertEqual(status(), kAudioHardwareIllegalOperationError)
+        hal.reply = data([1, 0])
+        XCTAssertEqual(status(), kAudioHardwareBadPropertySizeError)
+        hal.reply = data([1, 0, 0, 0, 0, 0, 0, 0])
+        XCTAssertEqual(status(), kAudioHardwareBadPropertySizeError)
+        hal.reply = nil
+        XCTAssertEqual(status(), kAudioHardwareBadPropertySizeError)
+        hal.status = kAudioHardwareUnknownPropertyError
+        XCTAssertEqual(status(), kAudioHardwareUnknownPropertyError)
+    }
+
+    func testTheDevicePublishedByTheLeaseIsWaitedFor() {
+        var lookups = 0
+        var pauses = 0
+        let late = CoreAudioSystemOutputController.resolveDevice(
+            attempts: CoreAudioSystemOutputController.publicationAttempts,
+            lookup: { lookups += 1; return lookups == 4 ? 42 : nil }, pause: { pauses += 1 })
+        XCTAssertEqual(late, 42)
+        XCTAssertEqual(pauses, 3)
+        pauses = 0
+        XCTAssertNil(CoreAudioSystemOutputController.resolveDevice(attempts: 5, lookup: { nil }, pause: { pauses += 1 }))
+        XCTAssertEqual(pauses, 4, "bounded, with no pause after the last look")
+        pauses = 0
+        XCTAssertNil(CoreAudioSystemOutputController.resolveDevice(attempts: 1, lookup: { nil }, pause: { pauses += 1 }))
+        XCTAssertEqual(pauses, 0, "other devices are looked up once")
+        XCTAssertLessThan(CoreAudioSystemOutputController.attempts(afterMiss: true),
+                          CoreAudioSystemOutputController.attempts(afterMiss: false), "a repeat miss stalls less")
+    }
+
+    func testAnUnusableDriverSaysWhyBesideTheSwitch() {
+        let blocked = AudioInputPathPresentation(status: .unknownVersion(0))
+        XCTAssertEqual(blocked.switchUnavailableReason, blocked.headline)
+        XCTAssertNil(AudioInputPathPresentation(status: .installed(version: N60_VD_PROTOCOL_VERSION)).switchUnavailableReason)
+    }
+
     func testProtocolConstantsMatchTheHeader() {
         XCTAssertEqual(VirtualDeviceProtocol.currentVersion, N60_VD_PROTOCOL_VERSION)
         XCTAssertTrue(VirtualDeviceProtocol.acceptedVersions.contains(N60_VD_PROTOCOL_VERSION))
