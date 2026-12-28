@@ -10,9 +10,10 @@ import Foundation
 // tap session mutes them). Switching to the driver: take the lease, move the default output to the virtual device, and
 // only then stop the tap session and start on the ring; a driver that cannot be engaged leaves the tap session running.
 // Switching away: start the tap session while the virtual device is still the default, then restore the output, then
-// release the lease. A missing, refused or unknown-version driver enters `waitingForInputDevice`. If the user or macOS
-// moves the default output off the virtual device, the driver path turns off and leaves the picked output alone (owner,
-// 27 Dec 2026).
+// release the lease. A missing, refused or unknown-version driver enters `waitingForInputDevice` while the tap session
+// keeps running. Once the path has engaged it never waits: if the virtual device stops being the output or vanishes, or
+// the ring session cannot start, the driver turns off and returns to the tap; it never re-engages by itself or takes
+// back a picked output (owner, 27 Dec 2026).
 
 /// What the engine side does around a source change. Production closures are `DriverEngineSwitcher`'s (E36 S3b);
 /// tests record the order.
@@ -34,15 +35,20 @@ final class DriverInputCoordinator {
     private(set) var path: AudioInputPath = .processTap
     private(set) var statusMessage: String?
     static let outputChangedMessage = "The virtual audio driver was turned off because the Mac's sound output changed."
-    private static let vanishedMessage = "The virtual audio device disappeared. Waiting for it to return."
     /// This run has chosen the driver path, so a stored previous output is its own and not a crashed run's.
     private var choseDriverPath = false
     /// The engine has not been moved to the driver's ring: its session, if it runs, is still the tap's.
     private var onTapSession = true
     /// The default output has been read as the virtual device since it was taken over.
     private var holdsOutput = false
+    /// Reads of another output since a takeover that has never been read back.
+    private var unconfirmedReads = 0
     /// Switched away from the driver, but the tap session has not started yet.
     private var tapStartPending = false
+    /// The default output when the driver was chosen: a different one while still waiting is the user's (or macOS's) pick.
+    private var outputAtChoice: String?
+    /// Why the app turned the driver off by itself; kept on show until the user next switches.
+    private var turnOffNotice: String?
 
     private let driver: DriverStatusModel
     private let output: any SystemOutputControlling
@@ -72,39 +78,33 @@ final class DriverInputCoordinator {
     @discardableResult
     func switchTo(_ target: AudioInputPath) -> AudioInputPath {
         guard target != path else { return path }
+        // A tap session still owed may have been started by the user since the last poll: settle that first.
+        if target == .virtualDriver, tapStartPending { retryTapStart() }
+        turnOffNotice = nil
         move(to: .switchingInput)
         switch target {
         case .virtualDriver:
             choseDriverPath = true
-            // From a tap session still waiting to start, the engine never left: no fade, so its retry survives.
+            // From a tap session still waiting to start, the engine is not on the tap: nothing to wait beside.
             onTapSession = !tapStartPending
             tapStartPending = false
+            outputAtChoice = output.defaultOutputUID()
             engageDriver()
         case .processTap: releaseDriver()
         }
         return path
     }
 
-    /// Control-plane poll: a driver that vanished or went stale puts the path in `waitingForInputDevice`; one that comes
-    /// back is re-engaged; an output moved away turns the path off. On the tap path it only finishes a pending switch back.
+    /// Control-plane poll: turns a lost driver path off, and engages one still waiting beside the running tap session.
+    /// On the tap path it only finishes a pending switch back.
     func reconcile() {
         guard path == .virtualDriver else {
             if tapStartPending { retryTapStart() }
             return
         }
-        confirmOutput()
-        if turnOffIfOutputMovedAway() { return }
+        if turnOffIfLost() { return }
         switch lifecycle.state {
-        case .running:
-            if !driver.refresh().isUsable {
-                holdsOutput = false
-                enterWaiting(for: driver.status)
-            } else if holdsOutput, !output.isDevicePresent(uid: virtualDeviceUID) {
-                holdsOutput = false
-                enterWaiting(message: Self.vanishedMessage)
-            } else {
-                publishLatency()
-            }
+        case .running: publishLatency()
         case .waitingForInputDevice:
             move(to: .switchingInput)
             engageDriver()
@@ -119,8 +119,7 @@ final class DriverInputCoordinator {
             if tapStartPending, outputMovedOffVirtualDevice() { releaseOutput() }
             return
         }
-        confirmOutput()
-        _ = turnOffIfOutputMovedAway()
+        _ = turnOffIfLost()
     }
 
     /// Writes the current total delay to the driver when it changed. Control plane only; called by the poll and on engage.
@@ -131,6 +130,9 @@ final class DriverInputCoordinator {
 
     /// Normal Quit: restore the output first, then release the lease at once.
     func shutdownForTermination() {
+        // A notification still queued must not start a tap session during Quit.
+        path = .processTap
+        tapStartPending = false
         releaseOutput()
     }
 
@@ -146,10 +148,13 @@ final class DriverInputCoordinator {
     private func engageDriver() {
         path = .virtualDriver
         let leased = driver.acquireLease()
-        guard leased.isUsable, case .inUse = leased else { enterWaiting(for: leased); return }
+        guard leased.isUsable, case .inUse = leased else {
+            cannotEngage(AudioInputPathPresentation(status: leased).headline + ".", waiting: " Waiting for the driver.")
+            return
+        }
         if onTapSession, let failure = hooks.preflight() {
             driver.releaseLease()
-            enterWaiting(message: "\(failure) Audio keeps using the default capture path.")
+            cannotEngage(failure)
             return
         }
         let current = output.defaultOutputUID()
@@ -159,11 +164,12 @@ final class DriverInputCoordinator {
             guard output.setDefaultOutput(uid: virtualDeviceUID) else {
                 if recorded { store.previousOutputUID = nil }
                 driver.releaseLease()
-                enterWaiting(message: "macOS would not make the virtual device the output. Check again.")
+                cannotEngage("macOS would not make the virtual device the output. Check again.")
                 return
             }
         }
         holdsOutput = false
+        unconfirmedReads = 0
         confirmOutput()
         if onTapSession {
             hooks.fadeOut()
@@ -171,8 +177,7 @@ final class DriverInputCoordinator {
         }
         hooks.applySource(.virtualDriver)
         if let failure = hooks.applyFailure() {
-            // No silent fallback to the tap: wait, and `reconcile` retries.
-            enterWaiting(message: "The virtual audio driver could not start: \(failure). Waiting; audio does not fall back to the default capture path.")
+            turnOff("The virtual audio driver was turned off because it could not start: \(failure).")
             return
         }
         hooks.fadeIn()
@@ -184,6 +189,7 @@ final class DriverInputCoordinator {
     private func releaseDriver() {
         path = .processTap
         holdsOutput = false
+        outputAtChoice = nil
         if !onTapSession {
             hooks.fadeOut()
             onTapSession = true
@@ -199,7 +205,8 @@ final class DriverInputCoordinator {
         hooks.applySource(.processTap)
         if let failure = hooks.applyFailure() {
             tapStartPending = true
-            var message = "Processing could not start on the default capture path: \(failure)."
+            var message = [turnOffNotice, "Processing could not start on the default capture path: \(failure)."]
+                .compactMap { $0 }.joined(separator: " ")
             if outputMovedOffVirtualDevice() {
                 releaseOutput()
             } else {
@@ -221,7 +228,7 @@ final class DriverInputCoordinator {
     private func completeRelease() {
         tapStartPending = false
         releaseOutput()
-        statusMessage = nil
+        statusMessage = turnOffNotice
         move(to: .running)
     }
 
@@ -242,27 +249,41 @@ final class DriverInputCoordinator {
         return current != virtualDeviceUID
     }
 
-    /// The user or macOS picked another output: turn the driver off and leave that output alone. A virtual device that
-    /// vanished (driver gone, or not listed) is not that: macOS moved the output by itself and the path waits. The vanish
-    /// is remembered, so a device listed again before the next poll is not then read as the user's change.
-    /// True when the move was dealt with, either way.
-    private func turnOffIfOutputMovedAway() -> Bool {
-        guard holdsOutput, outputMovedOffVirtualDevice() else { return false }
-        guard driver.refresh().isUsable, output.isDevicePresent(uid: virtualDeviceUID) else {
-            holdsOutput = false
-            if driver.status.isUsable {
-                enterWaiting(message: Self.vanishedMessage)
-            } else {
-                enterWaiting(for: driver.status)
-            }
-            return true
+    /// Turns the path off if it is lost. Engaged: the virtual device is no longer the output (moved, unlisted, driver
+    /// gone). A takeover never read back gets one more look, then counts as moved. Still waiting beside the tap: another output was picked, which a later engage must not override. An output
+    /// that cannot be read is not by itself a change.
+    private func turnOffIfLost() -> Bool {
+        if onTapSession {
+            guard outputMovedOffVirtualDevice(), let current = output.defaultOutputUID() else { return false }
+            guard let chosen = outputAtChoice else { outputAtChoice = current; return false }
+            guard current != chosen else { return false }
+        } else {
+            confirmOutput()
+            let moved = outputMovedOffVirtualDevice()
+            if moved, !holdsOutput { unconfirmedReads += 1 }
+            guard (moved && (holdsOutput || unconfirmedReads > 1)) || !driver.refresh().isUsable
+                    || !output.isDevicePresent(uid: virtualDeviceUID) else { return false }
         }
-        store.previousOutputUID = nil
+        turnOff(Self.outputChangedMessage)
+        return true
+    }
+
+    /// Back to the tap by the app's own decision. An output already moved elsewhere is left alone.
+    private func turnOff(_ reason: String) {
+        if outputMovedOffVirtualDevice() { store.previousOutputUID = nil }
+        turnOffNotice = reason
         move(to: .switchingInput)
         releaseDriver()
-        statusMessage = [Self.outputChangedMessage, statusMessage].compactMap { $0 }.joined(separator: " ")
-        hooks.announce(statusMessage ?? Self.outputChangedMessage)
-        return true
+        hooks.announce(statusMessage ?? reason)
+    }
+
+    /// Beside a running tap session the path waits; with the engine already off the tap it turns off instead.
+    private func cannotEngage(_ reason: String, waiting: String = "") {
+        guard onTapSession else {
+            turnOff("The virtual audio driver was turned off. \(reason)")
+            return
+        }
+        enterWaiting(message: "\(reason)\(waiting) Until then audio keeps using the default capture path.")
     }
 
     private func restoreOutput() {
@@ -273,13 +294,6 @@ final class DriverInputCoordinator {
             _ = output.setDefaultOutput(uid: previous)
         }
         store.previousOutputUID = nil
-    }
-
-    private func enterWaiting(for status: DriverStatus) {
-        let tail = onTapSession
-            ? "audio keeps using the default capture path until it is ready."
-            : "audio does not fall back to the default capture path."
-        enterWaiting(message: AudioInputPathPresentation(status: status).headline + ". Waiting for the driver; " + tail)
     }
 
     private func enterWaiting(message: String) {
