@@ -8,10 +8,17 @@
 // is below 2^-24 at entry (design note S5, Q13 as built: see docs/epics/E23.md).
 //
 // Frozen-state proof (E23 S5c, G61). While idle, Safe stages are skipped and their state is held. Entry needs the exact-zero
-// input to have lasted max(idleTailFrames, 100 ms) and the last output block at or below 2^-24. idleTailFrames is the sum of
-// the structural tails (FIR, delay, ring) plus twice the slowest recursive tail, each derived from the live parameters
-// (idleStageTail), so by entry every ring has flushed and every recursive state, gain smoother and ramp has fallen to within
-// 2^-24 of rest. A held state that is at rest differs from a never-idle twin's by at most that residue per stage, which is
+// input to have lasted max(idleTailFrames, 100 ms) and the last output block at or below 2^-24. The full wait of the graph
+// is the sum of the structural tails (FIR, delay, ring) plus twice the slowest recursive tail, each derived from the live
+// parameters (idleStageTail), so once it has passed every ring has flushed and every recursive state, gain smoother and
+// ramp has fallen to within 2^-24 of rest.
+//
+// Audible and control tails (E23 S5e). Some kinds keep state that makes no sound on zero input but settles far more slowly
+// than their audio path: detectors, gain smoothers, measurements and releases (idleSettles). Entry waits only for their
+// audible part (rings, filters in the signal path, ramps, look-ahead; StageRec::audibleTail), giving idleTailFrames. While
+// idle those stages keep running on zero lanes, with their output zeroed, until the silence reaches the full wait
+// (idleSettleFrames), and are held only then: their state is skipped at the same point as if entry had waited for it, so
+// nothing is extrapolated and waking costs nothing extra. Kinds not in idleSettles have audibleTail == tailFrames. A held state that is at rest differs from a never-idle twin's by at most that residue per stage, which is
 // the resume bound (4 x 2^-24) test_idle checks per kind, in a worst-case cascade, and after 1 s and 60 s of silence.
 // Kinds that learn in silence (the denoiser profile) are held by design (Q12). Kinds not yet audited refuse idle.
 #ifndef N60_CORE_IDLE_HPP
@@ -38,7 +45,10 @@ IdleClass idleClassOf(uint32_t kind) N60_RT_NONBLOCKING;
 // targets, so it can be called again after a record is applied. 0 for memoryless stages.
 uint32_t idleStageTail(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING;
 
-// Sets every StageRec::tailFrames, SnapHeader::idleTailFrames and SnapHeader::idleEntryPeak.
+// E23 S5e: kinds that go on running while idle until their control state has settled.
+bool idleSettles(uint32_t kind) N60_RT_NONBLOCKING;
+
+// Sets every StageRec::tailFrames and audibleTail, SnapHeader::idleTailFrames, idleSettleFrames and idleEntryPeak.
 void idleComputeTails(SnapHeader *h) N60_RT_NONBLOCKING;
 
 // E23 S5c: re-derives only the stages whose live parameters changed (StageRec::tailDirty) and re-aggregates; returns whether

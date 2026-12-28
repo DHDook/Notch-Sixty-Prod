@@ -553,6 +553,14 @@ target_link_libraries(n60core_idle_test PRIVATE n60core)
 target_include_directories(n60core_idle_test PRIVATE src)
 add_test(NAME n60core_idle COMMAND n60core_idle_test)
 
+# E23 S5e: the graph rests after the audible tail while slow control state goes on settling; twin tests at every rate.
+add_executable(n60core_idle_rest_test tests/test_idle_rest.cpp)
+target_link_libraries(n60core_idle_rest_test PRIVATE n60core)
+target_include_directories(n60core_idle_rest_test PRIVATE src)
+find_package(Threads REQUIRED)
+target_link_libraries(n60core_idle_rest_test PRIVATE Threads::Threads)
+add_test(NAME n60core_idle_rest COMMAND n60core_idle_rest_test)
+
 # E33 S13: LFE out of the compressor and expander detector, centre-aware dialogue leveler (ABI v45).
 add_executable(n60core_surround_detector_test tests/test_surround_detector.cpp)
 target_link_libraries(n60core_surround_detector_test PRIVATE n60core)
@@ -1134,6 +1142,7 @@ set(N60_TEST_COSTS
   n60core_mimo_n32 39
   n60core_mimo_realise 174
   n60core_idle 397
+  n60core_idle_rest 210
   n60core_satellite 43
   n60core_clock 100
   n60core_e4_remote_tonal 138

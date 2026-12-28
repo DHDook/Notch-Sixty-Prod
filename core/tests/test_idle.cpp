@@ -24,6 +24,7 @@
 #include <deque>
 #include <functional>
 #include <new>
+#include "graph_debug.hpp"
 #include "platform/fpenv.hpp"
 #include <thread>
 #include <vector>
@@ -660,7 +661,9 @@ void loudnessHoldAt(double rate) {
         const n60_idle_status st = r.step(0.5f);
         const double seconds = st.holdFrames / rate;
         std::fprintf(stderr, "  loudness hold %-36s %.0f: %.1f s\n", c.name, rate, seconds);
-        check(seconds > 60.0 && seconds < 400.0, "the match hold is minutes (G65), bounded", rate, seconds);
+        const double settle = n60_graph_debug_idle_settle_frames(r.g) / rate;
+        check(seconds < 5.0, "the match measurement no longer holds up the rest (S5e)", rate, seconds);
+        check(settle > 60.0 && settle < 400.0, "the match settle wait is minutes (G65), bounded", rate, settle);
     }
     gCase = "";
 }
@@ -717,14 +720,17 @@ void incrementalAt(double rate) {
     check(r.build(b.finish(), true), "build", rate);
     if (r.g == nullptr) { gCase = ""; return; }
     const uint32_t t0 = r.step(0.0f).tailFrames;
+    const uint32_t s0 = n60_graph_debug_idle_settle_frames(r.g);
     n60_param_record rec = {9, 4, 2000.0f, 0};
     check(n60_graph_post_params(r.g, &rec, 1) == N60_STATUS_OK, "post", rate);
     const uint32_t t1 = r.step(0.0f).tailFrames;
-    check(t1 > t0, "a longer release lengthens the tail", rate, t0, t1);
+    const uint32_t s1 = n60_graph_debug_idle_settle_frames(r.g);
+    check(t1 == t0, "a release is not in the audible wait (S5e)", rate, t0, t1);
+    check(s1 > s0, "a longer release lengthens the settle wait", rate, s0, s1);
     rec.value = 10.0f;
     check(n60_graph_post_params(r.g, &rec, 1) == N60_STATUS_OK, "post back", rate);
     const uint32_t t2 = r.step(0.0f).tailFrames;
-    check(t2 == t0, "putting it back restores the tail", rate, t0, t2);
+    check(t2 == t0 && n60_graph_debug_idle_settle_frames(r.g) == s0, "putting it back restores the waits", rate, t0, t2);
     gCase = "";
 }
 
@@ -785,7 +791,8 @@ void twoWorkersAt(double rate) {
     const uint32_t burstBlocks = static_cast<uint32_t>(0.3 * rate / kBlock) + 1;
     n60_idle_status st = a.step(0.5f, true);
     b.step(0.5f, true);
-    const uint32_t silenceBlocks = st.holdFrames / kBlock + static_cast<uint32_t>(1.0 * rate / kBlock) + 4;
+    const uint32_t settle = std::max(n60_graph_debug_idle_settle_frames(a.g), st.holdFrames);  // workers may run while settling
+    const uint32_t silenceBlocks = settle / kBlock + static_cast<uint32_t>(1.0 * rate / kBlock) + 4;
     const uint32_t resumeBlocks = burstBlocks;
     const uint32_t total = burstBlocks + silenceBlocks + resumeBlocks + 20;
     float worst = 0;
@@ -802,9 +809,9 @@ void twoWorkersAt(double rate) {
         if (sa.idle != 0) {
             if (!enteredIdle) phasesBeforeIdle = before.parallelPhases;
             enteredIdle = true;
-            if (a.peak() != 0.0f) zerosWhileIdle = false;
-            // A block that stays idle (it was idle before and after) must not wake the workers.
-            if (after.wakes != before.wakes && st.idle != 0) wokeWhileIdle = true;
+            if (st.idle != 0 && a.peak() != 0.0f) zerosWhileIdle = false;  // the entry block is a render (<= 2^-24)
+            // A settled block that stays idle must not wake the workers (S5e: settling stages keep their job schedule).
+            if (after.wakes != before.wakes && st.idle != 0 && sa.silentFrames > settle + kBlock) wokeWhileIdle = true;
         } else if (enteredIdle) {
             resumed = true;
         }
