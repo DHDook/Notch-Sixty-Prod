@@ -595,7 +595,7 @@ void aggregate(SnapHeader *h) {
     const uint64_t total = std::min<uint64_t>(structural + 2ull * recursive, 0xffffffffu);
     // E23 S5e: entry waits for the audible tails; the settling stages run on to the full wait.
     h->idleSettleFrames = static_cast<uint32_t>(total);
-    h->idleTailFrames = static_cast<uint32_t>(std::min(structural + lookahead + 2ull * audible, total));
+    h->idleTailFrames = static_cast<uint32_t>(std::min<uint64_t>(structural + lookahead + 2ull * audible, total));
     h->idleEntryPeak = entry;
 }
 

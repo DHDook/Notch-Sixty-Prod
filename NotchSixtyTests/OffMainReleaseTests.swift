@@ -21,23 +21,25 @@ final class OffMainReleaseTests: XCTestCase {
     }
 
     private struct WeakReference { weak var object: AnyObject? }
+    /// Carries the last reference to the background thread, which only drops it. A view is not `Sendable`.
+    private struct LastReference: @unchecked Sendable { var object: AnyObject? }
 
     /// Makes an object here, drops its last reference on a background thread, and waits for it to go away.
-    private func releaseOffMain<Object: AnyObject & Sendable>(
+    private func releaseOffMain<Object: AnyObject>(
         _ make: () -> Object, file: StaticString = #filePath, line: UInt = #line
     ) async {
         var reference = WeakReference()
-        let holder = Guarded<Object?>(nil)
+        let holder = Guarded(LastReference())
         autoreleasepool {
             let object = make()
             reference.object = object
-            holder.update { $0 = object }
+            holder.update { $0.object = object }
         }
         XCTAssertNotNil(reference.object, "the holder keeps it alive", file: file, line: line)
         let dropped = expectation(description: "dropped")
         DispatchQueue.global().async {
             XCTAssertFalse(Thread.isMainThread, file: file, line: line)
-            autoreleasepool { holder.update { $0 = nil } }
+            autoreleasepool { holder.update { $0.object = nil } }
             dropped.fulfill()
         }
         await fulfillment(of: [dropped], timeout: 10)
