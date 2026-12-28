@@ -26,6 +26,9 @@ protocol OutputSwitchTransport: AnyObject {
     func finishSwitch()
     /// Fades out and tears down.
     func stopProcessing()
+    /// Before the way back: a Start asked for meanwhile holds the engine, and no output can be selected until it is
+    /// stopped. True when that was so (G68).
+    func stopForWayBack() -> Bool
     /// How often the user has asked for Stop.
     var userStopCount: Int { get }
     /// Waits, for a bounded time and without blocking, until the started session runs.
@@ -38,6 +41,10 @@ protocol OutputSwitchTransport: AnyObject {
 extension OutputSwitchTransport {
     var staysOff: Bool { false }
     var silencingWithdrawn: Bool { false }
+    func stopForWayBack() -> Bool {
+        stopProcessing()
+        return false
+    }
 }
 
 enum OutputSwitchOutcome: Equatable {
@@ -117,6 +124,8 @@ final class LiveOutputSwitch {
 
         let mustStayStopped = transport.mustStayStopped
         let stops = transport.userStopCount
+        // A Mac already kept silent by an earlier failure: the way back must not let it out where it still plays.
+        let owedMove = transport.staysOff && protection?.isKeeping == true
         /// Stop, Quit or (while off) silencing turned off since the switch began: nothing more is started.
         func abandoned() -> Bool {
             transport.userStopCount != stops || protection?.isShutDown == true || transport.silencingWithdrawn
@@ -143,7 +152,11 @@ final class LiveOutputSwitch {
                     if transport.staysOff, abandoned() { return stoppedSelected(uid, name: name(uid)) }
                     throw transport.staysOff ? Step.notSilenced : Step.notRunning
                 }
-                guard await protection.release(onto: uid, whileOff: transport.staysOff) else { throw Step.changed }
+                guard await protection.release(onto: uid, whileOff: transport.staysOff) else {
+                    // Silencing turned off while apps were still following: the pick stands (G68).
+                    if transport.silencingWithdrawn { return stoppedSelected(uid, name: name(uid)) }
+                    throw Step.changed
+                }
             }
             return .switched(name: name(uid))
         } catch {
@@ -152,7 +165,7 @@ final class LiveOutputSwitch {
                 protection?.releaseNow()
                 return .stoppedAfterFailure(reason: reason)
             }
-            return await restore(previous, reason: reason, abandoned: abandoned)
+            return await restore(previous, reason: reason, owedMove: owedMove, abandoned: abandoned)
         }
     }
 
@@ -163,8 +176,10 @@ final class LiveOutputSwitch {
     }
 
     /// Back to the previous output, the Mac's output first. Whatever cannot be undone leaves the hold up.
-    private func restore(_ previous: String?, reason: String, abandoned: () -> Bool) async -> OutputSwitchOutcome {
-        transport.stopProcessing()
+    private func restore(
+        _ previous: String?, reason: String, owedMove: Bool, abandoned: () -> Bool
+    ) async -> OutputSwitchOutcome {
+        let reason = transport.stopForWayBack() ? reason + " Processing is off." : reason
         func kept(_ text: String) -> OutputSwitchOutcome {
             // A Stop asked for on the way back releases, as it does everywhere.
             if abandoned() { protection?.releaseNow() } else { protection?.keep(whileOff: transport.staysOff) }
@@ -192,6 +207,9 @@ final class LiveOutputSwitch {
                     return .stoppedAfterFailure(reason: reason)
                 }
                 guard await transport.waitUntilRunning() else { throw Step.notRunning }
+                if owedMove, protection.macPlaysElsewhere {
+                    return kept(reason + " Your Mac's output is elsewhere, so it is kept silent.")
+                }
                 guard await protection.release(onto: previous ?? "", whileOff: transport.staysOff) else { throw Step.changed }
             }
             return .rolledBack(reason: reason + " Back on the previous output.")
@@ -297,6 +315,16 @@ final class OutputSwitchEngineTransport: OutputSwitchTransport {
         if staysOff { return }  // selecting rebuilds the silent session by itself
         stopped = true
         engine.stopForSetupChange(cause: .stop)
+    }
+    func stopForWayBack() -> Bool {
+        // While held silent the published state is `idle`; anything else is a Start that came in between.
+        guard staysOff, engine.lifecycleState != .idle else {
+            stopProcessing()
+            return false
+        }
+        stopped = true
+        engine.stopForSetupChange(cause: .stop)
+        return true
     }
     func selectOutput(uid: String?) throws { try engine.selectOutput(uid: uid) }
     func startProcessing() async throws {

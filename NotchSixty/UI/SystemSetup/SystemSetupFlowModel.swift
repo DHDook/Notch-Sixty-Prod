@@ -470,6 +470,11 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             message = block.localizedDescription
             return
         }
+        // E36 G67: a setup change can still be waiting for the holding tap, before the engine counts it as running.
+        if setupChangeText != nil, engine.transport.outputSwitchInProgress {
+            message = SpeakerSetupRefusal.changeRunning.localizedDescription
+            return
+        }
         runRevision += 1
         isReapplying = false
         startingSystem = StartingSystem(id: profiles.selectedSystemProfileID, name: profiles.selectedSystemProfileName)

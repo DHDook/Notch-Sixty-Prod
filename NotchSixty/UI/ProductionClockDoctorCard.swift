@@ -130,6 +130,15 @@ struct ProductionClockDoctorCard: View {
     /// Set while the output is a group: its leader may change while it plays.
     private var groupProfiles: ProductProfileController? { engine.activeOutputGroup == nil ? nil : profiles }
 
+    /// The button without a group: with the Mac kept silent the Mac's output moves behind the holding tap (E36 G67).
+    @discardableResult
+    static func useAsMaster(
+        _ uid: String, engine: AudioIOEngine, finished: @escaping (Result<Void, Error>) -> Void
+    ) -> Task<Void, Never>? {
+        SilentOutputChange.run(
+            to: uid, engine: engine, change: { try engine.useAsClockMaster(uid: uid) }, finished: finished)
+    }
+
     @ViewBuilder
     private func recommendation(name: String, uid: String) -> some View {
         Text("The device with the most main speaker drivers is \(name); it keeps the sharpest sound unresampled.")
@@ -143,12 +152,16 @@ struct ProductionClockDoctorCard: View {
                 } catch { actionError = error.localizedDescription }
                 return
             }
-            do {
-                try engine.useAsClockMaster(uid: uid)
-                actionError = nil
-                refresh()
-            } catch {
-                actionError = "Stop playback first: the master can change only while stopped."
+            Self.useAsMaster(uid, engine: engine) { result in
+                switch result {
+                case .success:
+                    actionError = nil
+                    refresh()
+                case .failure(let refused as SilentOutputChangeRefused):
+                    actionError = refused.localizedDescription
+                case .failure:
+                    actionError = "Stop playback first: the master can change only while stopped."
+                }
             }
         }
         .disabled(engine.lifecycleState != .idle && groupProfiles == nil)

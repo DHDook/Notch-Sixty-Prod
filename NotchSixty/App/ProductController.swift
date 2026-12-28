@@ -613,6 +613,8 @@ final class ProductController: @MainActor ObservableObject {
             startSilent()
             if tookDriver { await processingOffSilence?.silentStartTask?.value }
         }
+        // E36 G67: a remembered output that is not the Mac's is only said, never moved.
+        if startsSilentAtLaunch { audioEngine.transport.macOutputHold?.noteLaunch() }
     }
 
     /// Why no session could run on the selected output now; the driver is not made the Mac's output then.

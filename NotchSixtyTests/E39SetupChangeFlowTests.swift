@@ -330,6 +330,53 @@ final class E39SetupChangeFlowTests: XCTestCase {
 
     private func reset() throws { try? FileManager.default.removeItem(at: root.appendingPathComponent("app")) }
 
+    // MARK: Next and Cancel, the Mac kept silent (E36 G67)
+
+    func testNextAndCancelWhileTheMacIsKeptSilentAreMadeBehindTheHoldingTap() async throws {
+        try requireGraduated(.multiDAC)
+        for start in [Start.tunedGroup, .twoWay] {
+            try reset()
+            let app = try launch()
+            try await prepare(start, app)
+            try app.engine.start()
+            let before = seen(app)
+            let mac = try SilentMac(app.engine, playingOn: "dac", root: root)
+            let model = app.model
+            // Two devices with the other one leading, so the selected output changes; every build stays routed.
+            choose(.otherLeader, app, "kept silent")
+            XCTAssertEqual(mac.holds.value, 0, "a choice holds nothing")
+
+            model.next()
+            if start == .twoWay {  // the crossover left behind is asked about before anything is held
+                XCTAssertEqual(mac.holds.value, 0)
+                model.confirmLowering()
+            }
+            XCTAssertTrue(model.isChangingSetup, "the change waits for the hold")
+            await settled(app, "Next")
+            await mac.settled(app.engine)
+            XCTAssertEqual(model.step, .microphone, model.message ?? "")
+            XCTAssertEqual(app.engine.routeConfiguration.selectedOutputUID, "other")
+            XCTAssertEqual(mac.holds.value, 1)
+            XCTAssertEqual(mac.output.log, [], "the Mac's output is never moved for a DAC group")
+            XCTAssertTrue(app.engine.isRunningSilentWhileOff)
+            XCTAssertFalse(mac.hold.isHolding)
+
+            // The Mac was left elsewhere: going back to one device brings it there.
+            mac.output.current = "other"
+            model.cancel()
+            await settled(app, "Cancel")
+            await mac.settled(app.engine)
+            XCTAssertNil(model.restoreFailure)
+            XCTAssertEqual(app.engine.routeConfiguration.selectedOutputUID, "dac")
+            XCTAssertEqual(mac.holds.value, 2)
+            XCTAssertEqual(mac.output.log, start == .twoWay ? ["set:dac"] : [])
+            XCTAssertEqual(seen(app).setup, before.setup, "\(start)")
+            XCTAssertTrue(app.engine.isRunningSilentWhileOff)
+            XCTAssertFalse(mac.hold.isHolding)
+            XCTAssertEqual(app.sessionFiles, [])
+        }
+    }
+
     // MARK: Next and Cancel, stopped
 
     func testNextUsesTheWholeNewSetupAndCancelPutsTheWholeEarlierOneBackAtEveryRate() async throws {
