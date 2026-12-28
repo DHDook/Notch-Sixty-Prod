@@ -352,8 +352,8 @@ struct ProductionStatusDashboardView: View {
     // MARK: Telemetry
 
     /// A low-rate loop: keeps the shared meter hub polling (it feeds the session totals), and reads load, latency,
-    /// room-treatment state and integrated loudness. Idle unless processing runs and a window is on screen. Control
-    /// plane only.
+    /// room-treatment state and integrated loudness. Idle unless processing runs and a window is on screen, and holds
+    /// its analysis demand only then (E23 G131). Control plane only.
     @MainActor
     private func runTelemetryLoop() async {
         live.follow(history)
@@ -361,16 +361,19 @@ struct ProductionStatusDashboardView: View {
             live.apply(DashboardTelemetry())
             return
         }
-        let ledger = ProductionMetersView.analysisDemandLedger(for: engine)
-        let demand = ledger.acquire(UInt32(N60_ANALYSIS_DEMAND_STEREO) | ProductionAnalysisDemand.loudness)
+        var analysis = VisibleAnalysisDemand(
+            ledger: ProductionMetersView.analysisDemandLedger(for: engine),
+            mask: UInt32(N60_ANALYSIS_DEMAND_STEREO) | ProductionAnalysisDemand.loudness)
         let hub = ProductionMeterHub.shared(for: engine)
         let token = hub.subscribe(hertz: 4)
         defer {
             hub.unsubscribe(token)
-            ledger.release(demand)
+            analysis.release()
         }
         while !Task.isCancelled && engine.lifecycleState == .running {
-            guard hub.isWindowVisible else {
+            let visible = hub.isWindowVisible
+            analysis.follow(visible: visible)
+            guard visible else {
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 continue
             }
@@ -397,7 +400,7 @@ struct ProductionStatusDashboardView: View {
                     next.bufferMilliseconds = reading.bufferSeconds * 1_000
                 }
             }
-            next.integratedLUFS = engine.productionAnalysisSnapshot().loudnessOutput?.integrated
+            next.integratedLUFS = analysis.integrated(from: engine.productionAnalysisSnapshot())
             if FeatureFlags().isEnabled(.signalPath) { next.lipSync = await engine.lipSyncTotalsOffMain() }
             // Assigns only what would be shown differently; also ages the events out of the last-day count.
             live.apply(next, clockDriftAlarm: engine.clockDriftAlarm, softwareVolumeWarning: engine.softwareVolumeWarning)

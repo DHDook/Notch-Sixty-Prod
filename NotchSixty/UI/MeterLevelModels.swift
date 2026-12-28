@@ -398,3 +398,48 @@ final class AnalysisDemandLedger {
         apply(effective)
     }
 }
+
+/// E23 (G131): one meter loop's analysis demand, held only while the meters window can be seen, so the analysis worker
+/// stops when nothing draws its readings. The loop calls `follow` on each pass and `release` when it ends. The loudness
+/// measurement pauses with the demand and keeps its history.
+@MainActor
+struct VisibleAnalysisDemand {
+    private let ledger: AnalysisDemandLedger
+    private let mask: UInt32
+    private var token: UUID?
+    private var integratedLUFS: Double?
+    /// True from an acquire until the worker's first readout.
+    private var awaitingReadout = false
+
+    init(ledger: AnalysisDemandLedger, mask: UInt32) {
+        self.ledger = ledger
+        self.mask = mask
+    }
+
+    mutating func follow(visible: Bool) {
+        if !visible {
+            release()
+        } else if token == nil {
+            token = ledger.acquire(mask)
+            awaitingReadout = true
+        }
+    }
+
+    mutating func release() {
+        if let token { ledger.release(token) }
+        token = nil
+    }
+
+    /// The integrated loudness to show. The worker has published nothing just after the demand returns, so the figure
+    /// shown before stays until its first readout. Any other missing readout (no demand, the step-down's pause, a new
+    /// session) shows none.
+    mutating func integrated(from snapshot: ProductionAnalysisSnapshot) -> Double? {
+        if let output = snapshot.loudnessOutput {
+            integratedLUFS = output.integrated
+            awaitingReadout = false
+        } else if token == nil || !awaitingReadout || ledger.paused {
+            integratedLUFS = nil
+        }
+        return integratedLUFS
+    }
+}
