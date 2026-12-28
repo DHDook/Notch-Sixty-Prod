@@ -559,7 +559,17 @@ target_link_libraries(n60core_idle_rest_test PRIVATE n60core)
 target_include_directories(n60core_idle_rest_test PRIVATE src)
 find_package(Threads REQUIRED)
 target_link_libraries(n60core_idle_rest_test PRIVATE Threads::Threads)
-add_test(NAME n60core_idle_rest COMMAND n60core_idle_rest_test)
+# Split so that no entry nears ctest's 1200 s limit (as one entry it took 1040 s on Linux and timed out on Windows).
+# Together the entries are every case at every rate, plus the wake cost. Cases 0 and 1 are the heavy representative graphs.
+foreach(case 0 1)
+  add_test(NAME n60core_idle_rest_case${case}_low COMMAND n60core_idle_rest_test cases ${case} ${case} 0 5)
+  add_test(NAME n60core_idle_rest_case${case}_352800 COMMAND n60core_idle_rest_test cases ${case} ${case} 6 6)
+  add_test(NAME n60core_idle_rest_case${case}_384000 COMMAND n60core_idle_rest_test cases ${case} ${case} 7 7)
+endforeach()
+add_test(NAME n60core_idle_rest_case2 COMMAND n60core_idle_rest_test cases 2 2 0 7)
+add_test(NAME n60core_idle_rest_case3_4 COMMAND n60core_idle_rest_test cases 3 4 0 7)
+add_test(NAME n60core_idle_rest_case5_on COMMAND n60core_idle_rest_test cases 5 -1 0 7)
+add_test(NAME n60core_idle_rest_wake COMMAND n60core_idle_rest_test wake)
 
 # E33 S13: LFE out of the compressor and expander detector, centre-aware dialogue leveler (ABI v45).
 add_executable(n60core_surround_detector_test tests/test_surround_detector.cpp)
@@ -1142,7 +1152,16 @@ set(N60_TEST_COSTS
   n60core_mimo_n32 39
   n60core_mimo_realise 174
   n60core_idle 397
-  n60core_idle_rest 210
+  n60core_idle_rest_case0_low 120
+  n60core_idle_rest_case0_352800 120
+  n60core_idle_rest_case0_384000 120
+  n60core_idle_rest_case1_low 120
+  n60core_idle_rest_case1_352800 120
+  n60core_idle_rest_case1_384000 120
+  n60core_idle_rest_case2 120
+  n60core_idle_rest_case3_4 150
+  n60core_idle_rest_case5_on 80
+  n60core_idle_rest_wake 60
   n60core_satellite 43
   n60core_clock 100
   n60core_e4_remote_tonal 138
