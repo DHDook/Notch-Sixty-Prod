@@ -453,6 +453,91 @@ uint32_t plainStageTail(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKI
 
 }  // namespace
 
+namespace {
+
+// E23 S5e. Q of a modulated boost or cut can ring this much longer than the band's own Q.
+constexpr double kModulatedQ = 8.0;
+constexpr double kShelfQ = 0.7071067812 * 4.0;
+
+double ramped(double frames) { return frames + kRampFrames; }
+
+// The audio path of a kind in idleSettles: filters in the signal path and gain ramps. Look-ahead rings are lookaheadFrames.
+// Detectors, side chains, measurements, holds and releases are control state and are not here.
+uint32_t audibleStageTail(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING {
+    const float *p = paramsOf(h, r);
+    const double rate = h->sampleRate;
+    switch (r.kind) {
+        case N60_STAGE_COMPRESSOR:
+        case N60_STAGE_EXPANDER: {
+            // Listen puts the side-chain high-pass in the signal path: compressor [8] with [15], expander [10] with [12].
+            const bool comp = r.kind == N60_STAGE_COMPRESSOR;
+            const uint32_t listen = comp ? 15u : 12u;
+            const float hp = r.paramCount > listen && p[listen] >= 0.5f ? p[comp ? 8 : 10] : 0.0f;
+            return clampFrames(ramped(hp > 0.0f ? 2.0 * butterworthDecay(hp, rate) : 0.0), rate);
+        }
+        case N60_STAGE_DYN_EQ: {
+            double worst = 0.0;
+            for (uint32_t k = 1; k + (N60_DYN_EQ_BAND_PARAMS - 1) < r.paramCount; k += N60_DYN_EQ_BAND_PARAMS) {
+                worst = std::max(worst, biquadDecay(p[k + 1], std::max(static_cast<double>(p[k + 2]), 0.7071) * kModulatedQ, rate));
+            }
+            return clampFrames(ramped(2.0 * worst + 64.0), rate);
+        }
+        case N60_STAGE_LOUDNESS: {
+            if (r.paramCount < 32) return clampFrames(kRampFrames, rate);
+            double frames = msFrames(150.0, rate);
+            if (p[6] >= 0.5f) frames += 2.0 * (biquadDecay(120.0, kShelfQ, rate) + biquadDecay(8000.0, kShelfQ, rate));
+            if (p[14] >= 0.5f) frames += 2.0 * (biquadDecay(p[16], kShelfQ, rate) + biquadDecay(p[17], kShelfQ, rate));
+            return clampFrames(ramped(frames), rate);
+        }
+        case N60_STAGE_MULTIBAND: {
+            const MultibandIdle d = multibandIdle(h, r);
+            double frames = msFrames(150.0, rate);
+            if (d.on) frames += 4.0 * butterworthDecay(d.lowestCornerHz, rate) + 64.0;
+            if (d.on && d.maxSidechainHz > 0.0f) frames += 2.0 * butterworthDecay(d.maxSidechainHz, rate);  // listen: in the path
+            return clampFrames(ramped(frames), rate);
+        }
+        case N60_STAGE_DEESS: {
+            if (r.paramCount < 12) return clampFrames(kRampFrames, rate);
+            const double q = std::max(static_cast<double>(p[8]), 0.5);
+            const double shelf = biquadDecay(p[1], kShelfQ, rate);
+            const double band = biquadDecay(p[4] * std::pow(2.0, -1.0 / q), q, rate);
+            return clampFrames(ramped(2.0 * std::max(shelf, band)), rate);
+        }
+        case N60_STAGE_PROTECTION: return clampFrames(ramped(1024.0), rate);  // half-band histories
+        case N60_STAGE_AMBIENT: return secondsToFrames(6.0, rate);           // the floor of its full wait
+        default: return plainStageTail(h, r);
+    }
+}
+
+// Look-ahead rings of a kind in idleSettles. They are in series, so the graph sums them (the full waits are long enough to
+// cover them without).
+uint32_t lookaheadFrames(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING {
+    const float *p = paramsOf(h, r);
+    switch (r.kind) {
+        case N60_STAGE_COMPRESSOR: return r.paramCount >= 15 ? static_cast<uint32_t>(std::max(p[14], 0.0f)) : 0u;
+        case N60_STAGE_EXPANDER: return r.paramCount >= 14 ? static_cast<uint32_t>(std::max(p[13], 0.0f)) : 0u;
+        case N60_STAGE_MULTIBAND: return multibandIdle(h, r).lookahead;
+        case N60_STAGE_PROTECTION: return r.paramCount > 4 ? clampFrames(msFrames(p[4], h->sampleRate), h->sampleRate) : 0u;
+        default: return 0;
+    }
+}
+
+}  // namespace
+
+bool idleSettles(uint32_t kind) N60_RT_NONBLOCKING {
+    switch (kind) {
+        case N60_STAGE_LOUDNESS:
+        case N60_STAGE_PROTECTION:
+        case N60_STAGE_COMPRESSOR:
+        case N60_STAGE_EXPANDER:
+        case N60_STAGE_DYN_EQ:
+        case N60_STAGE_MULTIBAND:
+        case N60_STAGE_DEESS:
+        case N60_STAGE_AMBIENT: return true;
+        default: return false;
+    }
+}
+
 // E23 S7a: a shed stage's tail is its ring; one in transition adds its ring and fade to its own tail (shed.hpp).
 uint32_t idleStageTail(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING {
     return shedIdleTail(h, r, plainStageTail(h, r));
@@ -481,10 +566,16 @@ bool hasIdleTail(uint32_t kind) N60_RT_NONBLOCKING {
     return c == IdleClass::Safe || kind == N60_STAGE_UPMIX || kind == N60_STAGE_DYN_RESTORE_HPR;
 }
 
+// Sets a stage's full wait and the part of it entry waits for (idle.hpp).
+void stageTails(const SnapHeader *h, StageRec &r) N60_RT_NONBLOCKING {
+    r.tailFrames = hasIdleTail(r.kind) ? idleStageTail(h, r) : 0u;
+    r.audibleTail = idleSettles(r.kind) ? std::min(shedIdleTail(h, r, audibleStageTail(h, r)), r.tailFrames) : r.tailFrames;
+}
+
 void aggregate(SnapHeader *h) {
     const StageRec *table = stages(h);
-    uint64_t structural = 0;
-    uint32_t recursive = 0;
+    uint64_t structural = 0, lookahead = 0;
+    uint32_t recursive = 0, audible = 0;
     float entry = kIdleEntryPeak;
     for (uint32_t i = 0; i < h->stageCount; ++i) {
         const StageRec &r = table[i];
@@ -492,6 +583,8 @@ void aggregate(SnapHeader *h) {
             structural += r.tailFrames;
         } else {
             recursive = std::max(recursive, r.tailFrames);
+            audible = std::max(audible, r.audibleTail);
+            if (idleSettles(r.kind)) lookahead += lookaheadFrames(h, r);
         }
         if (r.kind == N60_STAGE_DITHER && r.paramCount >= 1) {
             entry = std::max(entry, std::ldexp(2.0f, 1 - static_cast<int>(paramsOf(h, r)[0])));  // TPDF peaks reach two steps of 2^-(bits-1)
@@ -499,8 +592,10 @@ void aggregate(SnapHeader *h) {
     }
     // Memory that decays by feedback overlaps in a cascade, so the slowest bounds them all; the factor 2 covers the cascade's
     // t * exp(-t / tau) shape. Delay lines and FIRs fill in series and add.
-    const uint64_t total = structural + 2ull * recursive;
-    h->idleTailFrames = static_cast<uint32_t>(std::min<uint64_t>(total, 0xffffffffu));
+    const uint64_t total = std::min<uint64_t>(structural + 2ull * recursive, 0xffffffffu);
+    // E23 S5e: entry waits for the audible tails; the settling stages run on to the full wait.
+    h->idleSettleFrames = static_cast<uint32_t>(total);
+    h->idleTailFrames = static_cast<uint32_t>(std::min(structural + lookahead + 2ull * audible, total));
     h->idleEntryPeak = entry;
 }
 
@@ -510,7 +605,7 @@ void idleComputeTails(SnapHeader *h) N60_RT_NONBLOCKING {
     StageRec *table = stages(h);
     for (uint32_t i = 0; i < h->stageCount; ++i) {
         StageRec &r = table[i];
-        r.tailFrames = hasIdleTail(r.kind) ? idleStageTail(h, r) : 0u;
+        stageTails(h, r);
         r.tailDirty = 0;
     }
     aggregate(h);
@@ -523,7 +618,7 @@ bool idleRefreshTails(SnapHeader *h) N60_RT_NONBLOCKING {
         StageRec &r = table[i];
         if (r.tailDirty == 0) continue;
         r.tailDirty = 0;
-        r.tailFrames = hasIdleTail(r.kind) ? idleStageTail(h, r) : 0u;
+        stageTails(h, r);
         any = true;
     }
     if (any) aggregate(h);

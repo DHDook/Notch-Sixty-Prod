@@ -1957,9 +1957,14 @@ void n60_layout_graph_free(n60_layout_graph *graph); /* NULL allowed */
 /* ABI v53 (E23 S5a). Idle render path. When the host turns the policy on, n60_graph_process stops rendering after the
  * input has been exact digital zero (every sample +0 or -0; NaN and Inf are not silent) for max(graph tail, 100 ms)
  * with no blocker, and the last rendered block peaked at or below 2^-24 (or the dither step when a DITHER stage is
- * present; the dither noise floor is therefore absent while idle: idle output is exact zero, a deliberate choice). Idle blocks write zeros to the output lanes and run only the keep-running stages (meters, input-over
- * detector, analyser taps, the thermal limiter, the howl guard (v76) and, since E14 S4, the upmix, whose tail holds entry until its output is
- * exact zero, so it keeps its frame grid in step). The first block with a non-zero input sample renders in full in that same call. Any applied
+ * present; the dither noise floor is therefore absent while idle: idle output is exact zero, a deliberate choice).
+ * Idle blocks write zeros to the output lanes and run the keep-running stages (meters, input-over detector, analyser taps,
+ * the thermal limiter, the howl guard (v76) and, since E14 S4, the upmix, whose tail holds entry until its output is exact
+ * zero, so it keeps its frame grid in step). Since E23 S5e the stages whose control state (detectors, gains, measurements,
+ * releases) is still settling also render the silence, their output discarded, until the old full wait is reached (minutes);
+ * they are held after that. n60_idle_status.tailFrames and holdFrames are therefore the audible wait, and idleBlocks are
+ * not all skipped work.
+ * The first block with a non-zero input sample renders in full in that same call. Any applied
  * parameter record, adopted snapshot or rebuild restarts the silence count. A graph that is not idle behaves exactly as before. The
  * policy defaults to off and is never read by the graph for anything else.
  * Blockers (idle is refused while any holds): an active generator or probe feed, an authorised ANC injection or capture,
