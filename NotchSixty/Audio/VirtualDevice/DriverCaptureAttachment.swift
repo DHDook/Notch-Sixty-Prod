@@ -161,13 +161,15 @@ final class DriverCaptureAttachment {
     let layout: VirtualDeviceLayout
     /// The client data for `N60VirtualRingOutputIOProc` on the DAC.
     let outputClientData: UnsafeMutableRawPointer
-    /// E31 S3: the ring prime the reader holds, in DAC frames (part of the delay the app adds on this path).
-    let primeFrames: UInt32
+    /// E31 S3: the ring prime the reader holds, in DAC frames (part of the delay the app adds on this path). Read live:
+    /// it rises when the driver writes blocks larger than the base covers (E36 S9).
+    var primeFrames: UInt32 { source.heldPrimeFrames ?? basePrimeFrames }
+    private let basePrimeFrames: UInt32
 
     private init(source: VirtualDeviceCaptureSource, layout: VirtualDeviceLayout, pump: OpaquePointer, primeFrames: UInt32) {
         self.source = source
         self.layout = layout
-        self.primeFrames = primeFrames
+        self.basePrimeFrames = primeFrames
         self.outputClientData = UnsafeMutableRawPointer(pump)
     }
 

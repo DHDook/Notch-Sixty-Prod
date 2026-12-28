@@ -70,7 +70,13 @@ stream, so macOS shows neither the orange nor the purple capture indicator and a
   soon as its lease is accepted, which can be before any client has played into the device.
 - Size is fixed at 8 MiB (`N60_VD_RING_BYTES`): 384 kHz with 12 channels holds 0.45 s.
 - Header, 4096 bytes, then the frames. The writer is the only writer of `writeFrames` (release); a restart bumps `epoch`.
-  The reader primes to 1024 frames, drops back to that level if the ring runs half full, and re-primes after running dry.
+  The reader holds its prime level after each read (at least 1024 frames), starts and resumes at prime plus one read,
+  drops back to that if the ring runs half full, and re-primes after running dry.
+- Write blocks (vd ring ABI v4, E36 S9): the writer stores each block's frame count in `writeBlockFrames` (header offset
+  28, formerly zero; layout version unchanged). The reader raises its prime level to one read plus one block when that is
+  more, never lowering it until the writer restarts, and steers to the level in force. A raise does not stop playback: if
+  what is queued is too little, the reader runs dry once and re-primes to the new level. A driver before S9 leaves 0 and the
+  base level holds. A reader before S9 ignores the field.
 - The driver must not advertise an input stream and must not become the default input device: the stub probe's input
   stream made macOS choose it as the default input. The device is output only.
 - The app steers the driver's clock with the scalar above so the fill stays at the target; no resampling.
@@ -87,7 +93,11 @@ nothing falls back to the process tap silently (E36 design note 7).
 The app writes `N60VDLease` every `N60_VD_LEASE_RENEW_MS` (250 ms) from a control-plane timer. The driver publishes its
 device only while a lease is valid and removes it `N60_VD_LEASE_EXPIRY_MS` (2 s) after the last write, so a crash or
 force-quit leaves macOS on a real output. `sequence` rises by one per write (the driver ignores an older one);
-`sessionToken` identifies one app run; `validMs` 0 releases at once. Normal Quit writes the release after the system
+`sessionToken` identifies one app run; `validMs` 0 releases at once.
+`flags` (E36 S9, formerly reserved zero): `N60_VD_LEASE_FLAG_LARGE_PERIOD` says the app sizes its cushion for large write
+blocks. The driver reads it when it publishes the device and then reports a zero-timestamp period of 12288 frames (Apple's
+`AudioServerPlugIn.h` minimum is 10923); without it the period stays 1024, so an older app keeps playing as before. An
+older driver ignores the flag. Normal Quit writes the release after the system
 output is restored (S5). If the first write fails the app starts no timer and reports "lease refused".
 
 ## Status model

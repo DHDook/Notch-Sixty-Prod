@@ -12,8 +12,8 @@ import Foundation
 // Switching away: start the tap session while the virtual device is still the default, then restore the output, then
 // release the lease. A missing, refused or unknown-version driver enters `waitingForInputDevice` while the tap session
 // keeps running. Once the path has engaged it never waits: if the virtual device stops being the output or vanishes, or
-// the ring session cannot start, the driver turns off and returns to the tap; it never re-engages by itself or takes
-// back a picked output (owner, 27 Dec 2026).
+// the ring session cannot start, or playback later fails (G47), the driver turns off and returns to the tap; it never
+// re-engages by itself or takes back a picked output (owner, 27 Dec 2026).
 
 /// What the engine side does around a source change. Production closures are `DriverEngineSwitcher`'s (E36 S3b);
 /// tests record the order.
@@ -25,6 +25,9 @@ struct InputSwitchHooks {
     var applyFailure: () -> String? = { nil }
     /// Why the driver source cannot be built, asked before anything is moved or stopped (nil: it can).
     var preflight: () -> String? = { nil }
+    /// E36 G47: playback has failed for a reason the tap path may get round: not mid-switch or mid-rebuild, and every
+    /// output present and free.
+    var playbackFailed: () -> Bool = { false }
     /// A plain message for the main window and menu panel.
     var announce: (String) -> Void = { _ in }
 }
@@ -35,6 +38,7 @@ final class DriverInputCoordinator {
     private(set) var path: AudioInputPath = .processTap
     private(set) var statusMessage: String?
     static let outputChangedMessage = "The virtual audio driver was turned off because the Mac's sound output changed."
+    static let playbackFailedMessage = "The virtual audio driver was turned off because processing failed."
     /// This run has chosen the driver path, so a stored previous output is its own and not a crashed run's.
     private var choseDriverPath = false
     /// The engine has not been moved to the driver's ring: its session, if it runs, is still the tap's.
@@ -72,6 +76,10 @@ final class DriverInputCoordinator {
         self.virtualDeviceUID = virtualDeviceUID
     }
 
+    /// Polls (one every 2 s) a requested takeover may stay unread before the driver is turned off.
+    static let takeoverPollLimit = 5
+    private var pollsAwaitingTakeover: Int?
+
     var status: DriverStatus { driver.refresh() }
 
     /// The switch. Returns the path now in effect (`.virtualDriver` while waiting for the driver: the choice stands).
@@ -104,8 +112,19 @@ final class DriverInputCoordinator {
         }
         if turnOffIfLost() { return }
         switch lifecycle.state {
-        case .running: publishLatency()
+        case .running:
+            // G47 (owner, 27 Dec 2026): a later failure falls back to the tap; silence is kept only if that fails too.
+            if hooks.playbackFailed() { turnOff(Self.playbackFailedMessage) } else { publishLatency() }
         case .waitingForInputDevice:
+            // G49: macOS was asked once. Asking again would take back an output picked meanwhile, so only wait for the
+            // readback, and give up after `takeoverPollLimit` polls.
+            if let waited = pollsAwaitingTakeover, output.defaultOutputUID() != virtualDeviceUID {
+                pollsAwaitingTakeover = waited + 1
+                if waited + 1 >= Self.takeoverPollLimit {
+                    turnOff("The virtual audio driver was turned off because macOS did not switch the output to it.")
+                }
+                return
+            }
             move(to: .switchingInput)
             engageDriver()
         default: break
@@ -119,7 +138,12 @@ final class DriverInputCoordinator {
             if tapStartPending, outputMovedOffVirtualDevice() { releaseOutput() }
             return
         }
-        _ = turnOffIfLost()
+        if turnOffIfLost() { return }
+        // G49: a takeover announced after the call that asked for it.
+        if onTapSession, lifecycle.state == .waitingForInputDevice, output.defaultOutputUID() == virtualDeviceUID {
+            move(to: .switchingInput)
+            engageDriver()
+        }
     }
 
     /// Writes the current total delay to the driver when it changed. Control plane only; called by the poll and on engage.
@@ -146,6 +170,7 @@ final class DriverInputCoordinator {
     // MARK: Steps
 
     private func engageDriver() {
+        pollsAwaitingTakeover = nil
         path = .virtualDriver
         let leased = driver.acquireLease()
         guard leased.isUsable, case .inUse = leased else {
@@ -171,6 +196,13 @@ final class DriverInputCoordinator {
         holdsOutput = false
         unconfirmedReads = 0
         confirmOutput()
+        // G49: the tap session is all that mutes the DAC, so it stays until the virtual device is read back as the
+        // output. macOS may announce that later: the listener (or the poll) comes back here, with the lease kept.
+        if onTapSession, !holdsOutput {
+            pollsAwaitingTakeover = 0
+            enterWaiting(message: "Waiting for macOS to switch the output to the virtual device. Until then audio keeps using the default capture path.")
+            return
+        }
         if onTapSession {
             hooks.fadeOut()
             onTapSession = false
@@ -187,6 +219,7 @@ final class DriverInputCoordinator {
     }
 
     private func releaseDriver() {
+        pollsAwaitingTakeover = nil
         path = .processTap
         holdsOutput = false
         outputAtChoice = nil
@@ -250,8 +283,9 @@ final class DriverInputCoordinator {
     }
 
     /// Turns the path off if it is lost. Engaged: the virtual device is no longer the output (moved, unlisted, driver
-    /// gone). A takeover never read back gets one more look, then counts as moved. Still waiting beside the tap: another output was picked, which a later engage must not override. An output
-    /// that cannot be read is not by itself a change.
+    /// gone); a takeover never read back, with no tap session to keep, gets one more look, then counts as moved. Still
+    /// waiting beside the tap: another output was picked, which a later engage must not override. An output that cannot
+    /// be read is not by itself a change.
     private func turnOffIfLost() -> Bool {
         if onTapSession {
             guard outputMovedOffVirtualDevice(), let current = output.defaultOutputUID() else { return false }
@@ -283,6 +317,9 @@ final class DriverInputCoordinator {
             turnOff("The virtual audio driver was turned off. \(reason)")
             return
         }
+        // A takeover that landed meanwhile is undone first; the running tap session mutes the DAC (G49).
+        restoreOutput()
+        driver.releaseLease()
         enterWaiting(message: "\(reason)\(waiting) Until then audio keeps using the default capture path.")
     }
 

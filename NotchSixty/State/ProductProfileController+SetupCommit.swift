@@ -572,6 +572,8 @@ extension ProductProfileController {
         var error = write.failure
         if missingSetupParts != write.missingParts { missingSetupParts = write.missingParts }  // G90: every start asks
         if let startFailure {
+            // E36 G56: it should be playing and no rule keeps it stopped, so the driver path falls back to the tap.
+            engine.noteSetupLeftStopped(write.wasPlaying && !write.mustStayStopped && write.notRestored.isEmpty)
             error = startFailure
             result.outcome = .stopped(startFailure.localizedDescription)
         } else if let failure = write.failure {

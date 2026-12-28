@@ -13,6 +13,7 @@ final class DriverInputCoordinatorTests: XCTestCase {
         var log: [String] = []
         /// Shares the hooks' event list, so a test sees the order of output moves and engine steps.
         var events: LogBox?
+        var onSet: ((String) -> Void)?
         var refuseSet = false
         /// Reports success but leaves the output where it was.
         var ignoreSet = false
@@ -23,6 +24,7 @@ final class DriverInputCoordinatorTests: XCTestCase {
         func setDefaultOutput(uid: String) -> Bool {
             log.append("set:\(uid)")
             events?.events.append("set:\(uid)")
+            onSet?(uid)
             guard !refuseSet, !absent.contains(uid), isDevicePresent(uid: uid) else { return false }
             if !ignoreSet { current = uid }
             return true
@@ -169,12 +171,39 @@ final class DriverInputCoordinatorTests: XCTestCase {
 
     // MARK: Never an unmuted gap (the DAC may only be the default output while the tap session mutes it)
 
+    func testAFailedEngineTurnsTheDriverOffWithTheTapStartedBeforeTheOutputReturns() {
+        let rig = Rig()
+        rig.engage()
+        rig.coordinator.reconcile()
+        XCTAssertTrue(rig.log.events.isEmpty)
+        rig.playbackFailed = true
+        rig.coordinator.reconcile()
+        XCTAssertEqual(rig.log.events, ["fadeOut", "source:processTap", "fadeIn", "set:dac.uid"])
+        XCTAssertEqual(rig.notes, [DriverInputCoordinator.playbackFailedMessage])
+        XCTAssertFalse(rig.lease.isActive)
+        rig.log.events.removeAll()
+        rig.coordinator.reconcile()
+        XCTAssertTrue(rig.log.events.isEmpty, "never re-engages by itself")
+    }
+
+    func testAFailedEngineIsNotActedOnWhileTheTakeoverIsUnfinished() {
+        let rig = Rig()
+        rig.playbackFailed = true  // the tap session beside the waiting switch is not the driver's to judge
+        rig.output.refuseSet = true
+        rig.coordinator.switchTo(.virtualDriver)
+        rig.coordinator.reconcile()
+        XCTAssertEqual(rig.coordinator.path, .virtualDriver)
+        XCTAssertEqual(rig.coordinator.lifecycle.state, .waitingForInputDevice)
+        XCTAssertTrue(rig.notes.isEmpty)
+    }
+
     /// Hooks with settable failures, sharing one event list with the output.
     private final class Rig {
         let plug = Plug(), output = FakeOutput(), store = FakeStore(), log = LogBox()
         var preflightFailure: String?
         var startFailure: String?
         var ringFailure: String?
+        var playbackFailed = false
         var notes: [String] = []
         private(set) var coordinator: DriverInputCoordinator!
         let lease: DriverLeaseWriter
@@ -194,6 +223,7 @@ final class DriverInputCoordinatorTests: XCTestCase {
                 fadeIn: { [log] in log.events.append("fadeIn") },
                 applyFailure: { failure },
                 preflight: { [unowned self] in preflightFailure },
+                playbackFailed: { [unowned self] in playbackFailed },
                 announce: { [unowned self] in notes.append($0) })
             coordinator = DriverInputCoordinator(driver: driver, output: output, store: store, hooks: hooks)
         }
@@ -335,8 +365,74 @@ final class DriverInputCoordinatorTests: XCTestCase {
         XCTAssertEqual(rig.coordinator.lifecycle.state, .running)
     }
 
-    func testATakeoverThatNeverReadsBackTurnsTheDriverOff() {
+    /// G49: macOS accepting the takeover is not enough; the tap session mutes the DAC until it is read back.
+    func testATakeoverNotYetReadBackKeepsTheTapSession() {
+        for viaListener in [true, false] {
+            let rig = Rig()
+            rig.output.ignoreSet = true
+            rig.coordinator.switchTo(.virtualDriver)
+            rig.coordinator.reconcile()
+            rig.coordinator.reconcile()
+            rig.coordinator.defaultOutputChanged()
+            XCTAssertEqual(rig.coordinator.path, .virtualDriver)
+            XCTAssertEqual(rig.coordinator.lifecycle.state, .waitingForInputDevice)
+            XCTAssertTrue(rig.lease.isActive, "the virtual device stays for macOS to switch to")
+            XCTAssertFalse(rig.log.events.contains { $0 == "fadeOut" || $0.hasPrefix("source:") }, "\(rig.log.events)")
+
+            // It is announced later: only now does the tap stop.
+            rig.log.events.removeAll()
+            rig.output.current = virtual
+            if viaListener { rig.coordinator.defaultOutputChanged() } else { rig.coordinator.reconcile() }
+            XCTAssertEqual(rig.log.events, ["fadeOut", "source:virtualDriver", "fadeIn"])
+            XCTAssertEqual(rig.coordinator.lifecycle.state, .running)
+            XCTAssertNil(rig.coordinator.statusMessage)
+        }
+    }
+
+    /// G49: given up on, or overtaken by the user's pick, while still waiting: the tap never stops.
+    func testAPendingTakeoverThatIsAbandonedLeavesTheTapSessionAlone() {
+        for picked in ["headphones.uid", nil] {
+            let rig = Rig()
+            rig.output.ignoreSet = true
+            rig.coordinator.switchTo(.virtualDriver)
+            if let picked {
+                rig.output.current = picked
+                rig.coordinator.defaultOutputChanged()
+            } else {
+                rig.coordinator.switchTo(.processTap)
+            }
+            XCTAssertEqual(rig.coordinator.path, .processTap)
+            XCTAssertEqual(rig.output.current, picked ?? "dac.uid")
+            XCTAssertNil(rig.store.previousOutputUID)
+            XCTAssertFalse(rig.lease.isActive)
+            XCTAssertFalse(rig.log.events.contains { $0 == "fadeOut" || $0.hasPrefix("source:") }, "\(rig.log.events)")
+        }
+    }
+
+    /// G49: macOS is asked once, so a pick made meanwhile (here the DAC, the output at the choice) is never taken back;
+    /// a takeover still unread after the poll limit turns the driver off with the tap still running.
+    func testAnUnreadTakeoverIsAskedOnceThenGivenUp() {
         let rig = Rig()
+        rig.output.ignoreSet = true
+        rig.coordinator.switchTo(.virtualDriver)
+        for _ in 1..<DriverInputCoordinator.takeoverPollLimit { rig.coordinator.reconcile() }
+        XCTAssertEqual(rig.coordinator.lifecycle.state, .waitingForInputDevice)
+        rig.coordinator.reconcile()
+        XCTAssertEqual(rig.coordinator.path, .processTap)
+        XCTAssertEqual(rig.output.log.count, 1, "\(rig.output.log)")
+        XCTAssertEqual(rig.output.current, "dac.uid")
+        XCTAssertFalse(rig.lease.isActive)
+        XCTAssertNotNil(rig.coordinator.statusMessage)
+        XCTAssertFalse(rig.log.events.contains { $0 == "fadeOut" || $0.hasPrefix("source:") }, "\(rig.log.events)")
+    }
+
+    /// With no tap session to keep, a takeover never read back still turns the driver off.
+    func testATakeoverThatNeverReadsBackWithNoTapSessionTurnsTheDriverOff() {
+        let rig = Rig()
+        rig.engage()
+        rig.startFailure = "no permission"
+        rig.output.current = "dac.uid"
+        rig.coordinator.defaultOutputChanged()
         rig.output.ignoreSet = true
         rig.coordinator.switchTo(.virtualDriver)
         rig.coordinator.reconcile()
@@ -344,7 +440,6 @@ final class DriverInputCoordinatorTests: XCTestCase {
         XCTAssertEqual(rig.coordinator.path, .processTap)
         XCTAssertEqual(rig.output.current, "dac.uid")
         XCTAssertFalse(rig.lease.isActive)
-        XCTAssertEqual(rig.log.events.suffix(2), ["source:processTap", "fadeIn"])
     }
 
     // MARK: The output moved away by the user or macOS (owner ruling, 27 Dec 2026)

@@ -396,12 +396,23 @@ final class SetupCommitTests: XCTestCase {
                 XCTAssertEqual(starts(), 2, label)
                 XCTAssertEqual(result.outcome, failing == 1 ? .rolledBack("injected") : .stopped("injected"), label)
                 XCTAssertEqual(result.processingWasStopped, failing == 2, label)
+                // E36 G56: left stopped by the failed starts alone, so the driver path would fall back to the tap.
+                XCTAssertEqual(app.engine.needsTapFallbackForInputSwitch, failing == 2, label)
                 var after = end(app)
                 XCTAssertEqual(after.playing, failing == 1, label)
                 after.playing = true
                 XCTAssertEqual(after, before, "\(label): the earlier setup is whole")
                 XCTAssertNotNil(app.profiles.lastErrorDescription, label)
+                if failing == 2 {  // the fallback's start plays, and asks for the rack the change's stop dropped (G55)
+                    var rebuilds = 0
+                    app.engine.onAudioUnitRackRequiresRebuild = { rebuilds += 1 }
+                    try app.engine.startForInputSwitch()
+                    XCTAssertEqual(app.engine.lifecycleState, .running, label)
+                    XCTAssertEqual(rebuilds, 1, label)
+                    XCTAssertFalse(app.engine.needsTapFallbackForInputSwitch, label)
+                }
                 app.engine.stop()
+                XCTAssertFalse(app.engine.needsTapFallbackForInputSwitch, "\(label): a user Stop wins")
                 XCTAssertEqual(try relaunched(), before.setup, label)
             }
         }
@@ -419,6 +430,7 @@ final class SetupCommitTests: XCTestCase {
         XCTAssertEqual(starts(), 0)
         XCTAssertEqual(app.engine.lifecycleState, .idle)
         XCTAssertEqual(app.engine.speakerRoutingConfiguration, Self.active, "the crossover is back all the same")
+        XCTAssertFalse(app.engine.needsTapFallbackForInputSwitch, "a missing part must stay stopped (E36 G56)")
     }
 
     func testAPartThatCannotBePutBackOnALiveChangeStopsPlayback() async throws {

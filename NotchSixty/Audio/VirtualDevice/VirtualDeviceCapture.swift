@@ -163,13 +163,20 @@ final class VirtualDeviceCaptureSource: CaptureSource, @unchecked Sendable {
 
     var captureDeviceID: AudioDeviceID { AudioDeviceID(kAudioObjectUnknown) }
 
-    /// The fill the ring reader primes to and the steering holds: two of the largest callbacks or 1024 frames, whichever is
-    /// more (E31 S3: part of the delay the app adds on the driver path).
+    /// The base fill the ring reader holds: two of the largest callbacks or 1024 frames, whichever is more. The reader raises
+    /// it to one read plus one driver write block when that is more (E36 S9); `heldPrimeFrames` is the value in force.
     static func primeFrames(maxCallbackFrames: UInt32) -> UInt32 { Swift.max(UInt32(1024), maxCallbackFrames.multipliedReportingOverflow(by: 2).overflow ? .max : maxCallbackFrames * 2) }
 
     init(mapper: any VirtualRingMapper = SystemVirtualRingMapper(), access: any DriverPluginAccess) {
         self.mapper = mapper
         self.control = DriverControlWriter(access: access)
+    }
+
+    /// The fill the reader holds now, which the steering targets (E31 S3: part of the delay the app adds on the driver
+    /// path). It can rise above the base while the source is open. Nil when closed.
+    var heldPrimeFrames: UInt32? {
+        lock.lock(); defer { lock.unlock() }
+        return openPump.map { n60_vd_ring_reader_prime_frames(N60VirtualRingPumpReader($0)) }
     }
 
     var isOpen: Bool {
@@ -237,6 +244,7 @@ final class VirtualDeviceCaptureSource: CaptureSource, @unchecked Sendable {
     func steerOnce(dt: Double) -> Double? {
         lock.lock(); defer { lock.unlock() }
         guard let pump = openPump else { return nil }
+        steer.targetFrames = Double(n60_vd_ring_reader_prime_frames(N60VirtualRingPumpReader(pump)))
         let mean = n60_vd_ring_reader_mean_fill(N60VirtualRingPumpReader(pump), &previousSum, &previousSamples)
         guard mean >= 0 else { return nil }  // nothing played in the window (priming): leave the clock alone
         clockScalar = n60_vd_steer_update(&steer, mean, dt)

@@ -63,6 +63,12 @@ static void testGeometry() {
     CHECK(n60_vd_ring_reader_attach(&r, mem.data(), mem.size(), 0) == N60_VD_ERR_VERSION, "unknown layout version refused");
 }
 
+// Writes `count` frames in blocks of `chunk`, so the writer's reported block size is `chunk`.
+static void writeChunked(std::vector<unsigned char> &mem, uint32_t channels, uint64_t first, uint32_t count, uint32_t chunk) {
+    for (uint32_t done = 0; done < count; done += chunk)
+        writeFrames(mem, channels, first + done, count - done < chunk ? count - done : chunk);
+}
+
 // Steady state: writer and reader at the same clock, jittered block sizes; every sample arrives in order, bit exact.
 static void testStreaming(double rate, uint32_t channels) {
     auto mem = makeRing(channels, static_cast<uint32_t>(rate));
@@ -103,7 +109,7 @@ static void testChannelMapping() {
     auto mem = makeRing(6, 48000);
     n60_vd_ring_reader reader;
     n60_vd_ring_reader_attach(&reader, mem.data(), mem.size(), 64);
-    writeFrames(mem, 6, 0, 256);
+    writeChunked(mem, 6, 0, 256, 16);
     std::vector<float> out(64 * 8);
     uint32_t got = n60_vd_ring_read(&reader, out.data(), 64, 8);  // wider than the ring: extras are zero
     CHECK(got == 64, "full block");
@@ -137,22 +143,25 @@ static void testLargeCallbacks() {
 static void testUnderrunAndPrime() {
     auto mem = makeRing(2, 48000);
     n60_vd_ring_reader reader;
-    n60_vd_ring_reader_attach(&reader, mem.data(), mem.size(), 256);
-    std::vector<float> out(512 * 2, 1.0f);
+    n60_vd_ring_reader_attach(&reader, mem.data(), mem.size(), 1024);
+    std::vector<float> out(600 * 2, 1.0f);
     CHECK(n60_vd_ring_read(&reader, out.data(), 128, 2) == 0 && out[0] == 0.0f, "silence before data");
     CHECK(reader.underrunFrames == 0, "start-up silence is not an underrun");
-    writeFrames(mem, 2, 0, 200);
-    CHECK(n60_vd_ring_read(&reader, out.data(), 128, 2) == 0, "below the prime level stays silent");
-    writeFrames(mem, 2, 200, 200);
+    writeChunked(mem, 2, 0, 1088, 64);
+    CHECK(n60_vd_ring_read(&reader, out.data(), 128, 2) == 0, "below prime plus one read stays silent");
+    writeChunked(mem, 2, 1088, 64, 64);
     CHECK(n60_vd_ring_read(&reader, out.data(), 128, 2) == 128, "primed: audio flows");
-    // Drain: 272 left, ask for 512.
-    const uint32_t got = n60_vd_ring_read(&reader, out.data(), 512, 2);
-    CHECK(got == 272, "partial block when the ring runs dry");
-    CHECK(reader.underrunFrames == 512 - 272, "underrun counted");
-    CHECK(out[got * 2] == 0.0f && out[511 * 2] == 0.0f, "rest is silence");
+    CHECK(reader.fillFrames == 1024, "the fill after the first read is the prime level, the steering target");
+    CHECK(n60_vd_ring_read(&reader, out.data(), 512, 2) == 512, "512 of the 1024");
+    // Drain: 512 left, ask for 600.
+    const uint32_t got = n60_vd_ring_read(&reader, out.data(), 600, 2);
+    CHECK(got == 512, "partial block when the ring runs dry");
+    CHECK(reader.underrunFrames == 600 - 512, "underrun counted");
+    CHECK(out[got * 2] == 0.0f && out[599 * 2] == 0.0f, "rest is silence");
     // Re-primes before playing again.
-    writeFrames(mem, 2, 400, 100);
+    writeChunked(mem, 2, 1152, 128, 64);
     CHECK(n60_vd_ring_read(&reader, out.data(), 64, 2) == 0, "re-prime after an underrun");
+    CHECK(n60_vd_ring_reader_prime_frames(&reader) == 1024, "small blocks leave the base prime alone");
 }
 
 static void testDropAndEpoch() {
@@ -162,26 +171,101 @@ static void testDropAndEpoch() {
     std::vector<float> out(256 * 2);
     uint64_t written = 0;
     const uint32_t cap = n60_vd_ring_capacity_frames(2);
-    while (written < cap * 3 / 4) { writeFrames(mem, 2, written, 4096); written += 4096; }
+    while (written < cap * 3 / 4) { writeFrames(mem, 2, written, 256); written += 256; }
     const uint32_t got = n60_vd_ring_read(&reader, out.data(), 256, 2);
     CHECK(got == 256 && reader.droppedFrames > 0, "a ring that ran too full drops to the prime level");
-    CHECK(out[0] == sampleAt(written - 512, 0), "after the drop, the newest prime level is played");
-    CHECK(reader.fillFrames == 512 - 256, "fill reported");
+    CHECK(out[0] == sampleAt(written - 768, 0), "after the drop, the newest prime level and one read are kept");
+    CHECK(reader.fillFrames == 512, "fill reported");
     // Writer restart: epoch changes, reader re-primes at the new position.
     n60_vd_ring_writer_init(mem.data(), mem.size(), 2, 48000);
     CHECK(n60_vd_ring_read(&reader, out.data(), 256, 2) == 0 && reader.epochChanges == 1, "epoch change re-primes");
-    writeFrames(mem, 2, 0, 1024);
+    writeChunked(mem, 2, 0, 1024, 256);
     CHECK(n60_vd_ring_read(&reader, out.data(), 256, 2) == 256 && out[0] == sampleAt(0, 0), "plays the new stream from its start");
     // Restart with a different channel count: the reader re-reads the geometry and plays aligned audio.
     n60_vd_ring_writer_init(mem.data(), mem.size(), 6, 48000);
     CHECK(n60_vd_ring_read(&reader, out.data(), 256, 2) == 0, "re-primes after a geometry change");
-    writeFrames(mem, 6, 0, 1024);
+    writeChunked(mem, 6, 0, 1024, 256);
     CHECK(n60_vd_ring_read(&reader, out.data(), 256, 2) == 256 && out[0] == sampleAt(0, 0) && out[1] == sampleAt(0, 1) &&
               out[2] == sampleAt(1, 0), "aligned after a channel-count change");
     // Invalid header: write refuses instead of dividing by zero.
     std::vector<unsigned char> blank(N60_VD_RING_BYTES, 0);
     float one[2] = {0, 0};
     CHECK(n60_vd_ring_write(blank.data(), one, 1, 0) == 0, "write on an unwritten ring does nothing");
+}
+
+// E36 S9 (G41): large writer blocks raise the prime level to one read plus one block, only upwards, until a restart.
+static void testPrimeFollowsWriteBlock() {
+    auto mem = makeRing(2, 48000);
+    n60_vd_ring_reader reader;
+    n60_vd_ring_reader_attach(&reader, mem.data(), mem.size(), 1024);
+    std::vector<float> out(512 * 2);
+    writeFrames(mem, 2, 0, 4096);
+    CHECK(n60_vd_ring_read(&reader, out.data(), 512, 2) == 0, "one 4096 block is not yet prime plus a read");
+    CHECK(n60_vd_ring_reader_prime_frames(&reader) == 4608, "read + block");
+    writeFrames(mem, 2, 4096, 4096);
+    CHECK(n60_vd_ring_read(&reader, out.data(), 512, 2) == 512, "plays");
+    writeFrames(mem, 2, 8192, 256);
+    n60_vd_ring_read(&reader, out.data(), 512, 2);
+    CHECK(n60_vd_ring_reader_prime_frames(&reader) == 4608, "never lowered while the writer runs");
+    reinterpret_cast<n60_vd_ring_header *>(mem.data())->writeBlockFrames = 0xFFFFFFFFu;  // hostile value
+    n60_vd_ring_read(&reader, out.data(), 512, 2);
+    CHECK(n60_vd_ring_reader_prime_frames(&reader) == 512 + N60_VD_RING_MAX_WRITE_BLOCK, "a block size is bounded");
+    n60_vd_ring_writer_init(mem.data(), mem.size(), 2, 48000);
+    n60_vd_ring_read(&reader, out.data(), 512, 2);
+    CHECK(n60_vd_ring_reader_prime_frames(&reader) == 1024, "a restart returns to the base");
+    // A driver before S9 never reports a block: the base holds.
+    writeFrames(mem, 2, 0, 4096);
+    reinterpret_cast<n60_vd_ring_header *>(mem.data())->writeBlockFrames = 0;
+    n60_vd_ring_read(&reader, out.data(), 512, 2);
+    CHECK(n60_vd_ring_reader_prime_frames(&reader) == 1024, "unknown block size");
+}
+
+// E36 S9 (G41): the whole loop. The writer delivers blocks on its own (offset) clock; the steered scalar takes effect at the
+// next 12288-frame period boundary at least 5 ms ahead, as the driver applies it. No underrun or drop after the start.
+// The scalar itself is not asserted: with whole blocks the after-read fill beats slowly and the steering follows it (G52).
+static void testLargeBlockLoop() {
+    constexpr double kPeriod = 12288.0;
+    std::vector<float> block(6144 * 2, 0.25f), out(4096 * 2);
+    for (double rate : kRates) {
+        for (uint32_t w : {384u, 512u, 4096u, 6144u}) {
+            for (uint32_t d : {128u, 512u, 4096u}) {
+                for (double ppm : {-200.0, 200.0}) {
+                    auto mem = makeRing(2, static_cast<uint32_t>(rate));
+                    n60_vd_ring_reader reader;
+                    const uint32_t base = d * 2 > 1024 ? d * 2 : 1024;
+                    n60_vd_ring_reader_attach(&reader, mem.data(), mem.size(), base);
+                    n60_vd_steer s;
+                    n60_vd_steer_init(&s, rate, base);
+                    double applied = 1.0, next = 1.0, switchAt = -1.0, sent = 0.0;
+                    double tw = w / (rate * (1.0 + ppm * 1e-6)), tr = 0.37 * d / rate, tc = 0.25;
+                    uint64_t ps = 0, pc = 0;
+                    const double seconds = 240.0;  // long enough for an uncorrected 200 ppm to use up the margin
+                    while (tr < seconds) {
+                        if (tw <= tr && tw <= tc) {
+                            n60_vd_ring_write(mem.data(), block.data(), w, 1);
+                            sent += w;
+                            if (switchAt >= 0.0 && sent >= switchAt) { applied = next; switchAt = -1.0; }
+                            tw += w / (rate * (1.0 + ppm * 1e-6) * applied);
+                        } else if (tc <= tr) {
+                            s.targetFrames = n60_vd_ring_reader_prime_frames(&reader);
+                            const double mean = n60_vd_ring_reader_mean_fill(&reader, &ps, &pc);
+                            if (mean >= 0.0) {
+                                next = n60_vd_steer_update(&s, mean, 0.25);
+                                if (switchAt < 0.0) switchAt = (std::floor((sent + 0.005 * rate) / kPeriod) + 1.0) * kPeriod;
+                            }
+                            tc += 0.25;
+                        } else {
+                            n60_vd_ring_read(&reader, out.data(), d, 2);
+                            tr += d / rate;
+                        }
+                    }
+                    const uint32_t expected = d + w > base ? d + w : base;
+                    CHECK(n60_vd_ring_reader_prime_frames(&reader) == expected, "prime is max(base, read + block)");
+                    CHECK(reader.underrunFrames == 0 && reader.droppedFrames == 0, "large blocks stream without a gap");
+                }
+            }
+        }
+    }
 }
 
 // Two real threads: nothing torn, nothing out of order (frames may be dropped, never reordered or mixed).
@@ -278,7 +362,7 @@ static void testMeanFill() {
     n60_vd_ring_reader_attach(&reader, mem.data(), mem.size(), 256);
     uint64_t ps = 0, pc = 0;
     CHECK(n60_vd_ring_reader_mean_fill(&reader, &ps, &pc) < 0, "no samples yet");
-    writeFrames(mem, 2, 0, 1000);
+    writeChunked(mem, 2, 0, 1000, 100);
     std::vector<float> out(100 * 2);
     n60_vd_ring_read(&reader, out.data(), 100, 2);  // fill 900 after
     n60_vd_ring_read(&reader, out.data(), 100, 2);  // 800
@@ -486,6 +570,8 @@ int main() {
     testLargeCallbacks();
     testUnderrunAndPrime();
     testDropAndEpoch();
+    testPrimeFollowsWriteBlock();
+    testLargeBlockLoop();
     testThreads();
     testSteering();
     testMeanFill();

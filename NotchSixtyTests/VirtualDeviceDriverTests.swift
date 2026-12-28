@@ -217,7 +217,7 @@ final class VirtualDeviceDriverTests: XCTestCase {
         XCTAssertEqual(plugIn.leases.map(\.sequence), [1, 2, 3, 4, 5])
         XCTAssertTrue(plugIn.leases.allSatisfy {
             $0.validMs == N60_VD_LEASE_EXPIRY_MS && $0.sessionToken == 9
-                && $0.protocolVersion == N60_VD_PROTOCOL_VERSION && $0.reserved == 0
+                && $0.protocolVersion == N60_VD_PROTOCOL_VERSION && $0.flags == UInt32(N60_VD_LEASE_FLAG_LARGE_PERIOD)
         })
         // A second acquire neither restarts the timer nor writes another first lease.
         _ = model.acquireLease()
