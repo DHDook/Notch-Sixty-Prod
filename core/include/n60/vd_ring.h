@@ -12,7 +12,10 @@
  * numbers, never wrapped; frame n lives at slot n % capacityFrames. A writer restart bumps `epoch`.
  *
  * Realtime: n60_vd_ring_read and n60_vd_ring_write allocate nothing, take no lock and make no system call. Latency: the
- * reader adds `primeFrames` of fill (default 1024 frames; the app passes the larger of 1024 and two callbacks) and nothing else. Rates: any, the ring carries frames, not
+ * reader holds `primeFrames` of fill after each read and nothing else. It is the base (default 1024 frames; the app passes
+ * the larger of 1024 and two callbacks), raised to one read plus one writer block when that is more (ABI v4, E36 S9: a
+ * client with a large buffer makes the driver write large blocks). It stays raised until the writer restarts. Playback
+ * starts, and resumes, at primeFrames plus one read. Rates: any, the ring carries frames, not
  * seconds. Channels: 1 to N60_VD_RING_MAX_CHANNELS in the ring, any count out (extra ring channels are dropped, extra
  * output channels are zero). Reset: attach, epoch change and underrun re-prime.
  */
@@ -26,7 +29,7 @@
 extern "C" {
 #endif
 
-#define N60_VD_RING_ABI_VERSION 3u
+#define N60_VD_RING_ABI_VERSION 4u
 
 #define N60_VD_RING_MAGIC 0x4E365652u /* 'N6VR' */
 #define N60_VD_RING_LAYOUT_VERSION 1u
@@ -34,6 +37,8 @@ extern "C" {
 /* Fixed size: 384 kHz x 12 channels holds 0.45 s, 384 kHz x 16 channels 0.34 s. */
 #define N60_VD_RING_BYTES 8388608u /* 8 MiB; a plain literal so Swift imports it */
 #define N60_VD_RING_MAX_CHANNELS 16u
+/* Largest writer block the reader sizes its fill for (E36 S9); a larger reported block counts as this. */
+#define N60_VD_RING_MAX_WRITE_BLOCK 16384u
 
 /* Header, little-endian, 8-byte aligned. Fields marked (atomic) are accessed with acquire/release atomics only. */
 typedef struct n60_vd_ring_header {
@@ -44,7 +49,7 @@ typedef struct n60_vd_ring_header {
     uint32_t capacityFrames;
     uint32_t headerBytes;
     uint32_t epoch;           /* (atomic) bumped by the writer on every restart */
-    uint32_t reserved0;
+    uint32_t writeBlockFrames; /* (atomic, relaxed) frames in the writer's last block; 0 unknown (a driver before E36 S9) */
     uint64_t writeFrames;     /* (atomic) frames written since the epoch began */
     uint64_t lastHostTime;    /* (atomic) host time at the end of the last write, 0 if unknown */
     uint64_t reserved1[4];
@@ -73,8 +78,8 @@ typedef struct n60_vd_ring_reader {
     uint32_t epoch;
     uint32_t channels;
     uint32_t capacityFrames;
-    uint32_t primeFrames;     /* fill needed before output starts, and the fill kept after a drop */
-    uint32_t highFrames;      /* above this the reader drops back to primeFrames */
+    uint32_t primeFrames;     /* (atomic, relaxed) fill held after each read; see n60_vd_ring_reader_prime_frames */
+    uint32_t highFrames;      /* above this the reader drops back to primeFrames plus the read */
     uint32_t running;         /* 0 priming (silence), 1 playing */
     uint32_t fillFrames;      /* (atomic, relaxed) fill at the end of the last read */
     uint32_t hasPlayed;       /* 1 once real audio has been output */
@@ -84,6 +89,7 @@ typedef struct n60_vd_ring_reader {
     uint64_t droppedFrames;   /* (atomic) frames skipped because the ring ran too full */
     uint64_t overruns;        /* (atomic) times the writer lapped the reader mid-read */
     uint64_t epochChanges;    /* (atomic) */
+    uint32_t basePrimeFrames; /* the attach value; primeFrames returns to it when the writer restarts */
 } n60_vd_ring_reader;
 
 /* Control plane. Validates the ring and primes the reader. primeFrames 0 picks 1024; it is clamped to a quarter of the ring. */
@@ -91,6 +97,9 @@ int n60_vd_ring_reader_attach(n60_vd_ring_reader *reader, const void *base, size
 /* Realtime. Writes `frames` interleaved frames of `outChannels` into `out`: real programme when primed, silence else.
  * Returns the number of real frames written (the rest is silence). */
 uint32_t n60_vd_ring_read(n60_vd_ring_reader *reader, float *out, uint32_t frames, uint32_t outChannels);
+
+/* Control plane (relaxed). The fill the reader holds now: the steering target and the delay the ring adds. */
+uint32_t n60_vd_ring_reader_prime_frames(const n60_vd_ring_reader *reader);
 
 /* Control plane. Mean fill in frames over the reads since the last call (pass the same two counters each time, zero at
  * first); a negative value means no running read happened in the window. */

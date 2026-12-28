@@ -243,7 +243,7 @@ final class DriverLeaseWriter: @unchecked Sendable {
         sequence += 1
         var lease = N60VDLease(
             protocolVersion: VirtualDeviceProtocol.currentVersion, sessionToken: sessionToken,
-            sequence: sequence, validMs: validMs, reserved: 0
+            sequence: sequence, validMs: validMs, flags: UInt32(N60_VD_LEASE_FLAG_LARGE_PERIOD)
         )
         let data = withUnsafeBytes(of: &lease) { Data($0) }
         return access.writeData(object: plugIn, selector: N60_VD_PROP_LEASE, data: data)

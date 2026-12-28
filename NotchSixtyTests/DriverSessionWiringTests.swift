@@ -41,10 +41,14 @@ final class DriverSessionWiringTests: XCTestCase {
         /// The user's Stop (any path that ends in `AudioIOEngine.stop`).
         var notes: [String] = []
         func noteInputSwitch(_ message: String) { notes.append(message) }
-        func userStop() { log.append("userStop"); running = false; failed = false }
+        func userStop() { log.append("userStop"); running = false; failed = false; userStopsForInputSwitch += 1 }
+        var userStopsForInputSwitch = 0
+        var silencesWhileOffForInputSwitch = false
+        var restartsSilent = false
+        func restartSilentForInputSwitch() { restartsSilent = true }
         func startForInputSwitch() throws {
             if failed { stopForInputSwitch() }
-            log.append("start:\(selection.current == nil ? "tap" : "driver")")
+            log.append("start:\(selection.current == nil ? "tap" : "driver")\(restartsSilent ? ":silent" : "")")
             do { try opener?() } catch { failed = !refusalLeavesIdle; throw error }
             if let startError { failed = true; throw startError }
             running = true
@@ -95,10 +99,11 @@ final class DriverSessionWiringTests: XCTestCase {
                     request(plug, ring: ring, scheduler: scheduler), outputUID: "dac", outputDeviceID: 5, dacRate: rate,
                     maxCallbackFrames: 512, channelCount: channels, clientData: &token, captureProc: Self.captureProc,
                     outputProc: Self.outputProc)
-                // The reader attaches at the live edge, so the driver's frames arrive after the app has attached.
-                var block = [Float](repeating: 0, count: 4096 * channels)
-                for frame in 0..<4096 { for channel in 0..<channels { block[frame * channels + channel] = Float(channel + 1) / 16 } }
-                _ = block.withUnsafeBufferPointer { n60_vd_ring_write(ring.storage, $0.baseAddress, 4096, 1) }
+                // The reader attaches at the live edge, so the driver's frames arrive after the app has attached, in blocks of
+                // the client's size (the reader sizes its cushion from it, E36 S9).
+                var block = [Float](repeating: 0, count: 512 * channels)
+                for frame in 0..<512 { for channel in 0..<channels { block[frame * channels + channel] = Float(channel + 1) / 16 } }
+                for _ in 0..<8 { _ = block.withUnsafeBufferPointer { n60_vd_ring_write(ring.storage, $0.baseAddress, 512, 1) } }
                 XCTAssertEqual(scheduler.intervals, [VirtualDeviceProtocol.leaseRenewMs], "steering runs on the control timer")
                 XCTAssertEqual(plug.writes.filter { $0.selector == N60_VD_PROP_LAYOUT }.count, 1)
 
@@ -314,6 +319,41 @@ final class DriverSessionWiringTests: XCTestCase {
         coordinator.reconcile()
         XCTAssertEqual(engine.log, before)
         XCTAssertTrue(engine.running)
+    }
+
+    /// G48: a Stop on the idle engine cancels the owed tap restart, however it was refused. With processing-off silence
+    /// the restart becomes the silent session, and the output stays on the virtual device until that runs.
+    func testAUserStopWhileATapRestartIsOwedNeverTurnsProcessingOn() {
+        struct Refused: Error {}
+        for silences in [false, true] {
+            for leavesIdle in [false, true] {
+                let (coordinator, engine, _, _, _) = makeSwitch()
+                coordinator.switchTo(.virtualDriver)
+                engine.silencesWhileOffForInputSwitch = silences
+                engine.refusalLeavesIdle = leavesIdle
+                var refuses = true
+                engine.opener = { if refuses { throw Refused() } }
+                coordinator.switchTo(.processTap)
+                XCTAssertEqual(coordinator.lifecycle.state, .waitingForInputDevice)
+                engine.userStop()
+                engine.log.removeAll()
+                if silences {
+                    coordinator.reconcile()
+                    XCTAssertEqual(engine.log.last, "start:tap:silent")
+                    XCTAssertEqual(coordinator.lifecycle.state, .waitingForInputDevice, "still owed, the output not released")
+                }
+                refuses = false
+                engine.log.removeAll()
+                coordinator.reconcile()
+                XCTAssertEqual(engine.log.filter { $0.hasPrefix("start") }, silences ? ["start:tap:silent"] : [],
+                               "silences \(silences), idle \(leavesIdle)")
+                XCTAssertEqual(engine.running, silences)
+                XCTAssertEqual(coordinator.lifecycle.state, .running)
+                engine.log.removeAll()
+                coordinator.reconcile()
+                XCTAssertTrue(engine.log.isEmpty)
+            }
+        }
     }
 
     /// G22: the three layouts with no protocol code are refused with their own name, in the stereo and binaural paths.

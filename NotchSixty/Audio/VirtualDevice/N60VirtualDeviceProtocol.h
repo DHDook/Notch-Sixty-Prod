@@ -54,6 +54,11 @@ extern "C" {
 #define N60_VD_LEASE_RENEW_MS  250u
 #define N60_VD_LEASE_EXPIRY_MS 2000u
 
+/* Lease flag (E36 S9): this app sizes its ring cushion for large write blocks, so the driver may publish the device with
+ * a zero-timestamp period above Apple's minimum (which lets clients use large buffers). Without it the driver keeps the
+ * short period, so an older app keeps playing. Read when the device is published. */
+#define N60_VD_LEASE_FLAG_LARGE_PERIOD 0x1u
+
 /// Lease value. `validMs` of 0 releases the lease at once (normal Quit). `sequence` rises by one per write so the
 /// driver can ignore a stale or replayed write. `sessionToken` identifies one app run.
 typedef struct N60VDLease {
@@ -61,7 +66,7 @@ typedef struct N60VDLease {
     uint32_t sessionToken;
     uint64_t sequence;
     uint32_t validMs;
-    uint32_t reserved; /* zero */
+    uint32_t flags; /* N60_VD_LEASE_FLAG_*, otherwise zero; a driver before E36 S9 ignores it */
 } N60VDLease;
 
 #ifdef __cplusplus

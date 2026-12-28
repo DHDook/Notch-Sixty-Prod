@@ -61,6 +61,7 @@ int n60_vd_ring_writer_init(void *base, size_t bytes, uint32_t channels, uint32_
     h->sampleRate = sampleRate;
     h->capacityFrames = capacity;
     h->headerBytes = N60_VD_RING_HEADER_BYTES;
+    storeRelaxed<uint32_t>(h->writeBlockFrames, 0);
     storeRelaxed<uint64_t>(h->writeFrames, 0);
     storeRelaxed<uint64_t>(h->lastHostTime, 0);
     storeRelease<uint32_t>(h->epoch, epoch + 1u);
@@ -82,6 +83,7 @@ uint32_t n60_vd_ring_write(void *base, const float *interleaved, uint32_t frames
         if (++slot == capacity) slot = 0;
     }
     storeRelaxed<uint64_t>(h->lastHostTime, hostTime);
+    storeRelaxed<uint32_t>(h->writeBlockFrames, frames);
     storeRelease<uint64_t>(h->writeFrames, w + frames);
     return frames;
 }
@@ -102,6 +104,7 @@ int n60_vd_ring_reader_attach(n60_vd_ring_reader *reader, const void *base, size
     uint32_t prime = primeFrames == 0 ? 1024u : primeFrames;
     if (prime > reader->capacityFrames / 4u) prime = reader->capacityFrames / 4u;
     reader->primeFrames = prime;
+    reader->basePrimeFrames = prime;
     reader->highFrames = reader->capacityFrames / 2u;
     reader->epoch = loadAcquire(h->epoch);
     reader->readPos = loadAcquire(h->writeFrames);
@@ -130,19 +133,36 @@ uint32_t n60_vd_ring_read(n60_vd_ring_reader *r, float *out, uint32_t frames, ui
         r->channels = ch;
         r->capacityFrames = h->capacityFrames;
         r->highFrames = r->capacityFrames / 2u;
-        if (r->primeFrames > r->capacityFrames / 4u) r->primeFrames = r->capacityFrames / 4u;
+        const uint32_t quarter = r->capacityFrames / 4u;  // a restart forgets the old writer's block size
+        storeRelaxed<uint32_t>(r->primeFrames, r->basePrimeFrames < quarter ? r->basePrimeFrames : quarter);
     } else if (w < r->readPos) {
         r->readPos = w;
         r->running = 0;
     }
-    uint64_t fill = w - r->readPos;
-    if (fill > r->highFrames) {  // too full: skip to the prime level, counted as dropped
-        const uint64_t keep = r->primeFrames;
-        addRelaxed<uint64_t>(r->droppedFrames, fill - keep);
-        r->readPos = w - keep;
-        fill = keep;
+    // Writer blocks arrive whole, so the fill held after a read must cover one read and one block, or the reader can run
+    // dry just before the next block lands. Raising it does not interrupt playback: if what is queued is too little, the
+    // reader runs dry once and re-primes to the new level.
+    uint32_t block = loadRelaxed(h->writeBlockFrames);  // read after writeFrames, so at least as new as `w`
+    if (block > N60_VD_RING_MAX_WRITE_BLOCK) block = N60_VD_RING_MAX_WRITE_BLOCK;
+    if (block > 0) {
+        const uint64_t quarter = r->capacityFrames / 4u;
+        uint64_t need = static_cast<uint64_t>(frames) + block;
+        if (need > quarter) need = quarter;
+        if (need > r->primeFrames) {
+            storeRelaxed<uint32_t>(r->primeFrames, static_cast<uint32_t>(need));
+        }
     }
-    if (!r->running && fill >= r->primeFrames) r->running = 1;
+    // Start one read above the prime level, so the fill after the first read is already the steering target.
+    uint64_t startFill = static_cast<uint64_t>(r->primeFrames) + frames;
+    if (startFill > r->highFrames) startFill = r->highFrames;
+
+    uint64_t fill = w - r->readPos;
+    if (fill > r->highFrames) {  // too full: skip back to the start level, counted as dropped
+        addRelaxed<uint64_t>(r->droppedFrames, fill - startFill);
+        r->readPos = w - startFill;
+        fill = startFill;
+    }
+    if (!r->running && fill >= startFill) r->running = 1;
 
     const uint32_t capacity = r->capacityFrames;
     uint32_t produced = 0;
@@ -189,6 +209,10 @@ uint32_t n60_vd_ring_read(n60_vd_ring_reader *r, float *out, uint32_t frames, ui
         addRelaxed<uint64_t>(r->fillSamples, 1);
     }
     return produced;
+}
+
+uint32_t n60_vd_ring_reader_prime_frames(const n60_vd_ring_reader *r) {
+    return r == nullptr ? 0u : loadRelaxed(r->primeFrames);
 }
 
 double n60_vd_ring_reader_mean_fill(const n60_vd_ring_reader *r, uint64_t *prevSum, uint64_t *prevSamples) {

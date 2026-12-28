@@ -13,6 +13,12 @@ protocol InputSwitchEngine: AnyObject {
     func stopForInputSwitch()
     func startForInputSwitch() throws
     func noteInputSwitch(_ message: String)
+    /// Counts the user's Stops, including one pressed while the engine is idle (G48).
+    var userStopsForInputSwitch: Int { get }
+    /// A Stop keeps a silent session on the output (processing-off silence, E38 I6).
+    var silencesWhileOffForInputSwitch: Bool { get }
+    /// The next `startForInputSwitch` starts that silent session and never turns processing on.
+    func restartSilentForInputSwitch()
 }
 
 @MainActor
@@ -27,6 +33,9 @@ extension AudioIOEngine: InputSwitchEngine {
     }
     var isFailedForInputSwitch: Bool { lifecycleState == .failed }
     func noteInputSwitch(_ message: String) { setLastError(message) }
+    var userStopsForInputSwitch: Int { transport.userStops }
+    var silencesWhileOffForInputSwitch: Bool { transport.processingOffHoldAllowed }
+    func restartSilentForInputSwitch() { transport.inputSwitchRestartsSilent = true }
     func startForInputSwitch() throws {
         // `start` does nothing from the failed state, so a retry after a failed start clears it first.
         if lifecycleState == .failed { stop() }
@@ -47,6 +56,8 @@ final class DriverEngineSwitcher {
     /// Why the engine is stopped and the poll may start it again (G21).
     private enum Retry { case none, afterFade, afterFailedStart }
     private var retry = Retry.none
+    /// The user Stop count when the owed restart was refused.
+    private var userStopsAtRefusal = 0
     private(set) var failure: String?
 
     init(selection: DriverCaptureSelection = .shared, request: @escaping () -> DriverCaptureSelection.Request?) {
@@ -77,8 +88,25 @@ final class DriverEngineSwitcher {
 
     static let notReadyMessage = "The virtual audio driver is not ready (no app group or driver object)."
 
+    /// G48: a user Stop since the restart was refused. Processing stays off. What is still owed is what that Stop would
+    /// have left running: the silent processing-off session (so the output is muted before it returns to the DAC), or
+    /// with silence off nothing, and macOS plays the output directly as after any Stop.
+    private func honourUserStop() {
+        guard retry != .none, let engine, engine.userStopsForInputSwitch != userStopsAtRefusal else { return }
+        userStopsAtRefusal = engine.userStopsForInputSwitch
+        guard engine.silencesWhileOffForInputSwitch else { retry = .none; wasRunning = false; return }
+        engine.restartSilentForInputSwitch()
+        retry = .afterFade
+    }
+
+    private func oweRestart(_ kind: Retry) {
+        retry = kind
+        userStopsAtRefusal = engine?.userStopsForInputSwitch ?? 0
+    }
+
     private func fadeOut() {
         guard let engine else { return }
+        honourUserStop()
         // A restart still owed (refused while idle, or left `failed` with no Stop since) counts as running: otherwise a
         // switch back would start no tap session and the output would return to the DAC unmuted.
         let owed = retry == .afterFade || (retry == .afterFailedStart && engine.isFailedForInputSwitch)
@@ -88,6 +116,7 @@ final class DriverEngineSwitcher {
     }
 
     private func apply(_ path: AudioInputPath) {
+        honourUserStop()
         failure = nil
         switch path {
         case .processTap: selection.set(nil)
@@ -95,15 +124,15 @@ final class DriverEngineSwitcher {
             guard var built = request() else {
                 selection.set(nil)
                 failure = Self.notReadyMessage
-                if wasRunning { retry = .afterFade }
+                if wasRunning { oweRestart(.afterFade) }
                 return
             }
             built.didOpen = { [selection] source in selection.opened(source) }
             selection.set(built)
         }
         guard let engine else { return }
-        // A retry from the poll starts the engine only if nobody else has since: a user Stop during the wait (the engine
-        // left its failed state) or a user Start (it is running) ends the retry (G21).
+        // A retry from the poll starts the engine only if nobody else has since: a user Start (it is running) ends it (G21),
+        // and a user Stop ends it or turns it into the silent restart (G48, above).
         switch retry {
         case .none: guard wasRunning else { return }
         case .afterFade: guard !engine.isRunningForInputSwitch else { retry = .none; return }
@@ -114,9 +143,9 @@ final class DriverEngineSwitcher {
         do { try engine.startForInputSwitch() } catch {
             // No silent fallback: the engine stays stopped and the coordinator waits and retries.
             failure = error.localizedDescription
-            // Failed state: only that state means "still wanted" (a user Stop leaves it). Refused before any state change
-            // (no output device yet): the engine is idle and the poll may start it.
-            retry = engine.isFailedForInputSwitch ? .afterFailedStart : .afterFade
+            // Failed state: only that state means "still wanted". Refused before any state change (no output device yet):
+            // the engine is idle and the poll may start it.
+            oweRestart(engine.isFailedForInputSwitch ? .afterFailedStart : .afterFade)
         }
     }
 }
