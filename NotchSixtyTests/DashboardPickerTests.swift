@@ -10,7 +10,7 @@ import XCTest
 final class DashboardPickerTests: XCTestCase {
     private typealias Fakes = DriverInputCoordinatorTests
     private var root: URL!
-    private var defaults: UserDefaults!
+    private(set) var defaults: UserDefaults!
     private var suiteName = ""
     private var engines: [AudioIOEngine] = []
 

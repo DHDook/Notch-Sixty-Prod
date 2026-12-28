@@ -549,7 +549,10 @@ final class ProcessingOffSilenceCoordinator {
         settingOn = on
         syncHoldAllowed()
         // The driver path keeps its session with the switch off: it forwards instead of silencing (E36 S8).
-        if on || driverPathActive() { startSilentIfOff() } else { engine?.endProcessingOffHold() }
+        if on || driverPathActive() { startSilentIfOff() } else {
+            engine?.endProcessingOffHold()
+            engine?.transport.macOutputHold?.silencingTurnedOff()  // E36 G64
+        }
         reconcile()
     }
 

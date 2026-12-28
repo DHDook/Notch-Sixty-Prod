@@ -7,7 +7,8 @@ import Observation
 //
 //   hold up and running, stop, move the Mac's output, start on the new device, close the hold.
 //
-// Only an explicit pick in the Dashboard's picker moves the Mac's output. Not yet proven by ear (the bench check is B15 in
+// Only an explicit pick in the Dashboard's picker moves the Mac's output. With processing off and the Mac kept silent the
+// same order moves the silent session instead, and processing stays off (G64; owner, 28 Dec 2026). Not yet proven by ear (the bench check is B15 in
 // docs/epics/E36.md). Control plane, main actor; no wait blocks the main thread.
 
 /// What `LiveOutputSwitch` does around its stop and start on the tap path.
@@ -21,11 +22,11 @@ protocol OutputSwitchProtecting: AnyObject {
     func moveBack() async -> Bool
     /// The session runs: give apps time to follow, then let them be heard. False, and the hold stays, unless the session
     /// still runs on `uid` and the Mac's output is where it belongs.
-    func release(onto uid: String) async -> Bool
+    func release(onto uid: String, whileOff: Bool) async -> Bool
     /// Closes the hold at once: processing is stopped by the user's own choice.
     func releaseNow()
-    /// Keeps the Mac silent until the user acts.
-    func keep()
+    /// Keeps the Mac silent until the user acts. `whileOff`: processing was off when the change began.
+    func keep(whileOff: Bool)
     /// A pick while nothing plays: the Mac's output moves when processing next starts.
     func notePick(_ uid: String?)
     /// Quit has begun; the switch must start nothing more.
@@ -66,6 +67,7 @@ final class MacOutputHold: OutputSwitchProtecting {
     private(set) var message: String?
     private(set) var isKeeping = false
     @ObservationIgnored private(set) var isShutDown = false
+    @ObservationIgnored private var keptWhileOff = false
 
     @ObservationIgnored private weak var engine: AudioIOEngine?
     @ObservationIgnored private let output: any SystemOutputControlling
@@ -98,6 +100,7 @@ final class MacOutputHold: OutputSwitchProtecting {
     }
 
     var isHolding: Bool { tap != nil }
+    var isKeptWhileOff: Bool { isKeeping && keptWhileOff }
 
     /// The Mac plays into the virtual driver, so a pick changes only where Notch Sixty plays.
     var driverHoldsMacOutput: Bool { output.defaultOutputUID() == N60_VD_DEVICE_UID }
@@ -121,7 +124,10 @@ final class MacOutputHold: OutputSwitchProtecting {
         watchdog?.cancel()
         generation += 1
         guard await ensureHolding() else {
-            if wasKeeping { keep() }  // refused: the Mac is as silent as before, and still says so
+            if wasKeeping {
+                keep(whileOff: keptWhileOff)  // refused: the Mac is as silent as before, and still says so
+                if engine?.transport.processingOffHoldAllowed == false { silencingTurnedOff() }
+            }
             return false
         }
         watchdog?.cancel()
@@ -189,10 +195,12 @@ final class MacOutputHold: OutputSwitchProtecting {
         return confirmed
     }
 
-    func release(onto uid: String) async -> Bool {
+    func release(onto uid: String, whileOff: Bool = false) async -> Bool {
         if let movedAt { try? await Task.sleep(until: movedAt + timing.appsFollow, clock: .continuous) }
         // Checked last, after every wait: a setup change, a lost session or another move may have come in between.
-        guard let engine, engine.lifecycleState == .running, engine.routeConfiguration.selectedOutputUID == uid,
+        // While processing is off the silent session counts too (its published state reads `idle`).
+        guard let engine, whileOff ? engine.transportRunning : engine.lifecycleState == .running,
+              engine.routeConfiguration.selectedOutputUID == uid,
               expected == nil || output.defaultOutputUID() == expected else { return false }
         releaseNow()
         return true
@@ -205,8 +213,9 @@ final class MacOutputHold: OutputSwitchProtecting {
         message = nil
     }
 
-    func keep() {
+    func keep(whileOff: Bool) {
         guard tap != nil, !isShutDown else { return }
+        keptWhileOff = whileOff && engine?.lifecycleState != .running
         watchdog?.cancel()
         isKeeping = true
         message = Self.keptMessage
@@ -228,6 +237,12 @@ final class MacOutputHold: OutputSwitchProtecting {
         watchdog = nil
         tap?.close()
         tap = nil
+    }
+
+    /// "Silence the Mac when processing is off" switched off: a hold kept for that silence has nothing left to do.
+    func silencingTurnedOff() {
+        // With processing running the hold is covering for an output the session does not mute: it stays.
+        if isKeptWhileOff, engine?.lifecycleState == .idle { releaseNow() }
     }
 
     /// Stop, asked for by the user while the Mac is kept silent, releases it. During a switch the switch itself answers.
@@ -264,7 +279,9 @@ final class MacOutputHold: OutputSwitchProtecting {
         isSettling = true
         defer { isSettling = false }
         if isKeeping {
-            // The hold stays until the Mac plays where the session listens.
+            // The hold stays until the Mac plays where the session listens. Processing has run: no longer kept for the
+            // sake of silence while off.
+            keptWhileOff = false
             pending = nil
             guard let selected = engine.routeConfiguration.selectedOutputUID else { return }
             if follows(selected) {
