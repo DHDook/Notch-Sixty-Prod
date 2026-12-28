@@ -130,6 +130,7 @@ final class MacOutputHold: OutputSwitchProtecting {
         movedAt = nil
         expected = nil
         let wasKeeping = isKeeping
+        let wasAwaiting = isAwaitingMac
         isKeeping = false
         isAwaitingMac = false
         message = nil
@@ -138,6 +139,7 @@ final class MacOutputHold: OutputSwitchProtecting {
         guard await ensureHolding() else {
             if wasKeeping {
                 keep(whileOff: keptWhileOff)  // refused: the Mac is as silent as before, and still says so
+                isAwaitingMac = wasAwaiting
                 if engine?.transport.processingOffHoldAllowed == false { silencingTurnedOff() }
             }
             return false
@@ -242,7 +244,7 @@ final class MacOutputHold: OutputSwitchProtecting {
                 noteAwaitedMac()
                 message = !holding ? Self.lostMessage
                     : engine?.lifecycleState != .running ? keptText : isAwaitingMac ? awaitingText : Self.notMovedMessage
-                if holding { await releaseIfMacArrived() }
+                if holding, !isSettling { await releaseIfMacArrived() }
             }
         }
     }
@@ -258,6 +260,7 @@ final class MacOutputHold: OutputSwitchProtecting {
         guard let engine, engine.lifecycleState == .running, !engine.transport.outputSwitchInProgress,
               engine.activeOutputGroup != nil, let target = macTarget, !macIsOn(target) else { return }
         keptWhileOff = false
+        expected = nil  // no move of ours to check: `macIsOn` decides
         isAwaitingMac = true
     }
 

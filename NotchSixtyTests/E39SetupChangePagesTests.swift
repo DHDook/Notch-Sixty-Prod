@@ -818,11 +818,11 @@ final class E39SetupChangePagesTests: XCTestCase {
     // MARK: Start while the Mac is kept silent for a group (E36 G72)
 
     /// A group led by "other" playing after Start, kept silent with the Mac's output on `macOn` (nil: unreadable).
-    private func startedWhileKept(macOn: String?) async throws -> (App, SilentMac) {
+    private func startedWhileKept(macOn: String?, appsFollow: Duration = .zero) async throws -> (App, SilentMac) {
         try requireGraduated(.multiDAC)
         let app = try await app(.pairGroup)
         installStart(app)
-        let mac = try SilentMac(app.engine, playingOn: "dac", root: root)
+        let mac = try SilentMac(app.engine, playingOn: "dac", root: root, appsFollow: appsFollow)
         await ProductionClockDoctorCard.useAsGroupLeader("other", profiles: app.profiles, engine: app.engine) { _ in }?.value
         XCTAssertEqual(mac.hold.message, MacOutputHold.groupKeptMessage(leader: name("other", app)))
         mac.output.current = macOn
@@ -890,9 +890,46 @@ final class E39SetupChangePagesTests: XCTestCase {
     }
 
     func testQuitReleasesAHoldThatWaitsAfterStart() async throws {
-        let (_, mac) = try await startedWhileKept(macOn: "dac")
+        let (app, mac) = try await startedWhileKept(macOn: "dac")
+        try await assertAwaiting(mac, app, leader: "other")
         mac.hold.shutdown()
         XCTAssertFalse(mac.hold.isHolding)
+    }
+
+    func testTheMacLeavingTheLeaderDuringTheAllowanceKeepsItSilent() async throws {
+        let (app, mac) = try await startedWhileKept(macOn: "dac", appsFollow: .seconds(1))
+        mac.output.current = "other"
+        try await Task.sleep(for: .milliseconds(150))  // inside the allowance for apps to follow
+        mac.output.current = "third"
+        try await Task.sleep(for: .milliseconds(1500))
+        try await assertAwaiting(mac, app, leader: "other")
+    }
+
+    /// A move of ours left over from a switch that was undone must not be what the wait is checked against. The flag
+    /// stands in for "no group yet": the group then arrives without the protected change, which would forget the move.
+    func testAnEarlierMoveOfOursDoesNotStopTheWaitFromReleasing() async throws {
+        try requireGraduated(.multiDAC)
+        let flags = FeatureFlags()
+        defer { flags.resetOverrides() }
+        let app = try await app(.pairGroup)
+        installStart(app)
+        let mac = try SilentMac(app.engine, playingOn: "dac", root: root)
+        try await mac.product.startProcessing()
+        flags.setEnabled(false, for: .multiDAC)
+        XCTAssertNil(app.engine.activeOutputGroup)
+        mac.output.current = "third"
+        // Moved to the output in use and, its start failing, back again: the last confirmed move is to "third".
+        let raised = await mac.hold.raise()
+        let moved = await mac.hold.move(to: "dac")
+        let movedBack = await mac.hold.moveBack()
+        XCTAssertTrue(raised && moved && movedBack)
+        XCTAssertEqual(mac.output.log, ["set:dac", "set:third"])
+        mac.hold.keep(whileOff: false)
+        flags.resetOverrides()
+        await mac.hold.processingStarted()
+        try await assertAwaiting(mac, app, leader: "dac")
+        mac.output.current = "dac"
+        try await assertReleases(mac)
     }
 
     func testALeaderChangedWhileTheHoldWaitsIsTheOneWaitedFor() async throws {
