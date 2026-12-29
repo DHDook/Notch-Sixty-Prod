@@ -26,12 +26,15 @@ protocol SignalPathSource: AnyObject {
     func beginLive()
     func endLive()
     func live() -> SignalPathLive?
+    /// E23 (G134): called on every tick, running or not, so a hidden window releases the demand.
+    func followVisibility()
     /// E39 S8: the output group's devices; empty without a group.
     func deviceHealth() -> [OutputGroupDeviceHealth]
 }
 
 extension SignalPathSource {
     func deviceHealth() -> [OutputGroupDeviceHealth] { [] }
+    func followVisibility() {}
 }
 
 /// The production source: `AudioIOEngine.signalPathSnapshotOffMain()` and the shared meter hub (the only reader of the
@@ -39,7 +42,8 @@ extension SignalPathSource {
 @MainActor
 final class EngineSignalPathSource: SignalPathSource {
     private let engine: AudioIOEngine
-    private var demand: UUID?
+    /// E23 (G134): held only while the window can be seen.
+    private var demand: VisibleAnalysisDemand?
     private var subscription: UUID?
     private let taps: SignalPathTapPeaks
     /// The peaks shown last, kept for a tick in which the hub or the taps had no new reading.
@@ -61,7 +65,9 @@ final class EngineSignalPathSource: SignalPathSource {
 
     func beginLive() {
         guard subscription == nil else { return }
-        demand = ProductionMetersView.analysisDemandLedger(for: engine).acquire(UInt32(N60_ANALYSIS_DEMAND_STEREO))
+        demand = VisibleAnalysisDemand(
+            ledger: ProductionMetersView.analysisDemandLedger(for: engine), mask: UInt32(N60_ANALYSIS_DEMAND_STEREO))
+        followVisibility()
         ProductionMeterHub.signalPathReaders += 1
         primed = false
         peaks = [:]
@@ -75,9 +81,13 @@ final class EngineSignalPathSource: SignalPathSource {
             ProductionMeterHub.signalPathReaders -= 1
             taps.end()
         }
-        if let demand { ProductionMetersView.analysisDemandLedger(for: engine).release(demand) }
+        demand?.release()
         subscription = nil
         demand = nil
+    }
+
+    func followVisibility() {
+        demand?.follow(visible: ProductionMeterHub.shared(for: engine).isWindowVisible)
     }
 
     /// The oldest hub context the page shows as live (G14).
@@ -269,6 +279,7 @@ final class SignalPathPageModel: ObservableObject {
                 await refresh()
                 readDeviceHealth()
             }
+            source.followVisibility()
             if source.isRunning { readLive() }
             tick += 1
             try? await Task.sleep(nanoseconds: 250_000_000)

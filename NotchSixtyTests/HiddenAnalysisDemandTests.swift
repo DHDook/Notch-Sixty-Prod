@@ -3,8 +3,8 @@ import SwiftUI
 import XCTest
 @testable import NotchSixty
 
-/// E23 (G133): the Dashboard's and the faceplate's analysis demand is held only while their window can be seen, and the
-/// integrated loudness pauses and continues. The page tests run the real loops on an engine with a testing session.
+/// E23 (G133, G134): the pages' analysis demand is held only while their window can be seen, and the integrated loudness
+/// pauses and continues. G135: a session built by a stop and start in one step gets the held demand. The page tests run the real loops on an engine with a testing session.
 @MainActor
 final class HiddenAnalysisDemandTests: XCTestCase {
     private final class FakeVisibility: MeterVisibilityProviding {
@@ -95,7 +95,7 @@ final class HiddenAnalysisDemandTests: XCTestCase {
 
     // MARK: The page loops
 
-    private func checkHidingAndShowing(metersOn: Bool, mask: UInt32, page makePage: (AudioIOEngine) -> HostedPage) async throws {
+    private func checkHidingAndShowing(metersOn: Bool, mask expected: UInt32?, page makePage: (AudioIOEngine) -> HostedPage) async throws {
         ProductProcessEnvironment.preferences.set(metersOn, forKey: PreferenceKeys.vuMetersEnabled)
         let visibility = FakeVisibility()
         ProductionMeterHub.resetForTesting(visibility: visibility)
@@ -104,7 +104,10 @@ final class HiddenAnalysisDemandTests: XCTestCase {
         let ledger = ProductionMetersView.analysisDemandLedger(for: engine)
         let page = makePage(engine)
 
-        await until("visible holds the demand") { ledger.effective == mask }
+        await until("visible holds the demand") { expected.map { ledger.effective == $0 } ?? (ledger.effective != 0) }
+        // A page may refine its mask once its first transport snapshot arrives (Meters with graduated flags off).
+        if expected == nil { try await Task.sleep(for: .milliseconds(800)) }
+        let mask = ledger.effective
         visibility.metersAreVisible = false
         await until("hidden holds none") { ledger.effective == 0 }
         visibility.metersAreVisible = true
@@ -150,6 +153,127 @@ final class HiddenAnalysisDemandTests: XCTestCase {
         // The Dashboard loop's demand; the faceplate adds its own to it while `e33.vu-faceplate` shows it.
         await until("shown") { ledger.effective & Self.dashboardMask == Self.dashboardMask }
         withExtendedLifetime(page) {}
+    }
+
+    func testTheMetersLoopHoldsItsDemandOnlyWhileVisible() async throws {
+        try await checkHidingAndShowing(metersOn: false, mask: nil) { engine in
+            let product = ProductController(audioEngine: engine)
+            return HostedPage(ProductionMetersView(
+                engine: engine, assistant: product.headroomAssistant,
+                startPlayback: { try await product.startProcessing() }), size: CGSize(width: 1_280, height: 800))
+        }
+    }
+
+    func testTheSignalPathLoopHoldsItsDemandOnlyWhileVisible() async throws {
+        try await checkHidingAndShowing(metersOn: false, mask: UInt32(N60_ANALYSIS_DEMAND_STEREO)) {
+            HostedPage(ProductionSignalPathView(engine: $0), size: CGSize(width: 1_280, height: 800))
+        }
+    }
+
+    /// The page reads nothing while the engine is stopped, and must still let go when the window is hidden.
+    func testTheSignalPathPageReleasesWhenHiddenAfterAStop() async throws {
+        let visibility = FakeVisibility()
+        ProductionMeterHub.resetForTesting(visibility: visibility)
+        let engine = try runningEngine()
+        defer { finish(engine) }
+        let ledger = ProductionMetersView.analysisDemandLedger(for: engine)
+        let page = HostedPage(ProductionSignalPathView(engine: engine), size: CGSize(width: 1_280, height: 800))
+        await until("visible holds it") { ledger.effective != 0 }
+        engine.stop(cause: .stop)
+        try await Task.sleep(for: .milliseconds(600))
+        visibility.metersAreVisible = false
+        await until("hidden holds none") { ledger.effective == 0 }
+        withExtendedLifetime(page) {}
+    }
+
+    // MARK: A session built by a stop and start in one step (G135)
+
+    /// The demand the running session's analysis worker is measuring with (0 while it has none).
+    private func measuring(_ engine: AudioIOEngine) -> UInt32 { engine.productionAnalysisSnapshot().demandMask }
+
+    /// No suspension between the two, as in a switch while playing: no page loop sees the engine stopped.
+    private func stopAndStart(_ engine: AudioIOEngine) throws {
+        engine.stop(cause: .stop)
+        try engine.start()
+        XCTAssertEqual(engine.lifecycleState, .running)
+    }
+
+    func testASessionBuiltInOneStepGetsTheDemandAPageHolds() async throws {
+        ProductProcessEnvironment.preferences.set(false, forKey: PreferenceKeys.vuMetersEnabled)
+        let visibility = FakeVisibility()
+        ProductionMeterHub.resetForTesting(visibility: visibility)
+        let engine = try runningEngine()
+        defer { finish(engine) }
+        let ledger = ProductionMetersView.analysisDemandLedger(for: engine)
+        let page = dashboard(engine)
+        let stereo = UInt32(N60_ANALYSIS_DEMAND_STEREO)
+        await until("the first session measures") { self.measuring(engine) & stereo != 0 }
+        let first = measuring(engine)
+
+        try stopAndStart(engine)
+        XCTAssertEqual(ledger.effective, Self.dashboardMask, "the page still holds it")
+        await until("the new session measures") { self.measuring(engine) == first }
+
+        // While the overload step-down pauses analysis a new session gets none, and Restore all brings it back.
+        ledger.paused = true
+        await until("paused") { self.measuring(engine) == 0 }
+        try stopAndStart(engine)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(measuring(engine), 0, "paused: a new session gets none")
+        ledger.paused = false
+        await until("restored") { self.measuring(engine) == first }
+
+        // Hidden: the page holds nothing, so neither does a new session.
+        visibility.metersAreVisible = false
+        await until("hidden") { ledger.effective == 0 }
+        try stopAndStart(engine)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(measuring(engine), 0, "hidden: a new session gets none")
+        withExtendedLifetime(page) {}
+    }
+
+    func testASessionBuiltInOneStepGetsTheDetailedMetersTheLevelsPageHolds() async throws {
+        ProductionMeterHub.resetForTesting(visibility: FakeVisibility())
+        let engine = try runningEngine()
+        defer { finish(engine) }
+        let product = ProductController(audioEngine: engine)
+        let page = HostedPage(ProductionMetersView(
+            engine: engine, assistant: product.headroomAssistant,
+            startPlayback: { try await product.startProcessing() }), size: CGSize(width: 1_280, height: 800))
+        func detailed() -> Bool { engine.nChannelTransportSession?.bridgeSnapshot(for: .snapshots)?.meter.enabled == true }
+        await until("the first session meters in detail") { detailed() }
+        try stopAndStart(engine)
+        await until("the new session does too") { detailed() }
+        withExtendedLifetime(page) {}
+    }
+
+    func testASessionGetsNoDemandWhenNobodyHoldsIt() async throws {
+        let engine = try runningEngine()
+        defer { finish(engine) }
+        let ledger = ProductionMetersView.analysisDemandLedger(for: engine)
+        ledger.release(ledger.acquire(Self.dashboardMask))
+        try stopAndStart(engine)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(measuring(engine), 0)
+    }
+
+    func testTheProgramAnalyserMeasuresTheNewSessionToo() async throws {
+        ProductionMeterHub.resetForTesting(visibility: FakeVisibility())
+        let engine = try runningEngine()
+        defer { finish(engine) }
+        let suite = testSuiteName("HiddenAnalysisDemandTests.\(UUID().uuidString)")
+        let store = UserDefaults(suiteName: suite)!
+        defer { store.removePersistentDomain(forName: suite) }
+        let analyser = EQProgramAnalyserController(source: engine, defaults: store)
+        analyser.setOn(true)
+        let task = Task { await analyser.run() }
+        let spectrum = UInt32(N60_ANALYSIS_DEMAND_SPECTRUM)
+        await until("measuring") { self.measuring(engine) & spectrum != 0 }
+        try stopAndStart(engine)
+        await until("the new session measures") { self.measuring(engine) & spectrum != 0 }
+        task.cancel()
+        await task.value
+        await until("released") { self.measuring(engine) == 0 }
     }
 
     // MARK: The holder

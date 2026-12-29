@@ -365,6 +365,8 @@ final class OverloadStepDownUITests: XCTestCase {
     func testTheStepDownPausesTheProgramAnalyserAndThrottlesTheMeterHub() {
         final class Source: EQProgramAnalysisSource {
             var isAnalysisRunning = true
+            let analysisDemandLedger = AnalysisDemandLedger { _ in }
+            var isAnalysisVisible: Bool { true }
             func setAnalysisDemand(_ demandMask: UInt32) {}
             func productionAnalysisSnapshot() -> ProductionAnalysisSnapshot { .empty }
             func setAnalyserTapsInstalled(_ installed: Bool) {}
