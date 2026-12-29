@@ -31,6 +31,10 @@ final class TransportSessionState {
     /// E38 I6: told of every lifecycle state the engine enters (the raw state, before the processing-off mapping).
     /// Main actor; never called from an audio callback. Nil unless `ProcessingOffSilenceCoordinator` attached one.
     @ObservationIgnored var lifecycleObserver: (@MainActor (AudioLifecycleState) -> Void)?
+    /// E23 (G135): what the pages hold now. A stop and start in one step builds a session that asked for nothing while
+    /// no page saw the engine stopped, so each session that starts running is told. Set by the pages' demand holders.
+    @ObservationIgnored var analysisDemandLedger: AnalysisDemandLedger?
+    @ObservationIgnored var heldDetailedMetering: (@MainActor () -> Bool)?
     /// E38 I6 fix: processing is off for the user but the session keeps running and renders silence, so its own
     /// `.mutedWhenTapped` tap keeps other apps off the output. Survives sleep, recovery and internal rebuilds; ends on
     /// Start, `failed`, `endProcessingOffHold` and Quit.

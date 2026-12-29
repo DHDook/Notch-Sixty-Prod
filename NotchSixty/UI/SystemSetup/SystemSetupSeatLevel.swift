@@ -41,6 +41,8 @@ final class SeatLevelSetupModel: ObservableObject {
         var deviceVolumeDB: Double?
         var softwareVolume: MasterVolumeConfiguration
         var calibration: AbsoluteMicrophoneCalibration?
+        /// The output loudness is measured only while the window can be seen, so its return settles again.
+        var windowVisible: Bool
     }
 
     let model: SystemSetupFlowModel
@@ -54,7 +56,8 @@ final class SeatLevelSetupModel: ObservableObject {
 
     private var conditions: Conditions?
     private var settledSince: TimeInterval = 0
-    private var demand: UUID?
+    /// E23 (G134): held only while the window can be seen; nil while the page is closed.
+    private var demand: VisibleAnalysisDemand?
     private var appliedSensitivity: Double?
 
     init(model: SystemSetupFlowModel) { self.model = model }
@@ -86,24 +89,28 @@ final class SeatLevelSetupModel: ObservableObject {
     func begin() {
         // The running graph measures its output loudness only while somebody asks for it.
         if demand == nil {
-            demand = ProductionMetersView.analysisDemandLedger(for: engine)
-                .acquire(UInt32(N60_ANALYSIS_DEMAND_STEREO) | ProductionAnalysisDemand.loudness)
+            demand = VisibleAnalysisDemand(
+                ledger: ProductionMetersView.analysisDemandLedger(for: engine),
+                mask: UInt32(N60_ANALYSIS_DEMAND_STEREO) | ProductionAnalysisDemand.loudness)
         }
         refresh()
     }
 
     func end() {
-        if let demand { ProductionMetersView.analysisDemandLedger(for: engine).release(demand) }
+        demand?.release()
         demand = nil
     }
 
     /// Called four times a second while the section shows.
     func refresh() {
         followMicrophone()
+        let visible = ProductionMeterHub.shared(for: engine).isWindowVisible
+        demand?.follow(visible: visible)
         let current = Conditions(
             noisePlaying: model.noiseIsPlaying, levelDB: model.level.levelDB, target: model.level.target, input: input,
             outputUID: engine.selectedOutputDevice?.uid, deviceVolumeDB: engine.seatDeviceVolumeDB,
-            softwareVolume: engine.masterVolumeConfiguration, calibration: monitor.absoluteCalibration)
+            softwareVolume: engine.masterVolumeConfiguration, calibration: monitor.absoluteCalibration,
+            windowVisible: visible)
         if current != conditions {
             conditions = current
             settledSince = now()

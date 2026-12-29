@@ -12,6 +12,10 @@ final class EQProgramAnalyserTests: XCTestCase {
         var snapshot = ProductionAnalysisSnapshot.empty
         private(set) var demands: [UInt32] = []
         func setAnalysisDemand(_ demandMask: UInt32) { demands.append(demandMask) }
+        private(set) lazy var analysisDemandLedger = AnalysisDemandLedger { [unowned self] in self.demands.append($0) }
+        var isAnalysisVisible = true
+        /// A newly built session records no tap until asked.
+        func replaceSession() { tapDemands.append(0) }
         func productionAnalysisSnapshot() -> ProductionAnalysisSnapshot { snapshot }
         private(set) var tapsInstalled: [Bool] = []
         private(set) var tapDemands: [UInt8] = []
@@ -113,6 +117,34 @@ final class EQProgramAnalyserTests: XCTestCase {
 
         controller.setOn(false)
         XCTAssertFalse(store.bool(forKey: PreferenceKeys.Equalizer.programAnalyser))
+    }
+
+    /// E23 (G134): a covered, hidden or minimised window holds neither the capture demand nor a tap.
+    func testTheDemandIsReleasedWhileTheWindowIsHidden() async throws {
+        let source = FakeSource()
+        source.snapshot = snapshot()
+        let controller = EQProgramAnalyserController(source: source, defaults: defaults())
+        controller.setOn(true)
+        let task = Task { await controller.run() }
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        source.isAnalysisVisible = false
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(source.demands.last, UInt32(N60_ANALYSIS_DEMAND_NONE))
+        XCTAssertEqual(source.analyserTapDemand, 0)
+        XCTAssertTrue(controller.spectrum.isEmpty, "nothing old is drawn when the window returns")
+
+        source.isAnalysisVisible = true
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(source.demands.last, UInt32(N60_ANALYSIS_DEMAND_SPECTRUM))
+        XCTAssertEqual(source.analyserTapDemand, 1)
+
+        // E23 (G135): a session built by a stop and start in one step gets the tap demand again.
+        source.replaceSession()
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(source.analyserTapDemand, 1)
+        task.cancel()
+        await task.value
     }
 
     // MARK: E27 S2c: analyser taps (design note 16)

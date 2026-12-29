@@ -52,6 +52,9 @@ extension AudioIOEngine {
         if nextState == .running {
             transport.setupLeftStoppedAtStops = nil  // E36 G56
             transport.macOutputHold?.sessionRunning()  // E36 S10
+            // E23 (G135): a newly built session gets what the pages still hold (nothing while hidden or paused).
+            if let mask = transport.analysisDemandLedger?.effective, mask != 0 { setAnalysisDemand(mask) }
+            if transport.heldDetailedMetering?() == true { try? setDetailedMeteringDemand(true) }
         }
         if nextState == .failed {
             transport.failedWhileProcessingOff = transport.processingOffHold  // E36 G47

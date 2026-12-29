@@ -83,7 +83,10 @@ struct EQProgramSpectrum: Equatable, Sendable {
 @MainActor
 protocol EQProgramAnalysisSource: AnyObject {
     var isAnalysisRunning: Bool { get }
-    func setAnalysisDemand(_ demandMask: UInt32)
+    /// The shared holder of every page's capture demand.
+    var analysisDemandLedger: AnalysisDemandLedger { get }
+    /// False while the window is covered, hidden or minimised.
+    var isAnalysisVisible: Bool { get }
     func productionAnalysisSnapshot() -> ProductionAnalysisSnapshot
     /// E27 S2c. Installs the analyser taps in stereo graphs (the controller does it once, when available).
     func setAnalyserTapsInstalled(_ installed: Bool)
@@ -96,10 +99,12 @@ protocol EQProgramAnalysisSource: AnyObject {
 
 extension AudioIOEngine: EQProgramAnalysisSource {
     var isAnalysisRunning: Bool { lifecycleState == .running }
+    var analysisDemandLedger: AnalysisDemandLedger { ProductionMetersView.analysisDemandLedger(for: self) }
+    var isAnalysisVisible: Bool { ProductionMeterHub.shared(for: self).isWindowVisible }
 }
 
 /// Owns the analyser switch and the polling loop. It sets a capture demand only while the
-/// overlay is switched on and the page is showing, so the realtime bridge copies no frame otherwise.
+/// overlay is switched on and the page is showing in a window that can be seen, so the realtime bridge copies no frame otherwise.
 ///
 /// The loop runs only while the Equalizer page shows the overlay (`.task(id:)` in the view), at
 /// 20 Hz, and releases the demand when it ends. The Meters page sets its own demand while visible;
@@ -146,37 +151,33 @@ final class EQProgramAnalyserController: ObservableObject {
         defaults.set(newMode.rawValue, forKey: PreferenceKeys.Equalizer.programAnalyserMode)
     }
 
-    /// Polls until cancelled or switched off. Sets the spectrum demand once, releases it on exit.
+    /// Polls until cancelled or switched off. Holds the spectrum demand while it captures, releases it on exit.
     func run() async {
         guard isOn else {
             spectrum = .none
             return
         }
-        var holdsDemand = false
+        // E23 (G134): through the shared holder, which also gives a rebuilt session the demand again (G135).
+        var demand = VisibleAnalysisDemand(ledger: source.analysisDemandLedger, mask: UInt32(N60_ANALYSIS_DEMAND_SPECTRUM))
         var tapMask: UInt8 = 0
         func setTapMask(_ mask: UInt8) {
-            guard mask != tapMask else { return }
+            // A rebuilt session records no tap until asked again.
+            guard mask != tapMask || (mask != 0 && source.analyserTapDemand == 0) else { return }
             source.setAnalyserTapDemand(mask)
             tapMask = mask
         }
         defer {
-            if holdsDemand { source.setAnalysisDemand(UInt32(N60_ANALYSIS_DEMAND_NONE)) }
+            demand.release()
             setTapMask(0)
             spectrum = .none
         }
         while !Task.isCancelled, isOn {
-            if source.isAnalysisRunning, !paused {
-                if !holdsDemand {
-                    source.setAnalysisDemand(UInt32(N60_ANALYSIS_DEMAND_SPECTRUM))
-                    holdsDemand = true
-                }
+            let capturing = source.isAnalysisRunning && !paused && source.isAnalysisVisible
+            demand.follow(visible: capturing)
+            if capturing {
                 setTapMask(mode.tapDemand)
                 poll()
             } else {
-                if holdsDemand {
-                    source.setAnalysisDemand(UInt32(N60_ANALYSIS_DEMAND_NONE))
-                    holdsDemand = false
-                }
                 setTapMask(0)
                 spectrum = .none
             }

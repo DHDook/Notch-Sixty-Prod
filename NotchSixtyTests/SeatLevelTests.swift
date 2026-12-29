@@ -828,6 +828,53 @@ final class SeatLevelTests: XCTestCase {
         XCTAssertEqual(seat.block, .notCalibrated, "a calibration belongs to one microphone")
     }
 
+    /// E23 (G134): the output loudness is asked for only while the window can be seen, and the reading settles again when
+    /// it returns, so a figure from a short window that has just restarted is never stored.
+    func testTheDemandIsReleasedWhileHiddenAndTheReadingSettlesAgain() throws {
+        let visibility = HiddenWindow()
+        ProductionMeterHub.resetForTesting(visibility: visibility)
+        defer { ProductionMeterHub.resetForTesting() }
+        let rig = try OfflineSetupRig(rate: 48_000, seats: 1)
+        defer { rig.tearDown() }
+        atLevelStep(rig)
+        try importSensitivity(rig)
+        let ledger = ProductionMetersView.analysisDemandLedger(for: rig.engine)
+        let mask = UInt32(N60_ANALYSIS_DEMAND_STEREO) | ProductionAnalysisDemand.loudness
+        let seat = SeatLevelSetupModel(model: rig.model)
+        var clock = 100.0
+        seat.now = { clock }
+        seat.reading = { 75 }
+        seat.amplifierVolumeFixed = true
+        rig.model.toggleNoise()
+        defer { rig.model.stopNoise() }
+        seat.begin()
+        XCTAssertEqual(ledger.effective, mask)
+        clock += 5
+        seat.refresh()
+        XCTAssertNil(seat.block)
+
+        visibility.metersAreVisible = false
+        seat.refresh()
+        XCTAssertEqual(ledger.effective, 0)
+        clock += 60
+        visibility.metersAreVisible = true
+        seat.refresh()
+        XCTAssertEqual(ledger.effective, mask)
+        XCTAssertEqual(seat.block, .settling)
+        XCTAssertFalse(seat.store())
+        clock += SeatLevelSetupModel.settleSeconds
+        seat.refresh()
+        XCTAssertNil(seat.block)
+
+        visibility.metersAreVisible = false
+        seat.refresh()
+        seat.end()
+        XCTAssertEqual(ledger.effective, 0)
+        visibility.metersAreVisible = true
+        seat.refresh()
+        XCTAssertEqual(ledger.effective, 0, "after the page has gone nothing is acquired again")
+    }
+
     // MARK: Pages
 
     func testTheControlsFitTheWindowAndShowOnlyWithTheFlag() throws {
@@ -871,4 +918,9 @@ final class SeatLevelTests: XCTestCase {
         }
         XCTAssertGreaterThan(card(72), card(nil))
     }
+}
+
+@MainActor
+private final class HiddenWindow: MeterVisibilityProviding {
+    var metersAreVisible = true
 }

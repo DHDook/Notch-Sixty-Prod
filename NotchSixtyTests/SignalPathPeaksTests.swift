@@ -17,6 +17,8 @@ final class SignalPathPeaksTests: XCTestCase {
         var analyserTapDemand: UInt8 = 0
         private(set) var installs = 0
         private(set) var frames: [Int] = []
+        let analysisDemandLedger = AnalysisDemandLedger { _ in }
+        var isAnalysisVisible: Bool { true }
         func setAnalysisDemand(_ demandMask: UInt32) {}
         func productionAnalysisSnapshot() -> ProductionAnalysisSnapshot { .empty }
         func setAnalyserTapsInstalled(_ installed: Bool) { installs += installed ? 1 : 0 }

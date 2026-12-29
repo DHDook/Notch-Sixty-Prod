@@ -111,6 +111,7 @@ private enum ProductionDetailedMeterDemand {
         let token = UUID()
         let wasInactive = activeRequests.isEmpty
         activeRequests.insert(token)
+        engine.transport.heldDetailedMetering = { !activeRequests.isEmpty }
         if wasInactive {
             try? engine.setDetailedMeteringDemand(true)
         }
@@ -1284,10 +1285,9 @@ struct ProductionMetersView: View {
         if !enhanced, transportMeterSnapshot != nil {
             analysisDemand &= ~(UInt32(N60_ANALYSIS_DEMAND_SPECTRUM) | UInt32(N60_ANALYSIS_DEMAND_STEREO))
         }
-        var analysisToken: UUID?
-        if analysisDemand != 0, engine.lifecycleState == .running {
-            analysisToken = Self.analysisDemandLedger(for: engine).acquire(analysisDemand)
-        }
+        // E23 (G134): the loop below holds it only while the window can be seen.
+        var visibleDemand = analysisDemand != 0
+            ? VisibleAnalysisDemand(ledger: Self.analysisDemandLedger(for: engine), mask: analysisDemand) : nil
 
         let hub = ProductionMeterHub.shared(for: engine)
         let token = hub.subscribe(hertz: MeterPollPolicy.hertz(for: activePage))
@@ -1303,9 +1303,7 @@ struct ProductionMetersView: View {
             if let demandToken {
                 ProductionDetailedMeterDemand.release(demandToken, engine: engine)
             }
-            if let analysisToken {
-                Self.analysisDemandLedger(for: engine).release(analysisToken)
-            }
+            visibleDemand?.release()
         }
 
         var lastRevisionBump = 0.0
@@ -1313,6 +1311,11 @@ struct ProductionMetersView: View {
         func work(now: Double) {
             if enhanced {
                 bank.configure(floorDB: MeterScaleChoice.stored().floorDB, holdSeconds: MeterHoldChoice.stored().seconds, zones: true)
+            }
+            // E23 (G135): a rebuilt session records no tap until asked again.
+            if enhanced, activePage == .levels, engine.lifecycleState == .running, engine.analyserTapDemand == 0 {
+                engine.setAnalyserTapsInstalled(true)
+                engine.setAnalyserTapDemand(2)
             }
             bank.ingest(hub.take(token), mode: ballistics, now: now)
             refreshSnapshot(hub: hub)
@@ -1336,6 +1339,7 @@ struct ProductionMetersView: View {
             let now = ProcessInfo.processInfo.systemUptime
             let visible = hub.isWindowVisible
             windowVisible = visible
+            visibleDemand?.follow(visible: visible && engine.lifecycleState == .running)
             let schedule = MeterPollPolicy.schedule(
                 windowVisible: visible, isRunning: engine.lifecycleState == .running, page: activePage)
             let interval: UInt64
@@ -1359,13 +1363,11 @@ struct ProductionMetersView: View {
         }
     }
 
-    private static var ledgers: [ObjectIdentifier: AnalysisDemandLedger] = [:]
-
     static func analysisDemandLedger(for engine: AudioIOEngine) -> AnalysisDemandLedger {
-        let key = ObjectIdentifier(engine)
-        if let ledger = ledgers[key] { return ledger }
+        // Held by the engine's own state: a table keyed by address gave a new engine a freed one's ledger.
+        if let ledger = engine.transport.analysisDemandLedger { return ledger }
         let ledger = AnalysisDemandLedger { [weak engine] mask in engine?.setAnalysisDemand(mask) }
-        ledgers[key] = ledger
+        engine.transport.analysisDemandLedger = ledger
         return ledger
     }
 
