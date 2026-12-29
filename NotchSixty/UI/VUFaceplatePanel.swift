@@ -130,11 +130,11 @@ struct VUFaceplatePanel: View {
             return
         }
         let demandToken = ProductionOutputVUMeterDemand.acquire()
-        let ledger = ProductionMetersView.analysisDemandLedger(for: engine)
-        let demand = ledger.acquire(wanted)
+        // E23 (G133): held only while the window can be seen.
+        var analysis = VisibleAnalysisDemand(ledger: ProductionMetersView.analysisDemandLedger(for: engine), mask: wanted)
         defer {
             ProductionOutputVUMeterDemand.release(demandToken)
-            ledger.release(demand)
+            analysis.release()
             reset()
         }
         // The shared hub is the only reader of the read-and-reset meters (E28 S1).
@@ -145,7 +145,9 @@ struct VUFaceplatePanel: View {
         var polls = 0
         while !Task.isCancelled && engine.lifecycleState == .running && vuMetersEnabled {
             let readings = hub.take(token)
-            guard hub.isWindowVisible else {
+            let visible = hub.isWindowVisible
+            analysis.follow(visible: visible)
+            guard visible else {
                 // Nothing is drawn: only the clip lamp still latches, from the hub's slow read.
                 if let left = readings["output.L"], let right = readings["output.R"] {
                     let truePeak = readings["output.truePeak"]?.truePeakLinear ?? left.truePeakLinear ?? right.truePeakLinear
@@ -177,8 +179,7 @@ struct VUFaceplatePanel: View {
                 trail.push(scopeGain.apply(snapshot.goniometer))
                 if trail != scope { scope = trail }
                 if polls % 10 == 0 {
-                    let value = snapshot.loudnessOutput?.integrated
-                    live.setFaceplateLUFS(value)
+                    live.setFaceplateLUFS(analysis.integrated(from: snapshot))
                 }
             }
             polls += 1
