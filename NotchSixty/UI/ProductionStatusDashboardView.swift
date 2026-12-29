@@ -353,7 +353,7 @@ struct ProductionStatusDashboardView: View {
 
     /// A low-rate loop: keeps the shared meter hub polling (it feeds the session totals), and reads load, latency,
     /// room-treatment state and integrated loudness. Idle unless processing runs and a window is on screen, and holds
-    /// its analysis demand only then (E23 G131). Control plane only.
+    /// its analysis demand only then (E23 G133). Control plane only.
     @MainActor
     private func runTelemetryLoop() async {
         live.follow(history)

@@ -3,7 +3,7 @@ import SwiftUI
 import XCTest
 @testable import NotchSixty
 
-/// E23 (G131): the Dashboard's and the faceplate's analysis demand is held only while their window can be seen, and the
+/// E23 (G133): the Dashboard's and the faceplate's analysis demand is held only while their window can be seen, and the
 /// integrated loudness pauses and continues. The page tests run the real loops on an engine with a testing session.
 @MainActor
 final class HiddenAnalysisDemandTests: XCTestCase {

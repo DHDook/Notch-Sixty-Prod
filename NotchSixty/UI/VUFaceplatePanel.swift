@@ -130,7 +130,7 @@ struct VUFaceplatePanel: View {
             return
         }
         let demandToken = ProductionOutputVUMeterDemand.acquire()
-        // E23 (G131): held only while the window can be seen.
+        // E23 (G133): held only while the window can be seen.
         var analysis = VisibleAnalysisDemand(ledger: ProductionMetersView.analysisDemandLedger(for: engine), mask: wanted)
         defer {
             ProductionOutputVUMeterDemand.release(demandToken)

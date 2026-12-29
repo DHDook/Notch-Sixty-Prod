@@ -399,7 +399,7 @@ final class AnalysisDemandLedger {
     }
 }
 
-/// E23 (G131): one meter loop's analysis demand, held only while the meters window can be seen, so the analysis worker
+/// E23 (G133): one meter loop's analysis demand, held only while the meters window can be seen, so the analysis worker
 /// stops when nothing draws its readings. The loop calls `follow` on each pass and `release` when it ends. The loudness
 /// measurement pauses with the demand and keeps its history.
 @MainActor
