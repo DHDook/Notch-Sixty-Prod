@@ -32,6 +32,13 @@ uint64_t loudnessCarry(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING;
 // Realtime thread. Runs the stage in place over `frames` frames of the pair.
 void runLoudness(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) N60_RT_NONBLOCKING;
 
+// Realtime thread, idle graph only (E23 S5f). Advances the control state (mean square, match and contour gains, leveler
+// detectors and boost, telemetry) by `frames` frames of exact-zero input without running the filters or writing the lanes,
+// with the result a full render would give. False, with nothing done, when a full render is needed: a filter still ringing,
+// a part fading, a moved parameter or a lane that is not silent. No allocation, no locks. Cost: a few multiply-adds per frame,
+// plus a logarithm or two per frame while a gain target is still moving.
+bool restLoudness(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) N60_RT_NONBLOCKING;
+
 // Pure range check for one parameter (see validateParam).
 n60_status validateLoudnessParam(const SnapHeader *h, const StageRec &r, uint32_t idx, float value) N60_RT_NONBLOCKING;
 

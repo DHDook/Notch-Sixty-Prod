@@ -26,6 +26,12 @@ void systemInit(SnapHeader *h, const StageRec &r);
 // Realtime thread. Runs the stage in place over `frames` frames of the output lanes.
 void runSystem(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) N60_RT_NONBLOCKING;
 
+// E23 S5f, idle graph only: advances the protection stage's control state (limiter release, auto-release sustain, window,
+// gain rider, readbacks) by `frames` frames of exact-zero input without filtering or writing the lanes, with the result a
+// render would give. False, with nothing done, while a filter history or ring still holds signal, a parameter has moved, a
+// lane is not silent or the stage is bypassed. No allocation, no locks.
+bool systemProtectionRest(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) N60_RT_NONBLOCKING;
+
 // Realtime thread. E20 S10b: PROTECTION with its lanes as jobs (oversample and clip per lane, the limiter across lanes on
 // this thread, then limiter output and downsample per lane). Bit-identical to runSystem. False (nothing done) when the stage
 // cannot run that way (bypass, no oversampling, the gain rider engaged); the caller then runs it serially.

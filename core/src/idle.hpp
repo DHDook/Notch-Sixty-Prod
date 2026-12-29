@@ -16,9 +16,13 @@
 // Audible and control tails (E23 S5e). Some kinds keep state that makes no sound on zero input but settles far more slowly
 // than their audio path: detectors, gain smoothers, measurements and releases (idleSettles). Entry waits only for their
 // audible part (rings, filters in the signal path, ramps, look-ahead; StageRec::audibleTail), giving idleTailFrames. While
-// idle those stages keep running on zero lanes, with their output zeroed, until the silence reaches the full wait
-// (idleSettleFrames), and are held only then: their state is skipped at the same point as if entry had waited for it, so
-// nothing is extrapolated and waking costs nothing extra. Kinds not in idleSettles have audibleTail == tailFrames. A held state that is at rest differs from a never-idle twin's by at most that residue per stage, which is
+// idle those stages keep moving until the silence reaches the full wait (idleSettleFrames), and are held only then: their
+// state is skipped at the same point as if entry had waited for it, and waking costs nothing extra.
+// How they move (E23 S5f): LOUDNESS and PROTECTION, once their filters and rings are silent, advance only the control
+// recurrences, block by block (restLoudness, systemProtectionRest): the render's own scalar arithmetic, frame by frame, so
+// the state is what a render would have left, without the filters, the oversampling, the gain application or the lane writes.
+// The other settling kinds render in full on zero lanes, with
+// their output zeroed. Kinds not in idleSettles have audibleTail == tailFrames. A held state that is at rest differs from a never-idle twin's by at most that residue per stage, which is
 // the resume bound (4 x 2^-24) test_idle checks per kind, in a worst-case cascade, and after 1 s and 60 s of silence.
 // Kinds that learn in silence (the denoiser profile) are held by design (Q12). Kinds not yet audited refuse idle.
 #ifndef N60_CORE_IDLE_HPP

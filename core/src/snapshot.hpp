@@ -155,9 +155,11 @@ void runSnapshot(SnapHeader *snap, float *const *lanes, uint32_t frames,
                  std::atomic<uint64_t> &sanitisedSamples, bool follower = false, JobHost *jobs = nullptr) N60_RT_NONBLOCKING;
 
 // E23 S5a. Realtime thread. The idle render: `lanes` hold exact zeros; runs only the keep-running stages (idle.hpp).
-// `settling` (S5e): also runs the stages whose control state is still settling (idleSettles) and zeroes what they write.
-void runSnapshotIdle(SnapHeader *snap, float *const *lanes, uint32_t frames,
-                     std::atomic<uint64_t> &sanitisedSamples, bool settling, JobHost &jobs) N60_RT_NONBLOCKING;
+// `settling` (S5e): also moves on the stages whose control state is still settling (idleSettles). LOUDNESS and PROTECTION
+// advance just that state (S5f, restLoudness and systemProtectionRest); the other kinds, and those two while a filter still
+// rings, render in full with what they write zeroed. Returns how many stages rendered in full that way (a test counter).
+uint32_t runSnapshotIdle(SnapHeader *snap, float *const *lanes, uint32_t frames,
+                         std::atomic<uint64_t> &sanitisedSamples, bool settling, JobHost &jobs) N60_RT_NONBLOCKING;
 
 // Control or realtime thread (pure). Checks one live parameter edit against the stage's
 // kind and ranges: OK, BAD_ARGUMENT (index or value out of range) or UNSUPPORTED (the
