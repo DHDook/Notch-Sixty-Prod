@@ -121,7 +121,7 @@ reviewers compare with Dirac and REW), then engine depth, then breadth.
     - E12 S26 `e12/compare-service` runs before E12 S13; E12 S27–S28 run after E12 S13 and E33 S24 (owner approved the slices 17 Nov 2026; this position is proposed, the owner may move it; `docs/epics/E12.md`)
     - E12 S29–S31 guided setup run after E12 S10, S11 and E34 S1; S30 after E12 S18; S31 last (owner approved the slices 17 Nov 2026; this position is proposed, the owner may move it; `docs/epics/E12.md`)
     - E34 S2–S7 run after the page slices above (E12 S12–S25, E13 S9–S12) and E33 S11, in written order, before item 14 (owner, 17 Nov 2026; `docs/epics/E34.md`)
-    - then E36 Optional virtual audio driver add-on, S1–S7 in written order (X1–X3 in the driver repository alongside), after E31 and before item 12 (owner, 21 Nov 2026; `docs/epics/E36.md`); S12–S14 (active crossovers through the driver, plan of 30 Dec 2026) run before E22 and gate v1
+    - then E36 Optional virtual audio driver add-on, S1–S7 in written order (X1–X4 in the driver repository alongside), after E31 and before item 12 (owner, 21 Nov 2026; `docs/epics/E36.md`); S15 with X4, then S12–S14 (active crossovers through the driver, plan of 30 Dec 2026) run before E22 and gate v1
     - then E37 Multi-DAC clock sync, S1–S6 in written order, after E36 and before item 12 (owner approved the epic 30 Nov 2026; this position is proposed, the owner may move it; `docs/epics/E37.md`)
     - then E38 v1 follow-ups, item I1 (S1–S3) in written order, after E37 and before item 12; items admitted later run here too, ahead of the rest of item 12, and always before item 14 (owner created the epic and confirmed this position 4 Dec 2026, `docs/epics/E38.md` Q1)
     - then E39 Multi-DAC output groups and output routing page, S1–S8 in written order (S2–S5 may run in parallel after S1), after E38's open items and after the open E23 and E21 slices (owner, 13 Dec 2026), before E30's remaining slices (owner created and approved the epic 13 Dec 2026; this position is proposed, the owner may move it; `docs/epics/E39.md`)
@@ -728,8 +728,10 @@ graduated in S7. Slices S1–S7 (app) and X1–X3 (driver repository) are listed
 - [x] S10 `e36/dashboard-pickers` (owner, 28 Dec 2026; needs-owner): Dashboard Output picker switching while running, Input picker (tap or driver, moved from Settings), output changed while closed left alone; on the tap path the Mac's output moves with the pick (listening check in E22, E36 G59)
 - [x] S11 `e36/lip-sync-note` (owner, 29 Dec 2026: note only, live audio path untouched): a pause-and-play note when the reported delay moves by 40 ms or more under something playing, either way (E36 G74; real-browser check is bench B7)
 - [ ] S12 `e36/driver-dac-groups` (needs-owner: Core Audio transport): the driver feeds DAC groups through E37's clock sync, full range or active; other groups stay refused by name (E36 G76, G77)
-- [ ] S13 `e36/crossover-needs-driver` (needs-owner: protection code; after S12): active crossovers play only on the driver path, the Mac's output is never handed back to a crossover DAC, corrected safety advice (E36 G78 to G80)
+- [ ] S13 `e36/crossover-needs-driver` (needs-owner: protection code; after S12 and S15): active crossovers play only on the driver path, the Mac's output is never handed back to a crossover DAC, corrected safety advice (E36 G78 to G80)
 - [ ] S14 `e36/crossover-coverage` (needs-owner: protection code): refuse a change that leaves a driver without its filter; warn when the chosen DACs miss part of a speaker (E36 G81)
+- [ ] S15 `e36/driver-extra-layouts` (needs-owner: Core Audio transport; first, with X4): 3.1, 5.1.2 and 9.1.6 through the driver, layouts chosen by layout and not channel count (E36 G82, G83)
+- [ ] X4 `driver/extra-layouts` (driver repository, needs-owner; with S15): the same three layouts in the driver
 
 ### E37 Multi-DAC clock sync (owner, 30 Nov 2026)
 
