@@ -289,7 +289,7 @@ struct ProductionEqualizerView: View {
     private var enhancedSidePanels: some View {
         VStack(spacing: DesignSpacing.m.pt) {
             bandsPanel
-                .frame(height: EQEditorLayout.listHeight(bandCount: bands.count))
+                .frame(height: EQEditorLayout.listHeight(bandCount: bands.count, showsOffer: EQMatchedFiltersOffer.shows(for: bands)))
             bandEditorPane(columns: .one)
         }
     }
