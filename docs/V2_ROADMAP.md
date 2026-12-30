@@ -97,7 +97,7 @@ epic, live ANC and MIMO only through `LiveTreatmentArm` and written authorisatio
 
 ### V2-1 Optional virtual audio driver add-on (rescoped, owner 16 Nov 2026)
 
-Moved to v1 as optional epic E36 (owner, 21 Nov 2026; does not gate v1): `docs/epics/E36.md`.
+Moved to v1 as optional epic E36 (owner, 21 Nov 2026; ships with v1 since the plan of 30 Dec 2026, because active crossovers need it): `docs/epics/E36.md`.
 
 Part of v2 and free to Mac owners (owner, 17 Nov 2026): not a separately sold product. It is still
 downloaded from the website with its own signed installer, because the App Store cannot carry an
@@ -118,7 +118,7 @@ driver say so in the app. The App Store listing is wanted but is not a hard requ
 
 **Settle before planning**
 
-- [x] `AGENTS.md` edit (owner approved 16 Nov 2026): sections 2, 3 and 6 now allow the optional add-on. The app never depends on the driver; the driver is a separate product; the sandboxed app never installs it
+- [x] `AGENTS.md` edit (owner approved 16 Nov 2026): sections 2, 3 and 6 now allow the optional add-on. The app never depends on the driver (30 Dec 2026: except active crossovers, E36 S13); the driver is a separate product; the sandboxed app never installs it
 - [ ] App Store question (open): App Review rules say a Mac App Store app may not download or install additional code that adds functionality. So the App Store build cannot download or run the installer. Proposed shape, to confirm with App Review before building: the App Store build only detects an installed driver and uses it; its Settings sheet explains the add-on and opens the download page in the browser; the user runs the installer themself. Fallback if App Review refuses even the link: the sheet shows status only and the website carries the instructions. A direct-download build (Developer ID) that installs from inside the app is a later option, not required
 - [ ] Licence review for the starting point: Apple's sample audio driver or libASPL (MIT), recorded in `docs/PROVENANCE.md` and `THIRD_PARTY_NOTICES.md`; otherwise written from Apple's AudioServerPlugIn documentation
 
