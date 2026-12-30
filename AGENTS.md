@@ -47,11 +47,12 @@ Still out of scope unless explicitly approved:
 
 Multi-seat room correction and multichannel program audio remain distinct concepts.
 
-### Optional virtual audio driver add-on (owner decision, 16 Nov 2026; optional v1 add-on, E36; does not gate the v1 release)
+### Optional virtual audio driver add-on (owner decision, 16 Nov 2026; 30 Dec 2026: required for active crossovers, ships with v1, E36)
 
-The owner has approved Notch Sixty's own user-space virtual audio driver as an optional add-on, planned as E36 (`docs/epics/E36.md`). It may ship after v1 in a point update.
+The owner has approved Notch Sixty's own user-space virtual audio driver as an add-on, planned as E36 (`docs/epics/E36.md`). It ships with v1, because active crossovers need it. It stays optional for everyone else.
 
-- The app never depends on the driver. It installs, runs and ships every v1 feature without it, and the process tap stays the default input path.
+- Active crossovers are the one feature that needs the driver: separate tweeter, midrange or woofer drivers, or crossover-filtered drivers of unknown type, play only on the driver path. On the tap path a crash would send unprocessed audio straight to them. Saved crossovers are kept and wait for the driver.
+- Everything else installs, runs and ships without the driver, including full-range speakers with or without a subwoofer on one or several DACs, and the process tap stays the default input path. No other feature may come to need the driver without the owner's approval.
 - The driver is a separate product in its own repository with its own signed, notarised installer and uninstaller. Only that installer touches `/Library/Audio/Plug-Ins/HAL` or restarts `coreaudiod`. The sandboxed app never downloads, installs, updates or removes it; it only detects an installed driver and uses it as an audio device.
 - User-space AudioServerPlugIn only. No kernel or system extension, no privileged helper.
 - The clean-room rule (section 1) and the licence rule (section 7) apply: no GPL driver code (for example BlackHole or Background Music), and not as a coding reference.
@@ -59,7 +60,7 @@ The owner has approved Notch Sixty's own user-space virtual audio driver as an o
 
 ## 3. Transport architecture
 
-Use public Core Audio APIs and the driverless process-tap architecture. The optional virtual audio driver (section 2) is a second input path beside the tap, never a replacement: the flow below stays the default and must work with no driver installed. The App Store build only detects an installed driver and may open its download page; it never downloads, runs or removes the installer.
+Use public Core Audio APIs and the driverless process-tap architecture. The optional virtual audio driver (section 2) is a second input path beside the tap, never a replacement: the flow below stays the default and must work with no driver installed, for everything except active crossovers (section 2). The App Store build only detects an installed driver and may open its download page; it never downloads, runs or removes the installer.
 
 Expected flow:
 
@@ -156,7 +157,7 @@ App Sandbox is required from the beginning. Do not introduce architecture that d
 - self-updaters in the App Store build
 - writing outside permitted sandbox/user-selected locations
 
-The optional virtual audio driver add-on (section 2) is the one exception to the HAL-driver and `coreaudiod` lines, and only for its own separate installer. The app itself still follows every line above and must work with no driver installed.
+The optional virtual audio driver add-on (section 2) is the one exception to the HAL-driver and `coreaudiod` lines, and only for its own separate installer. The app itself still follows every line above and must work with no driver installed, except that active crossovers wait for the driver (section 2).
 
 See `docs/APP_STORE_REQUIREMENTS.md`.
 
