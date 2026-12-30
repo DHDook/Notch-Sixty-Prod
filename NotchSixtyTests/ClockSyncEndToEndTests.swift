@@ -544,6 +544,10 @@ final class SatelliteRig: ClockOffsetLoopbackRecording {
     private let masterProbe: Int, satelliteProbe: Int
     private let satelliteOffsetFrames: Int, satellitePpm: Double
     private let masterAir: Int, satelliteAir: Int
+    private let masterProc: AudioDeviceIOProc
+    private let masterClientData: UnsafeMutableRawPointer
+    /// Called before each master callback with its block's first global frame (the driver path fills the ring here).
+    var masterPrepare: ((Int) -> Void)?
     private var masterFrames = 0, satelliteFrames = 0
     private var masterOut: [Float], satelliteOut: [Float]
     private var elapsed = 0.0
@@ -551,13 +555,16 @@ final class SatelliteRig: ClockOffsetLoopbackRecording {
 
     init?(
         session: CoreAudioNChannelTransportSession, output: SatelliteOutputController, rate: Double, masterBuffer: Int,
-        satelliteBuffer: Int, satelliteOffsetFrames: Int, satellitePpm: Double, masterAirFrames: Int, satelliteAirFrames: Int
+        satelliteBuffer: Int, satelliteOffsetFrames: Int, satellitePpm: Double, masterAirFrames: Int, satelliteAirFrames: Int,
+        masterProc: AudioDeviceIOProc = N60SatelliteMasterIOProc, masterClientData: UnsafeMutableRawPointer? = nil
     ) {
         guard let tee = session.testingSatelliteTee, let slot = N60SatelliteTeeSlot(tee, 0),
               let masterProbe = output.probeChannel(deviceUID: "main", channel: 3),
               let satelliteProbe = output.probeChannel(deviceUID: "sat", channel: 3),
               let satelliteFirst = output.probeChannel(deviceUID: "sat", channel: 0) else { return nil }
         self.tee = tee
+        self.masterProc = masterProc
+        self.masterClientData = masterClientData ?? UnsafeMutableRawPointer(tee)
         self.slot = slot
         self.output = output
         sampleRate = rate
@@ -611,13 +618,13 @@ final class SatelliteRig: ClockOffsetLoopbackRecording {
         until seconds: Double, stop: (SatelliteReport) -> Bool,
         masterSink: ((Int, [Float]) -> Void)? = nil, satelliteSink: ((Int, [Float]) -> Void)? = nil
     ) -> Double? {
-        let masterData = UnsafeMutableRawPointer(tee)
         let slotData = UnsafeMutableRawPointer(slot)
         let end = Self.origin + seconds
         while min(masterTime(masterFrames), satelliteTime(satelliteFrames)) < end {
             if masterTime(masterFrames) <= satelliteTime(satelliteFrames) {
-                Self.call(N60SatelliteMasterIOProc, &masterOut, channels: masterChannels, frames: masterBuffer,
-                          host: masterTime(masterFrames), clientData: masterData)
+                masterPrepare?(masterFrames)
+                Self.call(masterProc, &masterOut, channels: masterChannels, frames: masterBuffer,
+                          host: masterTime(masterFrames), clientData: masterClientData)
                 masterSink?(masterFrames, masterOut)
                 masterFrames += masterBuffer
             } else {

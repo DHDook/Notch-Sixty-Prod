@@ -62,6 +62,12 @@ uint32_t n60_vd_forward_routes_nchannel(const N60ProgramChannelLayout * _Nonnull
                                         const N60LiveNChannelOutputMap * _Nonnull map,
                                         n60_vd_forward_route * _Nonnull routes, uint32_t capacity);
 
+/* Control plane (E36 S12). A session that plays to a group of DACs renders one flattened channel set, but the DAC that
+ * reads the ring writes only its own channels [firstChannel, firstChannel + channelCount) of it. Keeps the routes into
+ * that window, renumbered from 0, and drops the rest (in place, order kept). Returns the new count. */
+uint32_t n60_vd_forward_routes_window(n60_vd_forward_route * _Nonnull routes, uint32_t count,
+                                      uint32_t firstChannel, uint32_t channelCount);
+
 /* Realtime. Zeroes frames [firstFrame, firstFrame + frames) of every output buffer, then writes each route: the ring
  * sample times the route weight times the slewed gain (same slew as n60_vd_forward_mix). Routes to a channel the buffers
  * do not have, from a ring channel past `inChannels`, or into a buffer too short for the block, are skipped. `target` is

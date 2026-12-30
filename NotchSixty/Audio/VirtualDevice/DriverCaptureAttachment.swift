@@ -61,6 +61,8 @@ final class DriverCaptureSelection: @unchecked Sendable {
 enum DriverCaptureError: Error, LocalizedError, Equatable {
     /// The session shape cannot read the ring (a tap on another device as the programme, or a multi-device aggregate output).
     case unsupportedSession(String)
+    /// E36 S12: a group of DACs the satellite path cannot serve; the driver path has no aggregate to fall back to.
+    case unsupportedGroup(String)
     case unsupportedChannelCount(Int)
     /// The installed driver predates this program layout (E36 S15, G83), named so the message says which.
     case driverNeedsUpdate(String)
@@ -70,6 +72,7 @@ enum DriverCaptureError: Error, LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .unsupportedSession(let what): return "The virtual audio driver cannot feed \(what)."
+        case .unsupportedGroup(let reason): return "The virtual audio driver cannot play to this group of DACs: \(reason)."
         case .driverNeedsUpdate(let name):
             return "The installed virtual audio driver is too old for a \(name) program. Update the driver, or use the default capture path for \(name)."
         case .unsupportedChannelCount(let count): return "The virtual audio driver has no \(count)-channel layout."
@@ -198,11 +201,12 @@ final class DriverCaptureAttachment {
     }
 
     /// Maps the ring, moves the driver to the DAC's rate and layout, and starts steering. `clientData`, `captureProc` and
-    /// `outputProc` are the session's own bridge and IOProcs.
+    /// `outputProc` are the session's own bridge and IOProcs; `outputClientData` is the output proc's own pointer when it is
+    /// not `clientData` (the satellite tee of a DAC group, E36 S12).
     static func open(
         _ request: DriverCaptureSelection.Request, outputUID: String, outputDeviceID: AudioDeviceID, dacRate: Double,
         maxCallbackFrames: UInt32, layout: VirtualDeviceLayout, clientData: UnsafeMutableRawPointer, captureProc: AudioDeviceIOProc,
-        outputProc: AudioDeviceIOProc
+        outputProc: AudioDeviceIOProc, outputClientData: UnsafeMutableRawPointer? = nil
     ) throws -> DriverCaptureAttachment {
         let source = VirtualDeviceCaptureSource(mapper: request.mapper, access: request.access)
         let callbackFrames = Swift.max(maxCallbackFrames, 64)
@@ -211,7 +215,8 @@ final class DriverCaptureAttachment {
             maxCallbackFrames: callbackFrames, appGroupID: request.appGroupID, plugIn: request.plugIn,
             followsPlayerRate: request.followsPlayerRate())
         do {
-            try source.open(configuration, clientData: clientData, captureProc: captureProc, outputProc: outputProc)
+            try source.open(configuration, clientData: clientData, captureProc: captureProc, outputProc: outputProc,
+                            outputClientData: outputClientData)
         } catch VirtualDeviceCaptureSource.OpenError.layoutNeedsDriverUpdate {
             throw DriverCaptureError.driverNeedsUpdate(layout.programLayout.displayName)
         } catch {
@@ -243,6 +248,17 @@ final class DriverCaptureAttachment {
                 return n60_vd_forward_routes_speaker(&map, outputChannels, buffer.baseAddress!, UInt32(buffer.count))
             }
             return n60_vd_forward_routes_speaker(nil, outputChannels, buffer.baseAddress!, UInt32(buffer.count))
+        }
+        return Array(routes.prefix(Int(count)))
+    }
+
+    /// Keeps the routes into one DAC's channels of a flattened group, renumbered from 0 (core `n60_vd_forward_routes_window`).
+    static func forwardRoutes(_ routes: [n60_vd_forward_route], window firstChannel: UInt32,
+                              channelCount: UInt32) -> [n60_vd_forward_route] {
+        var routes = routes
+        let count = routes.withUnsafeMutableBufferPointer { buffer -> UInt32 in
+            guard let base = buffer.baseAddress else { return 0 }
+            return n60_vd_forward_routes_window(base, UInt32(buffer.count), firstChannel, channelCount)
         }
         return Array(routes.prefix(Int(count)))
     }

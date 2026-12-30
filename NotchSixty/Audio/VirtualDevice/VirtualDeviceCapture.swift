@@ -202,9 +202,10 @@ final class VirtualDeviceCaptureSource: CaptureSource, @unchecked Sendable {
     }
 
     /// The general form (E36 S3b): the N-channel and binaural sessions pass their own IOProcs and bridge. The pump reads
-    /// `pumpChannels` (default: the layout's) ring channels and hands them to `captureProc` interleaved.
+    /// `pumpChannels` (default: the layout's) ring channels and hands them to `captureProc` interleaved. `outputClientData`
+    /// (default: `clientData`) is what `outputProc` takes when it differs: the satellite tee of a DAC group (E36 S12).
     func open(_ configuration: Configuration, clientData: UnsafeMutableRawPointer, captureProc: AudioDeviceIOProc,
-              outputProc: AudioDeviceIOProc, pumpChannels: Int? = nil) throws {
+              outputProc: AudioDeviceIOProc, outputClientData: UnsafeMutableRawPointer? = nil, pumpChannels: Int? = nil) throws {
         lock.lock(); defer { lock.unlock() }
         guard openPump == nil else { throw OpenError.alreadyOpen }
         guard !VirtualDeviceOutputGuard.refuses(outputUID: configuration.outputUID) else { throw OpenError.outputIsVirtualDevice }
@@ -235,6 +236,7 @@ final class VirtualDeviceCaptureSource: CaptureSource, @unchecked Sendable {
             configuration.maxCallbackFrames) else {
             throw OpenError.ringInvalid(N60_VD_ERR_MAGIC)
         }
+        N60VirtualRingPumpConfigureOutputClientData(created, outputClientData)
         mapping = mapped
         openPump = created
         plugIn = configuration.plugIn

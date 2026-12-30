@@ -7,7 +7,9 @@
 //   Rates: any; the pump moves frames. Channels: the ring may carry 1 to 16; the pump reads `channels` of them (2 for the stereo bridge, the program layout's count for
 //   the N-channel and binaural bridges), through the capture proc the session passes in.
 //   Scratch is maxFrames*channels floats (the DAC buffer size); larger callbacks are chunked, so 384 kHz needs no more.
-//   captureProc and outputProc are the bridges' own nonblocking IOProcs (contract, not checked by the compiler).
+//   captureProc and outputProc are the bridges' own nonblocking IOProcs (contract, not checked by the compiler). For a
+//   DAC group (E36 S12) outputProc is N60SatelliteMasterIOProc with its own client pointer (the tee): the other DACs only
+//   ever receive what the bridge rendered. The oversize forward branch below does not call it, so they underrun to silence.
 //   Processing-off forward (E36 S8, S8b): the control plane stores a target gain (negative: off) with a relaxed atomic
 //   store; the DAC callback keeps running the bridge (capture and output, so its FIFO, graph state and meters stay current
 //   under the processing-off hold, G31 and G32), then overwrites the output buffers with the ring, unprocessed, through
@@ -56,7 +58,8 @@ void N60VirtualRingUnmap(const void *base, size_t bytes) {
 }
 
 struct N60VirtualRingPump {
-    void *clientData;
+    void *clientData;             /* the capture proc's */
+    void *outputClientData;       /* the output proc's; equals clientData unless configured; set before IO starts */
     AudioDeviceIOProc captureProc;
     AudioDeviceIOProc outputProc;
     n60_vd_ring_reader reader;
@@ -98,6 +101,7 @@ N60VirtualRingPump *N60VirtualRingPumpCreateWithProcs(
     atomic_init(&pump->forwardRouteCount,
                 n60_vd_forward_routes_speaker(NULL, 2u, pump->forwardRoutes, N60_VD_FORWARD_MAX_ROUTES));
     pump->clientData = clientData;
+    pump->outputClientData = clientData;
     pump->captureProc = captureProc;
     pump->outputProc = outputProc;
     pump->maxFrames = maxFrames;
@@ -116,6 +120,10 @@ void N60VirtualRingPumpDestroy(N60VirtualRingPump *pump) {
     if (pump == NULL) return;
     free(pump->scratch);
     free(pump);
+}
+
+void N60VirtualRingPumpConfigureOutputClientData(N60VirtualRingPump *pump, void *clientData) {
+    if (pump != NULL && clientData != NULL) pump->outputClientData = clientData;
 }
 
 void N60VirtualRingPumpConfigureForward(N60VirtualRingPump *pump, double sampleRate) {
@@ -179,7 +187,7 @@ static void forwardCallback(
     if (frames <= pump->maxFrames) {
         // One chunk: the scratch still holds the block the capture proc was given.
         N60VirtualRingPumpProcess(pump, frames);
-        pump->outputProc(inDevice, inNow, inInputData, inInputTime, out, inOutputTime, pump->clientData);
+        pump->outputProc(inDevice, inNow, inInputData, inInputTime, out, inOutputTime, pump->outputClientData);
         n60_vd_forward_mix_routed(&pump->forward, target, pump->forwardStep, pump->scratch, pump->channels,
                                   pump->forwardRoutes, routeCount, buffers, out->mNumberBuffers, 0u, frames);
     } else {
@@ -234,7 +242,7 @@ N60_RT_NONBLOCKING_C OSStatus N60VirtualRingOutputIOProc(
         const AudioBuffer *first = &outOutputData->mBuffers[0];
         N60VirtualRingPumpProcess(pump, first->mDataByteSize / (first->mNumberChannels * (uint32_t)sizeof(float)));
     }
-    return pump->outputProc(inDevice, inNow, inInputData, inInputTime, outOutputData, inOutputTime, pump->clientData);
+    return pump->outputProc(inDevice, inNow, inInputData, inInputTime, outOutputData, inOutputTime, pump->outputClientData);
 }
 
 const n60_vd_ring_reader *N60VirtualRingPumpReader(const N60VirtualRingPump *pump) {
