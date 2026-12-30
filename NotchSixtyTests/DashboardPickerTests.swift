@@ -193,6 +193,19 @@ final class DashboardPickerTests: XCTestCase {
         XCTAssertEqual(app.engine.routeConfiguration.selectedOutputUID, "dac")
     }
 
+    func testNotchSixtysOwnCombinedDevicesAreNeverListedAndTheUsersAre() async throws {
+        let app = try make([
+            device(73, "com.dhdook.NotchSixty.semantic.1", "Notch Sixty Private Multi-Output"),
+            device(74, "com.dhdook.NotchSixty.aggregate.1", "Notch Sixty Private Tap"),
+            device(75, "~:AMS2_StackedOutput:0", "Multi-Output Device"),
+        ])
+        XCTAssertEqual(app.engine.outputDevices.map(\.uid), ["dac", "other", "~:AMS2_StackedOutput:0"])
+        XCTAssertEqual(app.engine.outputDisplayName, "Desk DAC", "one device keeps its own name")
+        let error = await choose("com.dhdook.NotchSixty.semantic.1", app)
+        XCTAssertNotNil(error)
+        XCTAssertEqual(app.engine.routeConfiguration.selectedOutputUID, "dac")
+    }
+
     func testCorrectionThatStaysOnForAnotherDeviceIsNamed() async throws {
         let app = try make()
         var correction = RoomCorrectionConfiguration(enabled: true)

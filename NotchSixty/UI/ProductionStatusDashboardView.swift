@@ -63,7 +63,7 @@ extension DashboardInputs {
     ) -> DashboardInputs {
         var i = DashboardInputs()
         i.lifecycle = engine.lifecycleState
-        i.outputName = engine.selectedOutputDevice?.name
+        i.outputName = engine.outputDisplayName
         i.sampleRate = engine.selectedOutputDevice?.nominalSampleRate
         i.volumeReadout = DashboardModel.volumeReadout(
             level: engine.masterVolumeConfiguration.level,

@@ -1006,7 +1006,7 @@ final class AudioIOEngine {
         return outputDevices
     }
 
-    func publishOutputDevices(_ devices: [AudioOutputDevice]) { outputDevices = devices.filter { !VirtualDeviceOutputGuard.refuses(outputUID: $0.uid) }; checkMutesFromLastRun() }  // E36 S10: never the driver
+    func publishOutputDevices(_ devices: [AudioOutputDevice]) { outputDevices = devices.filter { !FollowOutputOwnDevices.isOwn(uid: $0.uid) }; checkMutesFromLastRun() }  // E36 S10: never the driver, nor a private aggregate
 
     func selectOutput(uid: String?) throws { try requireNoSetupChange()
         if processingOffHoldBuilt { return try rebuildingProcessingOffHold { try selectOutput(uid: uid) } }  // E38 I6 fix
