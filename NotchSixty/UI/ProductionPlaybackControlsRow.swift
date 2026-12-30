@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// E38 S27: the Dashboard's Playback controls row (owner, 12 Dec 2026): Output device, Input, Balance and Mono.
+/// E38 S27: the Dashboard's Playback controls row (owner, 12 Dec 2026): Input, Output, Rate, Balance and Mono,
+/// left to right as the sound flows (owner, 30 Dec 2026). Rate is the output device's, so it stays beside Output.
 /// Output and Input are pickers that work while audio plays (E36 S10, owner, 28 Dec 2026).
 /// Reuses the engine setters and `ProductionBalanceBar` of the legacy dashboard; Mono sits beside Balance. E38 S56: one
 /// card, one line with each control under its label, messages below; Balance and Mono wrap to a second line when narrow
@@ -167,17 +168,17 @@ struct ProductionPlaybackControlsRow: View {
     private var controls: some View {
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .top, spacing: DesignSpacing.l.pt) {
+                inputColumn
                 outputColumn
                 rateColumn
-                inputColumn
                 balanceColumn
                 monoColumn
             }
             VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
                 HStack(alignment: .top, spacing: DesignSpacing.l.pt) {
+                    inputColumn
                     outputColumn
                     rateColumn
-                    inputColumn
                 }
                 HStack(alignment: .top, spacing: DesignSpacing.l.pt) {
                     balanceColumn

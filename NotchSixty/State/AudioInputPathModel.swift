@@ -90,7 +90,7 @@ struct DashboardInputPresentation: Equatable {
     let help: String
 
     init(driverInUse: Bool) {
-        text = driverInUse ? "System audio (virtual audio driver)" : "System audio (process tap)"
+        text = driverInUse ? "Virtual driver" : "System capture"
         help = driverInUse
             ? "Notch Sixty hears the audio your apps send to the virtual audio driver, which is the Mac's sound output while the driver is in use."
             : "Notch Sixty hears the audio your apps send to the selected output."
@@ -162,10 +162,11 @@ final class AudioInputPathModel: ObservableObject {
     var offersDriverPath: Bool { coordinator != nil && isMonitoring }
     /// The driver can be chosen, or already is (so it can be shown, and the tap chosen instead).
     var canChooseDriver: Bool { status.isUsable || selectedPath == .virtualDriver }
-    /// A chosen driver that is not carrying the audio says so, so the picker never names a path that is not in use.
+    /// A chosen driver that is not carrying the audio says so, so the picker never passes it off as in use; the caption
+    /// below the row says what carries the audio meanwhile.
     var driverChoiceTitle: String {
         selectedPath == .virtualDriver && !driverInUse
-            ? "Virtual audio driver (waiting, using process tap)" : DashboardInputPresentation(driverInUse: true).text
+            ? "Virtual driver (waiting)" : DashboardInputPresentation(driverInUse: true).text
     }
     /// Why the choice is waiting, or why the driver cannot be chosen.
     var dashboardInputCaption: String? {
