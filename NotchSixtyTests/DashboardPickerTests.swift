@@ -290,7 +290,7 @@ final class DashboardPickerTests: XCTestCase {
         let model = AudioInputPathModel(probe: { coordinator.status }, downloadURL: nil, openURL: { _ in },
                                         coordinator: coordinator)
         model.select(.virtualDriver)
-        XCTAssertEqual(model.driverChoiceTitle, "Virtual audio driver (waiting, using process tap)")
+        XCTAssertEqual(model.driverChoiceTitle, "Virtual driver (waiting)")
         XCTAssertNotNil(model.dashboardInputCaption)
         XCTAssertEqual(model.dashboardInputCaption, model.waitingMessage)
     }

@@ -14,8 +14,8 @@ extension AudioInputPathModel {
 @MainActor
 final class DashboardInputLineTests: XCTestCase {
     private typealias Fakes = DriverInputCoordinatorTests
-    private let tapText = "System audio (process tap)"
-    private let driverText = "System audio (virtual audio driver)"
+    private let tapText = "System capture"
+    private let driverText = "Virtual driver"
 
     private func model(_ rig: Fakes.Rig) -> AudioInputPathModel {
         let coordinator: DriverInputCoordinator = rig.coordinator

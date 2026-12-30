@@ -167,7 +167,7 @@ final class DashboardEQPolishTests: XCTestCase {
 
     // MARK: Playback
 
-    private let playbackColumns = ["playback.output", "playback.rate", "playback.input", "playback.balance", "playback.mono"]
+    private let playbackColumns = ["playback.input", "playback.output", "playback.rate", "playback.balance", "playback.mono"]
 
     func testPlaybackControlsShareOneLineWhenWide() throws {
         for size in [CGSize(width: 1_920, height: 1_000), CGSize(width: 1_280, height: 800)] {
