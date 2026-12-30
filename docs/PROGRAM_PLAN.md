@@ -726,6 +726,7 @@ graduated in S7. Slices S1–S7 (app) and X1–X3 (driver repository) are listed
 - [x] S8 `e36/processing-off-policy` (owner, 6 Dec 2026; needs-owner): the driver input path honours E38 I6's processing-off policy (silence, or forward at the app's volume, never full level); E36 G29 (built 13 Dec 2026; wiring slice: S8b for G30 to G32, bench B11 in E22)
 - [x] S9 `e36/zero-timestamp-period` (needs-owner: driver timing and app cushion; E36 G41): zero-timestamp period of at least 10,923 frames, so apps are not limited to 384-frame buffers on the device
 - [x] S10 `e36/dashboard-pickers` (owner, 28 Dec 2026; needs-owner): Dashboard Output picker switching while running, Input picker (tap or driver, moved from Settings), output changed while closed left alone; on the tap path the Mac's output moves with the pick (listening check in E22, E36 G59)
+- [x] S11 `e36/lip-sync-note` (owner, 29 Dec 2026: note only, live audio path untouched): a pause-and-play note when the reported delay moves by 40 ms or more under something playing, either way (E36 G74; real-browser check is bench B7)
 
 ### E37 Multi-DAC clock sync (owner, 30 Nov 2026)
 

@@ -83,6 +83,8 @@ struct DriverLatencyInputs: Equatable, Sendable {
     var addedDelayFrames: UInt32
     /// The DAC's own reported latency.
     var deviceLatencyFrames: UInt32
+    /// The rate the frames are counted at, so the delay can be compared in seconds (E36 G74); 0 when not known.
+    var sampleRate: Double = 0
 
     var totalFrames: UInt32 {
         let (sum, overflow) = addedDelayFrames.addingReportingOverflow(deviceLatencyFrames)

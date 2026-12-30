@@ -98,6 +98,9 @@ final class DriverInputCoordinator {
     static let takeoverPollLimit = 5
     private var pollsAwaitingTakeover: Int?
 
+    /// The delay the driver currently holds, in seconds (E36 G74); nil until one has been written.
+    private(set) var reportedDelaySeconds: Double?
+
     var status: DriverStatus { driver.refresh() }
     var remembersDriver: Bool { choice.listensThroughDriver }
     /// macOS has been asked for the virtual device and has not yet read it back (G49).
@@ -222,6 +225,9 @@ final class DriverInputCoordinator {
     func publishLatency() {
         guard path == .virtualDriver, let latency, let plugIn = driver.plugIn, let inputs = latencySource() else { return }
         latency.report(plugIn: plugIn, inputs: inputs)
+        if latency.lastWritten == inputs.totalFrames, inputs.sampleRate > 0 {
+            reportedDelaySeconds = Double(inputs.totalFrames) / inputs.sampleRate
+        }
     }
 
     /// Normal Quit: restore the output first, then release the lease at once.
@@ -363,6 +369,7 @@ final class DriverInputCoordinator {
         restoreOutput()
         driver.releaseLease()
         latency?.reset()
+        reportedDelaySeconds = nil
     }
 
     private func confirmOutput() {

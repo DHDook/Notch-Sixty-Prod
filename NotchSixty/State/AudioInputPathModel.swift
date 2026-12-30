@@ -115,6 +115,13 @@ final class AudioInputPathModel: ObservableObject {
     /// E36 S6b: automatic sample-rate following (off by default); nil in tests that do not need it.
     var rateFollower: DriverRateFollower?
     @Published private(set) var rateFollowingEnabled = false
+    /// E36 G74: how far the reported delay moved under something playing; nil hides the note.
+    @Published private(set) var delayChangeSeconds: Double?
+    private var delayWatch = DriverDelayWatch()
+    /// The off-main playback read in flight; one at a time.
+    private(set) var playbackRead: Task<Void, Never>?
+    private let playbackProbe: @Sendable () -> Bool
+    private let now: () -> TimeInterval
 
     let downloadURL: URL?
     private let probe: () -> DriverStatus
@@ -128,8 +135,12 @@ final class AudioInputPathModel: ObservableObject {
         openURL: @escaping (URL) -> Void,
         onSwitch: @escaping (AudioInputPath) -> Void = { _ in },
         coordinator: DriverInputCoordinator? = nil,
-        outputObserver: (any DefaultOutputChangeObserving)? = nil
+        outputObserver: (any DefaultOutputChangeObserving)? = nil,
+        playbackProbe: @escaping @Sendable () -> Bool = DriverPlaybackProbe.system,
+        now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     ) {
+        self.playbackProbe = playbackProbe
+        self.now = now
         self.outputObserver = outputObserver
         self.coordinator = coordinator
         self.probe = probe
@@ -186,6 +197,30 @@ final class AudioInputPathModel: ObservableObject {
             engineSwitcher?.setFollowsPlayerRate(false)
             engineSwitcher?.setFollowsPlayerRate(rateFollowingEnabled)
         }
+        updateDelayNote()
+    }
+
+    func dismissDelayNote() {
+        delayWatch.dismiss()
+        set(\.delayChangeSeconds, delayWatch.changeSeconds)
+    }
+
+    /// Off the driver path the note goes at once and nothing is read.
+    private func updateDelayNote() {
+        guard driverInUse, coordinator?.reportedDelaySeconds != nil else { return observeDelay(playing: false) }
+        guard playbackRead == nil else { return }
+        let probe = playbackProbe
+        playbackRead = Task { @MainActor [weak self] in
+            let playing = await Task.detached(priority: .utility) { probe() }.value
+            self?.observeDelay(playing: playing)
+            self?.playbackRead = nil
+        }
+    }
+
+    private func observeDelay(playing: Bool) {
+        delayWatch.update(
+            delaySeconds: coordinator?.reportedDelaySeconds, driverInUse: driverInUse, playing: playing, now: now())
+        set(\.delayChangeSeconds, delayWatch.changeSeconds)
     }
 
     /// Assigns only a different value, so the two-second poll announces nothing while nothing changes.
@@ -217,6 +252,7 @@ final class AudioInputPathModel: ObservableObject {
         coordinator.defaultOutputChanged()
         set(\.status, probe())
         publish(coordinator)
+        if !driverInUse { observeDelay(playing: false) }
     }
 
     func openDownloadPage() {
@@ -234,6 +270,7 @@ final class AudioInputPathModel: ObservableObject {
             waitingMessage = coordinator.statusMessage
             status = probe()
             onPathActivity?()
+            if !driverInUse { observeDelay(playing: false) }
             return
         }
         selectedPath = path
