@@ -158,7 +158,7 @@ final class VirtualDeviceCaptureTests: XCTestCase {
             layout: .stereo, clientData: &token, captureProc: proc, outputProc: proc)
         defer { attachment.close() }
         XCTAssertEqual(driver.offered, [96_000])
-        let model = AudioInputPathModel(probe: { .inUse(version: 1) }, downloadURL: nil, openURL: { _ in })
+        let model = AudioInputPathModel(probe: { .inUse(version: 1) })
         model.engineSwitcher = switcher
         model.rateFollower = DriverRateFollower(store: Store(), ports: DriverRatePorts(
             playerRate: { driver.rate }, dacRate: { 96_000 }, dacRates: { Self.rates }, setDACRate: { _ in false }))

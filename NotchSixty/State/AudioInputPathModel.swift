@@ -9,14 +9,8 @@ enum AudioInputPath: String, Equatable, Sendable {
 
 /// What one driver status shows in Settings: pure text and the actions on offer, so every status is testable without a view.
 struct AudioInputPathPresentation: Equatable {
-    enum Action: Equatable {
-        case openDownloadPage
-        case recheck
-    }
-
     let headline: String
     let detail: String
-    let actions: [Action]
     /// The driver switch is available only when the app can take the driver path.
     let canSwitchToDriver: Bool
     /// Why the switch is greyed out, shown beside it so a click that does nothing is explained; nil when it works.
@@ -38,28 +32,22 @@ struct AudioInputPathPresentation: Equatable {
         switch status {
         case .notInstalled:
             headline = "Driver not installed"
-            detail = "The optional Notch Sixty virtual audio driver is not on this Mac. Audio keeps using the default capture path."
-            actions = [.openDownloadPage, .recheck]
+            detail = "The virtual audio driver is an optional add-on with its own installer, and it is not on this Mac. Audio keeps using the default capture path."
         case .installed(let version):
             headline = "Driver installed (protocol \(version))"
             detail = "Ready. Choose it in the Dashboard's Input picker to send other apps' audio through the driver instead of the default capture path."
-            actions = version < currentVersion ? [.openDownloadPage, .recheck] : [.recheck]
         case .needsUpdate(let version):
             headline = "Driver needs an update (protocol \(version))"
-            detail = "The installed driver is older than this app accepts. Download the current installer and run it; Notch Sixty never installs or updates the driver itself."
-            actions = [.openDownloadPage, .recheck]
+            detail = "The installed driver is older than this app accepts. Update it with the current driver installer; Notch Sixty never installs or updates the driver itself."
         case .unknownVersion(let version):
             headline = "Unknown driver version (\(version))"
             detail = "This app does not speak that driver version. Update Notch Sixty, or reinstall the matching driver. The driver path stays off."
-            actions = [.openDownloadPage, .recheck]
         case .inUse(let version):
             headline = "Driver in use (protocol \(version))"
             detail = "Audio is flowing through the driver."
-            actions = version < currentVersion ? [.openDownloadPage, .recheck] : [.recheck]
         case .leaseRefused(let code):
             headline = "Driver refused the connection (error \(code))"
             detail = "The driver is installed and the right version, but it did not accept this app. Check again, or reinstall the driver."
-            actions = [.openDownloadPage, .recheck]
         }
     }
 
@@ -68,15 +56,6 @@ struct AudioInputPathPresentation: Equatable {
     static let crashWarning =
         "If Notch Sixty stops unexpectedly while the driver path is on, macOS goes back to a real output within a few seconds and plays it unprocessed. With active speakers (no passive crossover) that can be very loud or unbalanced, so turn the volume down before using the driver path."
 
-    /// E36 S7 placeholder (owner, 28 Nov 2026): the driver repository's releases page. The repository may be private, so the
-    /// link works only for the owner until the official public download location exists (E18 replaces this constant). The
-    /// app only opens the page in the browser; it never downloads, installs or runs the installer.
-    static let driverDownloadPage = URL(string: "https://github.com/DHDook/Notch-Sixty-Prod-Driver/releases")
-
-    static let sheetTitle = "Set up the virtual audio driver"
-    static let sheetBody =
-        "The driver is an optional add-on that gives Notch Sixty its own audio input without the capture indicator. Notch Sixty works fully without it. It is a separate download with its own installer: you run the installer yourself, and Notch Sixty only detects it. The app never downloads, installs, updates or removes the driver."
-    static let downloadUnavailable = "The download page is not published yet."
 }
 
 /// E36 G57: the path the Dashboard names as in use; the text of the Input picker's choices (E36 S10).
@@ -99,7 +78,6 @@ struct DashboardInputPresentation: Equatable {
 final class AudioInputPathModel: ObservableObject {
     @Published private(set) var status: DriverStatus
     @Published private(set) var selectedPath: AudioInputPath = .processTap
-    @Published var isShowingSetupSheet = false
     /// Set while the driver path is chosen but the driver is missing, stale or refused; never a silent tap fallback.
     @Published private(set) var waitingMessage: String?
     let coordinator: DriverInputCoordinator?
@@ -118,16 +96,12 @@ final class AudioInputPathModel: ObservableObject {
     private let playbackProbe: @Sendable () -> Bool
     private let now: () -> TimeInterval
 
-    let downloadURL: URL?
     private let probe: () -> DriverStatus
-    private let openURL: (URL) -> Void
     private let onSwitch: (AudioInputPath) -> Void
     private let outputObserver: (any DefaultOutputChangeObserving)?
 
     init(
         probe: @escaping () -> DriverStatus,
-        downloadURL: URL?,
-        openURL: @escaping (URL) -> Void,
         onSwitch: @escaping (AudioInputPath) -> Void = { _ in },
         coordinator: DriverInputCoordinator? = nil,
         outputObserver: (any DefaultOutputChangeObserving)? = nil,
@@ -139,14 +113,11 @@ final class AudioInputPathModel: ObservableObject {
         self.outputObserver = outputObserver
         self.coordinator = coordinator
         self.probe = probe
-        self.downloadURL = downloadURL
-        self.openURL = openURL
         self.onSwitch = onSwitch
         status = probe()
     }
 
     var presentation: AudioInputPathPresentation { AudioInputPathPresentation(status: status) }
-    var canOpenDownloadPage: Bool { downloadURL != nil }
     /// E36 G57: the driver is really carrying the audio, not merely chosen, waiting beside the tap or refused.
     var driverInUse: Bool {
         guard selectedPath == .virtualDriver, waitingMessage == nil, case .inUse = status else { return false }
@@ -251,10 +222,6 @@ final class AudioInputPathModel: ObservableObject {
         if !driverInUse { observeDelay(playing: false) }
     }
 
-    func openDownloadPage() {
-        guard let url = downloadURL else { return }
-        openURL(url)
-    }
 
     /// The switch. Refuses the driver path when the status does not allow it.
     func select(_ path: AudioInputPath) {
@@ -354,7 +321,7 @@ final class AudioInputPathModel: ObservableObject {
     /// `latencySource` supplies the total added delay plus the DAC latency; production passes `LipSyncLatencySource` (E31 S3,
     /// closes E36 G13).
     static func production(
-        openURL: @escaping (URL) -> Void, latencySource: @escaping () -> DriverLatencyInputs?
+        latencySource: @escaping () -> DriverLatencyInputs?
     ) -> AudioInputPathModel {
         let access = SystemHALPropertyStore()
         let driver = DriverStatusModel(
@@ -371,7 +338,7 @@ final class AudioInputPathModel: ObservableObject {
             hooks: switcher.hooks, latency: DriverLatencyReporter(access: access), latencySource: latencySource,
             choice: UserDefaultsDriverChoiceStore())
         let model = AudioInputPathModel(
-            probe: { driver.refresh() }, downloadURL: AudioInputPathPresentation.driverDownloadPage, openURL: openURL, coordinator: coordinator,
+            probe: { driver.refresh() }, coordinator: coordinator,
             outputObserver: CoreAudioDefaultOutputChangeObserver())
         model.engineSwitcher = switcher
         let follower = DriverRateFollower(

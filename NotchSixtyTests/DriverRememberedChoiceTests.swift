@@ -37,7 +37,7 @@ final class DriverRememberedChoiceTests: XCTestCase {
                 driver: DriverStatusModel(discovery: DriverDiscovery(access: mac.plug), lease: lease),
                 output: mac.output, store: mac.store, hooks: switcher.hooks, choice: mac.choice)
             self.coordinator = coordinator
-            model = AudioInputPathModel(probe: { coordinator.status }, downloadURL: nil, openURL: { _ in },
+            model = AudioInputPathModel(probe: { coordinator.status },
                                         coordinator: coordinator)
             model.recoverAtLaunch()
             if monitoring { model.startMonitoring(everySeconds: 3600) }
@@ -398,7 +398,7 @@ final class DriverRememberedChoiceTests: XCTestCase {
             let coordinator = DriverInputCoordinator(
                 driver: DriverStatusModel(discovery: DriverDiscovery(access: mac.plug), lease: lease),
                 output: mac.output, store: mac.store, choice: mac.choice)
-            let model = AudioInputPathModel(probe: { coordinator.status }, downloadURL: nil, openURL: { _ in },
+            let model = AudioInputPathModel(probe: { coordinator.status },
                                             coordinator: coordinator)
             let device = AudioOutputDevice(
                 deviceID: 41, uid: "dac", name: "DAC", nominalSampleRate: 48_000,

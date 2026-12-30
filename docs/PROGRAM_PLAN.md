@@ -728,7 +728,7 @@ graduated in S7. Slices S1–S7 (app) and X1–X3 (driver repository) are listed
 - [x] S10 `e36/dashboard-pickers` (owner, 28 Dec 2026; needs-owner): Dashboard Output picker switching while running, Input picker (tap or driver, moved from Settings), output changed while closed left alone; on the tap path the Mac's output moves with the pick (listening check in E22, E36 G59)
 - [x] S11 `e36/lip-sync-note` (owner, 29 Dec 2026: note only, live audio path untouched): a pause-and-play note when the reported delay moves by 40 ms or more under something playing, either way (E36 G74; real-browser check is bench B7)
 - [ ] S12 `e36/driver-dac-groups` (needs-owner: Core Audio transport): the driver feeds DAC groups through E37's clock sync, full range or active; other groups stay refused by name; old Bi-Amp and Tri-Amp systems move to the current routing (E36 G76, G77)
-- [ ] S16 `e36/no-driver-link`: Settings mentions the optional driver and gives no link (owner, 30 Dec 2026)
+- [x] S16 `e36/no-driver-link`: Settings mentions the optional driver and gives no link (owner, 30 Dec 2026)
 - [ ] S13 `e36/crossover-needs-driver` (needs-owner: protection code; after S12 and S15): active crossovers play only on the driver path, the Mac's output is never handed back to a crossover DAC, corrected safety advice (E36 G78 to G80)
 - [ ] S14 `e36/crossover-coverage` (needs-owner: protection code): refuse a change that leaves a driver without its filter; warn when the chosen DACs miss part of a speaker (E36 G81)
 - [x] S15 `e36/driver-extra-layouts` (needs-owner: Core Audio transport; first, with X4): 3.1, 5.1.2 and 9.1.6 through the driver, layouts chosen by layout and not channel count (E36 G82, G83)

@@ -155,7 +155,6 @@ final class ProductController: @MainActor ObservableObject {
         )
         audioEngine.recovery.muteRecords = SetupMuteRecordStore.forCurrentProcess()  // E39 G98
         audioInputPath = AudioInputPathModel.production(
-            openURL: { NSWorkspace.shared.open($0) },
             latencySource: LipSyncLatencySource.make(
                 totals: { [weak audioEngine] in audioEngine?.lipSyncTotals() },
                 offMain: { [weak audioEngine] in await audioEngine?.lipSyncTotalsOffMain() }))
@@ -325,7 +324,6 @@ final class ProductController: @MainActor ObservableObject {
         audioInputPath injectedInputPath: AudioInputPathModel? = nil
     ) {
         audioInputPath = injectedInputPath ?? AudioInputPathModel.production(
-            openURL: { NSWorkspace.shared.open($0) },
             latencySource: LipSyncLatencySource.make(
                 totals: { [weak audioEngine] in audioEngine?.lipSyncTotals() },
                 offMain: { [weak audioEngine] in await audioEngine?.lipSyncTotalsOffMain() }))

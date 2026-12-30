@@ -107,7 +107,7 @@ final class DriverDelayNoteTests: XCTestCase {
             driver: driver, output: U.FakeOutput(), store: U.FakeStore(), latency: DriverLatencyReporter(access: plug),
             latencySource: LipSyncLatencySource.make(enabled: { true }, totals: { box.totals }))
         let model = AudioInputPathModel(
-            probe: { driver.refresh() }, downloadURL: nil, openURL: { _ in }, coordinator: coordinator,
+            probe: { driver.refresh() }, coordinator: coordinator,
             playbackProbe: { playing.playing })
         return Rig(model: model, plug: plug, playing: playing) { rate, seconds in
             box.totals = SignalPathTotals(

@@ -640,7 +640,7 @@ final class DriverSessionWiringTests: XCTestCase {
     func testSettingsSwitchReachesTheEngineAndBack() {
         let (coordinator, engine, selection, plug, _) = makeSwitch()
         let model = AudioInputPathModel(
-            probe: { coordinator.status }, downloadURL: nil, openURL: { _ in }, coordinator: coordinator)
+            probe: { coordinator.status }, coordinator: coordinator)
         XCTAssertEqual(model.selectedPath, .processTap)
         XCTAssertTrue(model.status.isUsable)
         model.select(.virtualDriver)

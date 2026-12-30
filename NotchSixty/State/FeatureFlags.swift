@@ -280,7 +280,7 @@ extension FeatureFlag {
     /// seam and the two input lifecycle states; the Settings section, protocol and switch follow). The process tap stays the
     /// default input path and every v1 feature works without the driver. Swift only: the engine never reads it. Off: today's
     /// session, unchanged. Graduated in E36 S7 (28 Nov 2026): the Settings section is available by default, never armed; the tap
-    /// stays the default input path and the app only detects the driver and opens its download page. `-NotchSixtyFeatures
+    /// stays the default input path and the app only detects the driver and gives no link to it (E18 decides). `-NotchSixtyFeatures
     /// -e36.virtual-driver` hides the section. No new code may depend on it; removed in the flag-cleanup phase.
     static let virtualDriver = FeatureFlag(
         id: "e36.virtual-driver",
