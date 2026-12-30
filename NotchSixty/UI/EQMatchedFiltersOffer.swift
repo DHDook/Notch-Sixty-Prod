@@ -27,9 +27,13 @@ struct EQMatchedFiltersOffer: View {
     let bands: [EQBand]
     let onUse: () -> Void
 
+    static func shows(for bands: [EQBand]) -> Bool {
+        !EQMatchedFiltersPolicy.eligible(bands).isEmpty || EQMatchedFiltersPolicy.hasDynamicBandNote(bands)
+    }
+
     var body: some View {
         let count = EQMatchedFiltersPolicy.eligible(bands).count
-        if count > 0 || EQMatchedFiltersPolicy.hasDynamicBandNote(bands) {
+        if Self.shows(for: bands) {
             VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
                 if count > 0 {
                     HStack(spacing: DesignSpacing.s.pt) {

@@ -428,12 +428,9 @@ struct ProductionRootView: View {
             devices: engine.outputDevices)
     }
 
-    private var minimumWindowWidth: CGFloat {
-        if selection == .equalizer, engine.stereoEQConfiguration.channelMode != .linked {
-            return 1_320
-        }
-        return 980
-    }
+    /// One minimum for every page. E38 S56: the Equalizer no longer widens the window for Independent and Mid/Side (the
+    /// edit-channel picker left the mode row), so changing the mode never moves the pickers.
+    private var minimumWindowWidth: CGFloat { 980 }
 
     /// The window subtitle carries the active output, the one piece of
     /// context every section shares.

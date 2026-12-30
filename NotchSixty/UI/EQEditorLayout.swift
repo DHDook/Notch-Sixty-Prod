@@ -69,9 +69,10 @@ enum EQEditorLayout {
     }
 
     /// Height of the list panel: sized to its rows, capped so a long list scrolls instead of growing the page.
-    static func listHeight(bandCount: Int) -> Double {
+    /// E38 S56: the matched-filters offer is a row of its own, so it must not take the band rows' room.
+    static func listHeight(bandCount: Int, showsOffer: Bool = false) -> Double {
         let rows = Double(max(1, min(bandCount, 7)))
-        return 56 + rows * 38
+        return 56 + rows * 38 + (showsOffer ? 40 : 0)
     }
 }
 

@@ -59,6 +59,7 @@ final class EQEditorLayoutTests: XCTestCase {
 
     func testListHeightSizesToContentAndCaps() {
         XCTAssertLessThan(EQEditorLayout.listHeight(bandCount: 2), EQEditorLayout.listHeight(bandCount: 6))
+        XCTAssertGreaterThan(EQEditorLayout.listHeight(bandCount: 1, showsOffer: true), EQEditorLayout.listHeight(bandCount: 1))
         XCTAssertEqual(EQEditorLayout.listHeight(bandCount: 9), EQEditorLayout.listHeight(bandCount: 64))
     }
 

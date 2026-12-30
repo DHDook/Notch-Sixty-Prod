@@ -214,7 +214,7 @@ struct ProductionStatusDashboardView: View {
                 if !FeatureFlags().isEnabled(.vuFaceplate) { DashboardLoudnessLine(live: live) }
                 ProductionPlaybackControlsRow(engine: engine, inputPath: inputPath, profiles: profiles, rateModel: rateModel)
                 healthStrip
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: DesignSpacing.l.pt)], spacing: DesignSpacing.l.pt) {
+                Self.cardColumns {
                     ForEach(DashboardModel.cards(inputs)) { card in cardView(card) }
                 }
             }
@@ -313,12 +313,21 @@ struct ProductionStatusDashboardView: View {
         .accessibilityIdentifier("dashboard.nowPlaying")
     }
 
+    /// Six across when they fit, else 3 x 2.
+    static let healthColumns = DashboardColumnsLayout(choices: [6, 3, 2, 1], minColumnWidth: 128, spacing: 1)
+    /// Three cards per row, two when narrow.
+    static let cardColumns = DashboardColumnsLayout(choices: [3, 2, 1], minColumnWidth: 260, spacing: DesignSpacing.l.pt)
+
     private var healthStrip: some View {
         VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
             Text("Health").font(DesignType.sectionTitle.font)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: DesignSpacing.m.pt)], spacing: DesignSpacing.m.pt) {
+            Self.healthColumns {
                 ForEach(Self.healthTiles, id: \.self) { figure in DashboardHealthTile(live: live, figure: figure) }
             }
+            .overlay { Self.healthColumns.dividers(count: Self.healthTiles.count) }
+            .padding(DesignSpacing.xs.pt)
+            .designSurface(.large)
+            .layoutProbe("dashboard.health")
         }
     }
 
@@ -336,10 +345,11 @@ struct ProductionStatusDashboardView: View {
                         .foregroundStyle(card.isOn ? Color.green : Color.secondary)
                 }
                 Text(card.line).font(DesignType.body.font).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 40, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, minHeight: 40, maxHeight: .infinity, alignment: .topLeading)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(DesignSpacing.l.pt)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .designSurface(.large)
             .contentShape(Rectangle())
         }
@@ -347,6 +357,7 @@ struct ProductionStatusDashboardView: View {
         .accessibilityLabel("\(card.title), \(card.isOn ? "on" : "off"). \(card.line)")
         .accessibilityHint("Opens \(card.title)")
         .accessibilityIdentifier("dashboard.card.\(card.id)")
+        .layoutProbe("dashboard.card.\(card.id)")
     }
 
     // MARK: Telemetry
@@ -443,7 +454,7 @@ private struct DashboardLoudnessLine: View {
     }
 }
 
-/// One health figure; redraws only when its own shown value changes.
+/// One health figure, a column of the health card; redraws only when its own shown value changes.
 /// E31 S2: the latency item opens the Signal path page (Playback, expert mode) when `e31.signal-path` is on.
 private struct DashboardHealthTile: View {
     let live: DashboardLiveFigures
@@ -453,26 +464,60 @@ private struct DashboardHealthTile: View {
     var body: some View {
         let item = live[keyPath: figure]
         let _ = ViewBodyProbe.tick("dashboard.health.\(item.id)")
+        let spoken = [item.title, item.value, item.note].compactMap { $0 }.joined(separator: ", ")
         let tile = VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
-            Text(item.title).font(DesignType.caption.font).foregroundStyle(.secondary)
-            Text(item.value).font(DesignType.body.font.monospacedDigit())
-                .foregroundStyle(item.state == .warning ? Color.orange : Color.primary)
-            if let detail = item.detail {
-                Text(detail).font(DesignType.caption.font).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 5) {
+                indicator(item.state).frame(width: 12, height: 12)
+                Text(item.title).font(DesignType.caption.font).foregroundStyle(.secondary).lineLimit(1)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text(item.value).font(DesignType.body.font.monospacedDigit())
+                    .foregroundStyle(item.state == .warning ? StatusLevel.attention.color : Color.primary)
+                if let note = item.note {
+                    Text(note).font(DesignType.caption.font.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+        }
+        .padding(.horizontal, DesignSpacing.m.pt)
+        .padding(.vertical, DesignSpacing.s.pt)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .help(item.detail ?? "")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spoken)
+        .accessibilityValue(Self.stateWord(item.state))
+        .accessibilityHint(item.detail ?? "")
+        .accessibilityIdentifier("dashboard.health.\(item.id)")
+        Group {
+            if item.id == "latency", let openSignalPath {
+                Button { openSignalPath() } label: { tile.contentShape(Rectangle()) }
+                    .buttonStyle(.plain)
+                    .help(item.detail ?? "")
+                    .accessibilityHint([item.detail, "Opens Signal path"].compactMap { $0 }.joined(separator: ". "))
+            } else {
+                tile
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(DesignSpacing.m.pt)
-        .designSurface(.medium)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("dashboard.health.\(item.id)")
-        if item.id == "latency", let openSignalPath {
-            Button { openSignalPath() } label: { tile.contentShape(Rectangle()) }
-                .buttonStyle(.plain)
-                .accessibilityHint("Opens Signal path")
-        } else {
-            tile
+        .layoutProbe("dashboard.health.\(item.id)")
+    }
+
+    /// Green for good, grey for unreported; a warning is a triangle, so it reads without colour.
+    @ViewBuilder private func indicator(_ state: DashboardHealthState) -> some View {
+        switch state {
+        case .good: Circle().fill(StatusLevel.good.color).frame(width: 7, height: 7)
+        case .unreported: Circle().fill(Color.secondary).frame(width: 7, height: 7)
+        case .warning:
+            Image(systemName: StatusLevel.attention.iconName).font(DesignType.caption.font)
+                .foregroundStyle(StatusLevel.attention.color)
+        }
+    }
+
+    private static func stateWord(_ state: DashboardHealthState) -> String {
+        switch state {
+        case .good: return "Good"
+        case .warning: return "Warning"
+        case .unreported: return "Not reported"
         }
     }
 }

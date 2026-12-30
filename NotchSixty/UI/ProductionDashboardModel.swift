@@ -133,8 +133,10 @@ struct DashboardHealthItem: Identifiable, Equatable {
     var title: String
     var value: String
     var state: DashboardHealthState
-    /// A second, smaller line (E31 S3: the lip-sync hint under the added delay).
+    /// The longer explanation, in the item's tooltip (E31 S3: the lip-sync hint of the added delay; E38 S56).
     var detail: String? = nil
+    /// A few words shown small beside the value (the peak load).
+    var note: String? = nil
 }
 
 enum DashboardAttentionKind: String, Equatable {
@@ -308,8 +310,8 @@ enum DashboardModel {
         if let mean = i.meanLoad, let peak = i.peakLoad {
             items.append(.init(
                 id: "load", title: "Processing load",
-                value: String(format: "%.0f%% (peak %.0f%%)", Double(mean) * 100, Double(peak) * 100),
-                state: peak > warnLoad ? .warning : .good))
+                value: String(format: "%.0f%%", Double(mean) * 100),
+                state: peak > warnLoad ? .warning : .good, note: String(format: "peak %.0f%%", Double(peak) * 100)))
         } else {
             items.append(.init(id: "load", title: "Processing load", value: "Not reported", state: .unreported))
         }

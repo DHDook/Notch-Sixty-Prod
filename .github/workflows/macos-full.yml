@@ -3,6 +3,7 @@ name: macOS full
 # Nightly on main, pull requests labelled full-ci, and on demand: the PR check
 # plus the Release performance build and the render benchmarks. Not run on every
 # merge: the PR check has already run the full XCTest suite on the merged code.
+# The nightly is skipped while main has not moved since it last passed (nightly-gate below).
 on:
   schedule:
     - cron: '17 7 * * *'
@@ -41,11 +42,40 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # A scheduled run is skipped when the last scheduled run passed on this same commit (owner, 28 Dec 2026). The gate runs
+  # for the schedule only; on every other event it is skipped, which leaves `skip` empty. Every job below runs unless
+  # `skip` is 'true', so a gate that fails or gets no runner skips nothing (hence `!cancelled()` in their `if:`).
+  nightly-gate:
+    name: Has main changed since the last passing nightly
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Compare with the last scheduled run
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          HEAD_SHA: ${{ github.sha }}
+        run: ci/nightly_skip.sh
+
   # E1: the macOS work is four jobs side by side, each on its own runner. As one job it passed GitHub's 6 h limit
   # (23 Dec 2026). A bench_only dispatch runs only the benchmarks job.
   debug-tests:
     name: Debug build and test
+    needs: nightly-gate
     if: >-
+      !cancelled() && needs.nightly-gate.outputs.skip != 'true' &&
       github.event_name != 'workflow_run' && (github.event_name != 'pull_request' ||
       contains(github.event.pull_request.labels.*.name, 'full-ci') &&
       (github.event.action != 'labeled' || github.event.label.name == 'full-ci')) &&
@@ -90,7 +120,9 @@ jobs:
 
   flags-off-tests:
     name: Tests with graduated flags off
+    needs: nightly-gate
     if: >-
+      !cancelled() && needs.nightly-gate.outputs.skip != 'true' &&
       github.event_name != 'workflow_run' && (github.event_name != 'pull_request' ||
       contains(github.event.pull_request.labels.*.name, 'full-ci') &&
       (github.event.action != 'labeled' || github.event.label.name == 'full-ci')) &&
@@ -142,7 +174,9 @@ jobs:
 
   harnesses:
     name: Behavioural C harnesses
+    needs: nightly-gate
     if: >-
+      !cancelled() && needs.nightly-gate.outputs.skip != 'true' &&
       github.event_name != 'workflow_run' && (github.event_name != 'pull_request' ||
       contains(github.event.pull_request.labels.*.name, 'full-ci') &&
       (github.event.action != 'labeled' || github.event.label.name == 'full-ci')) &&
@@ -170,7 +204,9 @@ jobs:
   # The benchmarks have this runner to themselves, so no test or harness load disturbs the timings.
   benchmarks:
     name: Release build and benchmarks
+    needs: nightly-gate
     if: >-
+      !cancelled() && needs.nightly-gate.outputs.skip != 'true' &&
       github.event_name != 'workflow_run' && (github.event_name != 'pull_request' ||
       contains(github.event.pull_request.labels.*.name, 'full-ci') &&
       (github.event.action != 'labeled' || github.event.label.name == 'full-ci'))
@@ -254,7 +290,9 @@ jobs:
   # E6 S2: the portable engine core builds and passes its tests with clang on
   # Linux, proving it has no Apple framework dependency.
   core-linux:
+    needs: nightly-gate
     if: >-
+      !cancelled() && needs.nightly-gate.outputs.skip != 'true' &&
       github.event_name != 'workflow_run' && (github.event_name != 'pull_request' ||
       contains(github.event.pull_request.labels.*.name, 'full-ci') &&
       (github.event.action != 'labeled' || github.event.label.name == 'full-ci'))
@@ -272,7 +310,9 @@ jobs:
   # /W4 /WX /EHs-c- /GR-. No Apple framework is reachable from core/, so this is the proof for the Windows backend work later.
   # test_stages and test_parallel use Win32 threads and affinity there (E21 G3); the lane is read from its first run.
   core-windows:
+    needs: nightly-gate
     if: >-
+      !cancelled() && needs.nightly-gate.outputs.skip != 'true' &&
       github.event_name != 'workflow_run' && (github.event_name != 'pull_request' ||
       contains(github.event.pull_request.labels.*.name, 'full-ci') &&
       (github.event.action != 'labeled' || github.event.label.name == 'full-ci'))
@@ -298,7 +338,9 @@ jobs:
   # E20 G23: the parallel render under ThreadSanitizer (workers, join, rebuild fade, worker retune). Lite corpus: the
   # sanitizer slows the render about tenfold.
   core-tsan:
+    needs: nightly-gate
     if: >-
+      !cancelled() && needs.nightly-gate.outputs.skip != 'true' &&
       github.event_name != 'workflow_run' && (github.event_name != 'pull_request' ||
       contains(github.event.pull_request.labels.*.name, 'full-ci') &&
       (github.event.action != 'labeled' || github.event.label.name == 'full-ci'))
@@ -368,7 +410,9 @@ jobs:
   # upstream LLVM 20 (apt.llvm.org; CI only, nothing shipped; owner decision Q6, 9 Nov 2026). Every function the audio
   # thread calls is [[clang::nonblocking]]; the sanitizer aborts a test that allocates, locks or blocks inside one.
   core-rtsan:
+    needs: nightly-gate
     if: >-
+      !cancelled() && needs.nightly-gate.outputs.skip != 'true' &&
       github.event_name != 'workflow_run' && (github.event_name != 'pull_request' ||
       contains(github.event.pull_request.labels.*.name, 'full-ci') &&
       (github.event.action != 'labeled' || github.event.label.name == 'full-ci'))

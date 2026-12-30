@@ -239,13 +239,6 @@ struct ProductionEqualizerView: View {
                 EQGroupSelector(model: groupModel, choose: chooseGroup)
             }
 
-            if enhanced, let reach = engine.eqReachText {
-                Text(reach)
-                    .font(DesignType.caption.font)
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("eq.reach.line")
-            }
-
             if showCompare, let comparison, let audition {
                 ProductionEQCompareBar(
                     comparison: comparison, audition: audition, history: history,
@@ -256,9 +249,9 @@ struct ProductionEqualizerView: View {
             ProductionEQGainBar(engine: engine, autoPreamp: autoPreamp, perform: { perform($0) })
 
             if enhanced {
-                enhancedMainArea
+                enhancedMainArea.layoutProbe("eq.graph")
             } else {
-                responseGraph(tall: false)
+                responseGraph(tall: false).layoutProbe("eq.graph")
                 HStack(alignment: .top, spacing: DesignSpacing.m.pt) {
                     bandsPanel
                         .frame(minWidth: 260, maxWidth: .infinity)
@@ -296,7 +289,7 @@ struct ProductionEqualizerView: View {
     private var enhancedSidePanels: some View {
         VStack(spacing: DesignSpacing.m.pt) {
             bandsPanel
-                .frame(height: EQEditorLayout.listHeight(bandCount: bands.count))
+                .frame(height: EQEditorLayout.listHeight(bandCount: bands.count, showsOffer: EQMatchedFiltersOffer.shows(for: bands)))
             bandEditorPane(columns: .one)
         }
     }
@@ -339,25 +332,30 @@ struct ProductionEqualizerView: View {
     private var activeBandCount: Int { configuration.activeBandCount(sampleRate: sampleRate) }
     private var inactiveBandCount: Int { configuration.aboveNyquistBandCount(sampleRate: sampleRate) }
 
+    /// E38 S56: the mode card. The first row holds only what is the same in every mode, so Channels, Phase, Compare and
+    /// Bypass never move; everything that depends on the mode is on the fixed-height details line below the hairline.
     private var modeBar: some View {
         GlassEffectContainer(spacing: DesignSpacing.m.pt) {
-            VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
-                // One row: Channels, Phase (with its status caption and the reach line when they fit), then
-                // Compare over Bypass. Narrower windows drop the captions, then wrap the groups.
+            VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
+                // One row; a narrow window puts Phase below. The choice depends on the width only.
                 ViewThatFits(in: .horizontal) {
-                    modeRow(captions: true)
-                    modeRow(captions: false)
+                    HStack(alignment: .center, spacing: DesignSpacing.l.pt) {
+                        channelsGroup.layoutProbe("eq.channels")
+                        phaseGroup.layoutProbe("eq.phase")
+                        Spacer(minLength: 8)
+                        switchesGroup
+                    }
                     VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
-                        HStack(alignment: .center, spacing: DesignSpacing.l.pt) { channelsGroup; Spacer(minLength: 8); switchesGroup }
-                        phaseGroup(caption: false)
+                        HStack(alignment: .center, spacing: DesignSpacing.l.pt) {
+                            channelsGroup.layoutProbe("eq.channels")
+                            Spacer(minLength: 8)
+                            switchesGroup
+                        }
+                        phaseGroup.layoutProbe("eq.phase")
                     }
                 }
-                if let note = engine.unpairedEQLaneNote {
-                    Text(note)
-                        .font(DesignType.caption.font)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                Divider()
+                detailsLine
             }
             .padding(.horizontal, DesignSpacing.m.pt)
             .padding(.vertical, DesignSpacing.s.pt)
@@ -365,12 +363,71 @@ struct ProductionEqualizerView: View {
         }
     }
 
-    private func modeRow(captions: Bool) -> some View {
-        HStack(alignment: .center, spacing: DesignSpacing.l.pt) {
-            channelsGroup
-            phaseGroup(caption: captions)
-            Spacer(minLength: 8)
-            switchesGroup
+    /// What the details line leaves out as the page narrows, in this order.
+    private enum DetailsFit: Int, CaseIterable {
+        case all, noCaption, noSecondary, noWarningText, iconsOnly
+    }
+
+    static let detailsLineHeight: CGFloat = 28
+
+    private var detailsLine: some View {
+        ViewThatFits(in: .horizontal) {
+            details(.all)
+            details(.noCaption)
+            details(.noSecondary)
+            details(.noWarningText)
+            details(.iconsOnly)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: Self.detailsLineHeight)
+        .layoutProbe("eq.details")
+    }
+
+    private func details(_ fit: DetailsFit) -> some View {
+        HStack(spacing: DesignSpacing.m.pt) {
+            reachText(iconOnly: fit == .iconsOnly)
+            if configuration.channelMode != .linked, !editingGroup {
+                Picker("Edit Channel", selection: Binding(
+                    get: { configuration.editChannel },
+                    set: { engine.setEQEditChannel($0) }
+                )) {
+                    ForEach(editChannels) { channel in Text(channel.displayName).tag(channel) }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .fixedSize()
+            }
+            if fit == .all { responseCaption }
+            Spacer(minLength: 0)
+            if enhanced, configuration.phaseMode == .linearPhase {
+                EQLinearPhaseLengthControl(
+                    engine: engine, configuration: configuration, sampleRate: sampleRate,
+                    showsSecondary: fit.rawValue < DetailsFit.noSecondary.rawValue,
+                    showsWarningText: fit.rawValue < DetailsFit.noWarningText.rawValue
+                ) { length in recordedOffMain { try await engine.setEQLinearPhaseLengthOffMain(length) } }
+                .layoutProbe("eq.length")
+            }
+        }
+    }
+
+    /// Where the EQ reaches. In Independent mode on a layout with unpaired channels, the note about them takes its place
+    /// (short, with the full sentence in the tooltip), so the line keeps its height.
+    @ViewBuilder private func reachText(iconOnly: Bool) -> some View {
+        let note = engine.unpairedEQLaneNote
+        if let full = note ?? (enhanced ? engine.eqReachText : nil) {
+            let short = note == nil ? full : "Unpaired channels get no EQ"
+            Group {
+                if iconOnly {
+                    Image(systemName: "info.circle")
+                } else {
+                    Text(short).lineLimit(1)
+                }
+            }
+            .font(DesignType.caption.font)
+            .foregroundStyle(.secondary)
+            .help(full)
+            .accessibilityLabel(full)
+            .accessibilityIdentifier("eq.reach.line")
         }
     }
 
@@ -395,33 +452,13 @@ struct ProductionEqualizerView: View {
             .pickerStyle(.segmented)
             .fixedSize()
             .disabled(editingGroup)
-
-            if configuration.channelMode != .linked, !editingGroup {
-                Picker("Edit Channel", selection: Binding(
-                    get: { configuration.editChannel },
-                    set: { engine.setEQEditChannel($0) }
-                )) {
-                    ForEach(editChannels) { channel in Text(channel.displayName).tag(channel) }
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .fixedSize()
-            }
         }
     }
 
-    private func phaseGroup(caption: Bool) -> some View {
+    private var phaseGroup: some View {
         HStack(spacing: DesignSpacing.s.pt) {
             inlineLabel("PHASE")
             phasePicker
-            if enhanced, configuration.phaseMode == .linearPhase {
-                EQLinearPhaseLengthControl(
-                    engine: engine, configuration: configuration, sampleRate: sampleRate
-                ) { length in recordedOffMain { try await engine.setEQLinearPhaseLengthOffMain(length) } }
-            }
-            if caption {
-                responseCaption
-            }
         }
     }
 
@@ -431,6 +468,7 @@ struct ProductionEqualizerView: View {
                 Toggle("Compare", isOn: $showCompare)
                     .toggleStyle(.switch)
                     .fixedSize(horizontal: true, vertical: false)
+                    .layoutProbe("eq.compare")
             }
 
             Toggle("Bypass", isOn: Binding(
@@ -439,6 +477,7 @@ struct ProductionEqualizerView: View {
             ))
             .toggleStyle(.switch)
             .fixedSize(horizontal: true, vertical: false)
+            .layoutProbe("eq.bypass")
         }
         .layoutPriority(1)
     }

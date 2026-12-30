@@ -208,6 +208,9 @@ jobs:
       - name: No-runner retry script behaviour
         run: ci/test_retry_no_runner.sh
 
+      - name: Test the nightly skip check
+        run: ci/test_nightly_skip.sh
+
       - name: Compiler warning checker behaviour
         run: ci/test_check_swift_warnings.sh
 
