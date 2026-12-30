@@ -55,11 +55,6 @@ struct AudioInputPathSettingsSection: View {
             .disabled(!model.rateFollowingAvailable)
             .help("Sets the DAC to the rate the player picks, or the nearest supported multiple of it. Off by default.")
 
-            Text(AudioInputPathPresentation.supportedLayoutsNote)
-                .font(DesignType.caption.font)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
             Text(AudioInputPathPresentation.crashWarning)
                 .font(DesignType.caption.font)
                 .foregroundStyle(.secondary)

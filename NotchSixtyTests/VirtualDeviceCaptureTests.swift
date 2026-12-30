@@ -60,7 +60,10 @@ final class VirtualDeviceCaptureTests: XCTestCase {
         XCTAssertEqual(VirtualDeviceLayout.surround71.rawValue, N60_VD_LAYOUT_7_1)
         XCTAssertEqual(VirtualDeviceLayout.surround514.rawValue, N60_VD_LAYOUT_5_1_4)
         XCTAssertEqual(VirtualDeviceLayout.surround714.rawValue, N60_VD_LAYOUT_7_1_4)
-        XCTAssertEqual(VirtualDeviceLayout.allCases.map(\.channelCount), [2, 6, 8, 10, 12])
+        XCTAssertEqual(VirtualDeviceLayout.surround31.rawValue, N60_VD_LAYOUT_3_1)
+        XCTAssertEqual(VirtualDeviceLayout.surround512.rawValue, N60_VD_LAYOUT_5_1_2)
+        XCTAssertEqual(VirtualDeviceLayout.surround916.rawValue, N60_VD_LAYOUT_9_1_6)
+        XCTAssertEqual(VirtualDeviceLayout.allCases.map(\.channelCount), [2, 6, 8, 10, 12, 4, 8, 16])
         for layout in VirtualDeviceLayout.allCases {
             XCTAssertLessThanOrEqual(layout.channelCount, Int(N60_VD_RING_MAX_CHANNELS))
         }
@@ -152,7 +155,7 @@ final class VirtualDeviceCaptureTests: XCTestCase {
         let proc: AudioDeviceIOProc = { _, _, _, _, _, _, _ in noErr }
         let attachment = try DriverCaptureAttachment.open(
             try XCTUnwrap(selection.current), outputUID: "dac", outputDeviceID: 5, dacRate: 96_000, maxCallbackFrames: 512,
-            channelCount: 2, clientData: &token, captureProc: proc, outputProc: proc)
+            layout: .stereo, clientData: &token, captureProc: proc, outputProc: proc)
         defer { attachment.close() }
         XCTAssertEqual(driver.offered, [96_000])
         let model = AudioInputPathModel(probe: { .inUse(version: 1) }, downloadURL: nil, openURL: { _ in })
@@ -267,6 +270,47 @@ final class VirtualDeviceCaptureTests: XCTestCase {
         XCTAssertFalse(source.isOpen)
     }
 
+    /// A driver that answers the layout write with `status`, as one that predates the code does.
+    final class RefusingDriver: DriverPluginAccess {
+        let status: OSStatus
+        var refusedSelector = N60_VD_PROP_LAYOUT
+        init(status: OSStatus) { self.status = status }
+        func pluginObject(forBundleID bundleID: String) -> AudioObjectID? { 77 }
+        func readUInt32(object: AudioObjectID, selector: UInt32) -> (status: OSStatus, value: UInt32) { (noErr, N60_VD_PROTOCOL_VERSION) }
+        func writeData(object: AudioObjectID, selector: UInt32, data: Data) -> OSStatus {
+            selector == refusedSelector ? status : noErr
+        }
+    }
+
+    /// E36 S15 (G83): only a refused value on a newer code asks for a driver update, and nothing opens.
+    func testAnOlderDriverAsksForAnUpdateOnlyForTheNewerLayouts() {
+        let bridge = N60RealtimeAudioBridgeCreate(4096)!
+        defer { N60RealtimeAudioBridgeDestroy(bridge) }
+        func error(_ driver: RefusingDriver, _ layout: VirtualDeviceLayout) -> VirtualDeviceCaptureSource.OpenError? {
+            let mapper = FakeMapper(ring: MemoryRing(channels: UInt32(layout.channelCount), rate: 48_000))
+            let source = VirtualDeviceCaptureSource(mapper: mapper, access: driver)
+            var thrown: VirtualDeviceCaptureSource.OpenError?
+            XCTAssertThrowsError(try source.open(configuration(layout: layout), bridge: bridge)) {
+                thrown = $0 as? VirtualDeviceCaptureSource.OpenError
+            }
+            XCTAssertFalse(source.isOpen, "\(layout)")
+            XCTAssertTrue(mapper.requestedNames.names.isEmpty, "the ring of another layout is never read: \(layout)")
+            return thrown
+        }
+        let badValue = OSStatus(kAudioHardwareIllegalOperationError)
+        for layout in VirtualDeviceLayout.allCases {
+            let newer = [.surround31, .surround512, .surround916].contains(layout)
+            XCTAssertEqual(layout.needsNewerDriver, newer, "\(layout)")
+            XCTAssertEqual(error(RefusingDriver(status: badValue), layout),
+                           newer ? .layoutNeedsDriverUpdate : .controlFailed(badValue), "\(layout)")
+            let other = OSStatus(kAudioHardwareUnspecifiedError)
+            XCTAssertEqual(error(RefusingDriver(status: other), layout), .controlFailed(other), "\(layout)")
+            let rates = RefusingDriver(status: badValue)
+            rates.refusedSelector = N60_VD_PROP_DAC_RATES
+            XCTAssertEqual(error(rates, layout), .controlFailed(badValue), "a refused rate list is not an old driver: \(layout)")
+        }
+    }
+
     func testClockScalarIsClampedToTheProtocolRange() {
         let plugIn = FakePlugIn()
         let writer = DriverControlWriter(access: plugIn)
@@ -277,7 +321,7 @@ final class VirtualDeviceCaptureTests: XCTestCase {
     }
 
     /// The pump hands ring frames to the bridge through the same entry the tap's capture proc uses, at every rate and
-    /// channel count; a 12-channel ring at 384 kHz fits the fixed ring.
+    /// channel count; a 16-channel ring at 384 kHz fits the fixed ring.
     func testPumpFeedsTheBridgeAtEveryRateAndLayout() throws {
         for rate in Self.rates {
             for layout in VirtualDeviceLayout.allCases {

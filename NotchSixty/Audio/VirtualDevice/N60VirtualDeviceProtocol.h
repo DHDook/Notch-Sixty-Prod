@@ -48,6 +48,11 @@ extern "C" {
 #define N60_VD_LAYOUT_7_1     3u /* 8 */
 #define N60_VD_LAYOUT_5_1_4   4u /* 10 */
 #define N60_VD_LAYOUT_7_1_4   5u /* 12 */
+/* E36 S15: the codes are in the order they were added, not by channel count, and two counts repeat (8 is 7.1 and 5.1.2),
+ * so neither side may pick a layout from a channel count. A driver that predates a code refuses it. */
+#define N60_VD_LAYOUT_3_1     6u /* 4 */
+#define N60_VD_LAYOUT_5_1_2   7u /* 8 */
+#define N60_VD_LAYOUT_9_1_6   8u /* 16 */
 
 /// The app renews the lease this often (control-plane timer, never the audio callback) and the driver removes
 /// the device this long after the last renewal.

@@ -12,9 +12,14 @@ import Foundation
 // Channels: the ring carries the layout's channels; the stereo bridge takes the first two (surround folding is S6b).
 // Reset: `close()` stops steering, destroys the pump, then unmaps, in that order.
 
-/// The layouts the driver offers, as the codes in the protocol header (stereo to 7.1.4).
+/// The layouts the driver offers, as the codes in the protocol header. Two have eight channels (7.1 and 5.1.2), so a layout
+/// is always passed as itself, never chosen from a channel count.
 enum VirtualDeviceLayout: UInt32, CaseIterable, Sendable {
     case stereo = 1, surround51, surround71, surround514, surround714
+    case surround31, surround512, surround916
+
+    /// E36 S15 (G83): the codes added after the first installed drivers, which refuse them.
+    var needsNewerDriver: Bool { rawValue > N60_VD_LAYOUT_7_1_4 }
 
     var channelCount: Int {
         switch self {
@@ -23,6 +28,9 @@ enum VirtualDeviceLayout: UInt32, CaseIterable, Sendable {
         case .surround71: return 8
         case .surround514: return 10
         case .surround714: return 12
+        case .surround31: return 4
+        case .surround512: return 8
+        case .surround916: return 16
         }
     }
 }
@@ -118,6 +126,8 @@ final class VirtualDeviceCaptureSource: CaptureSource, @unchecked Sendable {
         case ringUnavailable(Int32)
         case ringInvalid(Int32)
         case controlFailed(OSStatus)
+        /// The installed driver predates this layout's code.
+        case layoutNeedsDriverUpdate
         case alreadyOpen
     }
 
@@ -205,7 +215,13 @@ final class VirtualDeviceCaptureSource: CaptureSource, @unchecked Sendable {
         if status == noErr, configuration.followsPlayerRate {
             status = control.writeDACRates(plugIn: configuration.plugIn, configuration.offeredRates)
         }
-        if status == noErr { status = control.writeLayout(plugIn: configuration.plugIn, configuration.layout) }
+        if status == noErr {
+            status = control.writeLayout(plugIn: configuration.plugIn, configuration.layout)
+            // Only a refused value on a newer code means an old driver (G83); any other failure is reported as itself.
+            if status == kAudioHardwareIllegalOperationError, configuration.layout.needsNewerDriver {
+                throw OpenError.layoutNeedsDriverUpdate
+            }
+        }
         guard status == noErr else { throw OpenError.controlFailed(status) }
 
         let mapped: any VirtualRingMapping

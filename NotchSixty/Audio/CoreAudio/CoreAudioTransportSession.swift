@@ -525,7 +525,7 @@ final class CoreAudioTransportSession {
             if let driverRequest {
                 let attachment = try DriverCaptureAttachment.open(
                     driverRequest, outputUID: selectedOutput.uid, outputDeviceID: selectedOutput.deviceID,
-                    dacRate: outputFormat.sampleRate, maxCallbackFrames: outputBufferFrames, channelCount: (driverLayout ?? .stereo).channelCount,
+                    dacRate: outputFormat.sampleRate, maxCallbackFrames: outputBufferFrames, layout: driverLayout ?? .stereo,
                     clientData: clientData, captureProc: N60CaptureIOProc, outputProc: N60OutputIOProc)
                 attachment.setForwardRoutes(DriverCaptureAttachment.speakerForwardRoutes(
                     map: forwardOutputMap, outputChannels: outputFormat.channelCount))

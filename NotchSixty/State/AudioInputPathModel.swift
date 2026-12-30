@@ -63,11 +63,6 @@ struct AudioInputPathPresentation: Equatable {
         }
     }
 
-    /// E36 S7 (G22): the programme layouts the driver carries. 3.1, 5.1.2 and 9.1.6 have no protocol code (decided: they stay
-    /// on the tap path; a new code would need a driver protocol bump for layouts almost nothing sends).
-    static let supportedLayoutsNote =
-        "The driver carries stereo, 5.1, 7.1, 5.1.4 and 7.1.4 programs. 3.1, 5.1.2 and 9.1.6 are not supported on the driver path; use the default capture path for them."
-
     static let switchLocationNote = "Turn the driver on or off with the Input picker on the Dashboard."
 
     static let crashWarning =
