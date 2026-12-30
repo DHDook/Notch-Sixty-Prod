@@ -487,6 +487,7 @@ struct ProductionRootView: View {
                     VStack(spacing: 0) {
                         StoredCrossoverBanner(engine: engine, profiles: product.profiles)
                         failsafeBanner
+                        DriverDelayNoteBanner(model: product.audioInputPath)
                     }
                 }
                 .safeAreaInset(edge: .top, spacing: 0) { PageMessageBanner(host: pageMessages) }

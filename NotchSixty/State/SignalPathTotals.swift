@@ -127,7 +127,8 @@ struct SignalPathTotals: Equatable, Sendable {
     var driverLatencyInputs: DriverLatencyInputs? {
         guard sampleRate.isFinite, sampleRate > 0 else { return nil }
         func frames(_ seconds: Double) -> UInt32 { UInt32(clamping: Int((max(seconds, 0) * sampleRate).rounded())) }
-        return DriverLatencyInputs(addedDelayFrames: frames(addedSeconds), deviceLatencyFrames: frames(deviceSeconds ?? 0))
+        return DriverLatencyInputs(
+            addedDelayFrames: frames(addedSeconds), deviceLatencyFrames: frames(deviceSeconds ?? 0), sampleRate: sampleRate)
     }
 }
 
