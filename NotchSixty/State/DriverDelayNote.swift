@@ -11,8 +11,9 @@ struct DriverDelayWatch: Equatable {
     /// change just under that is the least that can put a synchronised video visibly out.
     static let thresholdSeconds = 0.040
     /// How long nothing must play before the next playback counts as a new stream. Chromium closes an idle stream after
-    /// about 5 s; this leaves a margin over that and the 2 s poll.
-    static let streamCloseSeconds = 8.0
+    /// about 5 s. Kept under 6 s so the 2 s poll, which can see the stop 2 s late, clears the note within the 10 s pause
+    /// it asks for.
+    static let streamCloseSeconds = 5.5
 
     /// The delay in force when playback began; nil while nothing has played.
     private var baseline: Double?

@@ -45,11 +45,19 @@ final class DriverDelayNoteTests: XCTestCase {
     }
 
     func testBriefStopKeepsTheNoteAndALongStopClearsIt() {
-        let steps: [(Double?, Bool, TimeInterval)] = [(0.010, true, 0), (0.200, true, 2), (0.200, false, 4), (0.200, false, 10)]
+        let steps: [(Double?, Bool, TimeInterval)] = [(0.010, true, 0), (0.200, true, 2), (0.200, false, 4), (0.200, false, 9)]
         XCTAssertNotNil(watch(steps).changeSeconds)
-        XCTAssertNotNil(watch(steps + [(0.200, true, 11)]).changeSeconds, "the same stream: still the old baseline")
-        XCTAssertNil(watch(steps + [(0.200, false, 12)]).changeSeconds)
-        XCTAssertNil(watch(steps + [(0.200, false, 12), (0.200, true, 14)]).changeSeconds, "a new stream reads the new delay")
+        XCTAssertNotNil(watch(steps + [(0.200, true, 9.2)]).changeSeconds, "the same stream: still the old baseline")
+        XCTAssertNil(watch(steps + [(0.200, false, 10)]).changeSeconds)
+        XCTAssertNil(watch(steps + [(0.200, false, 10), (0.200, true, 12)]).changeSeconds, "a new stream reads the new delay")
+    }
+
+    /// The advice must clear its own note: a 10 s pause whose stop the 2 s poll sees almost 2 s late.
+    func testTheTenSecondPauseItAsksForClearsIt() {
+        let pausedAt = 2.1
+        var steps: [(Double?, Bool, TimeInterval)] = [(0.010, true, 0), (0.200, true, 2)]
+        for poll in stride(from: 4.0, through: 12.0, by: 2) { steps.append((0.200, poll >= pausedAt + 10, poll)) }
+        XCTAssertNil(watch(steps + [(0.200, true, 14)]).changeSeconds)
     }
 
     func testReturnToTheBaselineClears() {
