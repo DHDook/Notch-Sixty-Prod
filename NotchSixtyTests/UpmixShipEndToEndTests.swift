@@ -30,8 +30,9 @@ final class UpmixShipEndToEndTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
-    private static let layout = OutputProgramLayout.sevenOneFour
-    private static let channels = 12
+    /// The layout the routed cases render; the upmix cases stay on 7.1.4.
+    private var layout = OutputProgramLayout.sevenOneFour
+    private var channels: Int { layout.roles.count }
     private static let block = 1_024
     private static let lfeInBandGain = Float(pow(10.0, 0.5))
 
@@ -42,8 +43,8 @@ final class UpmixShipEndToEndTests: XCTestCase {
         let engine = AudioIOEngine()
         let profiles = ProductProfileController(engine: engine, storageURL: root.appendingPathComponent("p.json"))
         try profiles.replaceSelectedSystemArrangement(SystemSetupArrangementPlanner.arrangement(
-            deviceUID: "upmix-dac", detectedChannelCount: 16, channelsInUse: Self.channels,
-            choices: .init(layout: Self.layout, bass: .fullRange, subwooferCount: 0, receiverBass: .undeclared)))
+            deviceUID: "upmix-dac", detectedChannelCount: 16, channelsInUse: channels,
+            choices: .init(layout: layout, bass: .fullRange, subwooferCount: 0, receiverBass: .undeclared)))
         let controller = UpmixController(engine: engine, profiles: profiles)
         controller.setEnabled(true)
         controller.setStrength(1)
@@ -54,11 +55,11 @@ final class UpmixShipEndToEndTests: XCTestCase {
 
     private func routePlan() -> LiveNChannelOutputRoutePlan {
         LiveNChannelOutputRoutePlan(
-            programLayout: Self.layout,
+            programLayout: layout,
             orderedDeviceUIDs: ["upmix-dac"],
             referenceDeviceUID: "upmix-dac",
-            physicalChannelCount: UInt32(Self.channels),
-            programPhysicalChannels: (0..<UInt32(Self.channels)).map { $0 },
+            physicalChannelCount: UInt32(channels),
+            programPhysicalChannels: (0..<UInt32(channels)).map { $0 },
             subwooferPhysicalChannels: [],
             subwooferCount: 0,
             bassManagementEnabled: false,
@@ -72,7 +73,7 @@ final class UpmixShipEndToEndTests: XCTestCase {
     private func makeBridge(rate: Double, engine: AudioIOEngine?) throws
         -> (UnsafeMutablePointer<N60LiveNChannelBridge>, UnifiedGraphHost) {
         let plan = routePlan()
-        let shape = try XCTUnwrap(UnifiedGraphLayoutShape(roles: Self.layout.roles))
+        let shape = try XCTUnwrap(UnifiedGraphLayoutShape(roles: layout.roles))
         let program = try engine?.makeUnifiedProgramDSP(
             sampleRate: rate, shape: shape, virtualSpeakers: false, subwooferCount: 0)
         if engine != nil { XCTAssertNotNil(program?.upmix, "the engine's program DSP carries the upmix at \(rate) Hz") }
@@ -80,7 +81,7 @@ final class UpmixShipEndToEndTests: XCTestCase {
             routePlan: plan, sampleRate: rate, gainConfiguration: DSPGainConfiguration(),
             bassManagementConfiguration: BassManagementConfiguration(enabled: false))
         var inputMap = N60ProgramInputMap()
-        let descriptions = VirtualDeviceLayout.surround714.channelDescriptions
+        let descriptions = layout.driverLayout.channelDescriptions
         XCTAssertTrue(descriptions.withUnsafeBufferPointer {
             N60ProgramInputMapCompile($0.baseAddress!, UInt32($0.count), legacy.programLayout, &inputMap)
         })
@@ -113,26 +114,28 @@ final class UpmixShipEndToEndTests: XCTestCase {
 
     /// Feeds `seconds` of the source through capture and render; returns the physical output, one array per channel.
     /// `fed` is the number of tap channels that carry signal (2 = a stereo app, 6 = a 5.1 film), in driver order.
-    private func run(_ bridge: UnsafeMutablePointer<N60LiveNChannelBridge>, rate: Double, seconds: Double, fed: Int) -> [[Float]] {
+    private func run(_ bridge: UnsafeMutablePointer<N60LiveNChannelBridge>, rate: Double, seconds: Double, fed: Int,
+                     levels: [Float]? = nil) -> [[Float]] {
         let blocks = Int(seconds * rate) / Self.block
-        var out = [[Float]](repeating: [], count: Self.channels)
+        var out = [[Float]](repeating: [], count: channels)
         var frame = 0
-        var input = [Float](repeating: 0, count: Self.block * Self.channels)
-        var output = [Float](repeating: 0, count: Self.block * Self.channels)
+        var input = [Float](repeating: 0, count: Self.block * channels)
+        var output = [Float](repeating: 0, count: Self.block * channels)
         func capture() {
             for i in 0..<Self.block {
-                for c in 0..<Self.channels {
+                for c in 0..<channels {
                     // Stereo: a common (centred) part plus independent ambience, so the mask has both to steer.
                     let common: Float = fed == 2 ? 0.7 * noise(frame + i, 99) : 0
                     let own: Float = fed == 2 ? 0.5 : 1
-                    input[i * Self.channels + c] = c < fed ? 0.05 * (common + own * noise(frame + i, c)) : 0
+                    input[i * channels + c] = levels.map { $0[c] * noise(frame + i, c) }
+                        ?? (c < fed ? 0.05 * (common + own * noise(frame + i, c)) : 0)
                 }
             }
             frame += Self.block
             var timestamp = AudioTimeStamp()
             input.withUnsafeMutableBufferPointer { buffer in
                 var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
-                    mNumberChannels: UInt32(Self.channels), mDataByteSize: UInt32(buffer.count * MemoryLayout<Float>.size),
+                    mNumberChannels: UInt32(channels), mDataByteSize: UInt32(buffer.count * MemoryLayout<Float>.size),
                     mData: UnsafeMutableRawPointer(buffer.baseAddress)))
                 var unused = AudioBufferList()
                 _ = N60LiveNChannelCaptureIOProc(0, &timestamp, &list, &timestamp, &unused, &timestamp, UnsafeMutableRawPointer(bridge))
@@ -143,13 +146,13 @@ final class UpmixShipEndToEndTests: XCTestCase {
             var timestamp = AudioTimeStamp()
             output.withUnsafeMutableBufferPointer { buffer in
                 var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
-                    mNumberChannels: UInt32(Self.channels), mDataByteSize: UInt32(buffer.count * MemoryLayout<Float>.size),
+                    mNumberChannels: UInt32(channels), mDataByteSize: UInt32(buffer.count * MemoryLayout<Float>.size),
                     mData: UnsafeMutableRawPointer(buffer.baseAddress)))
                 var unused = AudioBufferList()
                 _ = N60LiveNChannelOutputIOProc(0, &timestamp, &unused, &timestamp, &list, &timestamp, UnsafeMutableRawPointer(bridge))
             }
-            for c in 0..<Self.channels {
-                out[c].append(contentsOf: stride(from: c, to: output.count, by: Self.channels).map { output[$0] })
+            for c in 0..<channels {
+                out[c].append(contentsOf: stride(from: c, to: output.count, by: channels).map { output[$0] })
             }
             capture()
         }
@@ -166,7 +169,7 @@ final class UpmixShipEndToEndTests: XCTestCase {
         try requireGraduated(.upmixer)
         try skipUnderFlagsOffMatrix()
         let engine = try engineWithUpmixOn()
-        let roles = Self.layout.roles
+        let roles = layout.roles
         for rate in [48_000.0, 384_000.0] {
             // A stereo app on the 7.1.4 device: only the front pair carries signal before the upmixer.
             let (bridge, host) = try makeBridge(rate: rate, engine: engine)
@@ -178,10 +181,10 @@ final class UpmixShipEndToEndTests: XCTestCase {
             for (lane, role) in roles.enumerated() where role != .frontLeft && role != .frontRight && role != .lowFrequencyEffects {
                 XCTAssertGreaterThan(rms(tail[lane]), front * 0.02, "\(rate) Hz: \(role) carries the upmix")
             }
-            for lane in 0..<Self.channels { XCTAssertTrue(stereo[lane].allSatisfy(\.isFinite), "\(rate) Hz lane \(lane)") }
+            for lane in 0..<channels { XCTAssertTrue(stereo[lane].allSatisfy(\.isFinite), "\(rate) Hz lane \(lane)") }
             let reading = try XCTUnwrap(host.upmixReading(), "\(rate) Hz")
             XCTAssertEqual(reading.state, .upmixing, "\(rate) Hz")
-            XCTAssertEqual(reading.laneCount, UInt32(Self.channels), "\(rate) Hz")
+            XCTAssertEqual(reading.laneCount, UInt32(channels), "\(rate) Hz")
             XCTAssertEqual(reading.passEngagements, 0, "\(rate) Hz")
             let snapshot = N60LiveNChannelBridgeGetSnapshot(bridge)
             XCTAssertEqual(snapshot.renderFailures, 0, "\(rate) Hz")
@@ -204,7 +207,7 @@ final class UpmixShipEndToEndTests: XCTestCase {
             let from = passed[0].count * 2 / 3
             var worst: Float = 0
             var carried = 0
-            for lane in 0..<Self.channels {
+            for lane in 0..<channels {
                 for t in from..<passed[lane].count {
                     worst = max(worst, abs(passed[lane][t] - plain[lane][t - latency]))
                 }
@@ -212,6 +215,34 @@ final class UpmixShipEndToEndTests: XCTestCase {
             }
             XCTAssertLessThan(worst, 1e-6, "\(rate) Hz: a 5.1 source passes through unchanged")
             XCTAssertEqual(carried, 6, "\(rate) Hz: the six 5.1 channels play, the other six stay silent")
+        }
+    }
+
+    // MARK: E36 S15, the driver's other layouts
+
+    /// Every channel of each driver layout reaches its own speaker through the live N-channel bridge at every rate: the
+    /// input map is compiled from the driver's ring labels, and each channel carries its own level. 7.1 and 5.1.2, eight
+    /// channels each, run one after the other in both directions.
+    func testEveryDriverLayoutPlacesEachChannelAtEveryRate() throws {
+        let order: [OutputProgramLayout] = [.threeOne, .sevenOne, .fiveOneTwo, .sevenOne, .nineOneSix,
+                                            .stereo, .fiveOne, .fiveOneFour, .sevenOneFour]
+        XCTAssertEqual(Set(order), Set(OutputProgramLayout.allCases))
+        for next in order where next != .stereo {
+            layout = next
+            for rate in [44_100.0, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000] {
+                let (bridge, _) = try makeBridge(rate: rate, engine: nil)
+                defer { N60LiveNChannelBridgeDestroy(bridge); hosts = [] }
+                let levels = (0..<channels).map { Float($0 + 1) / 512 }
+                let out = run(bridge, rate: rate, seconds: 16_384 / rate, fed: channels, levels: levels)
+                for (lane, role) in layout.roles.enumerated() {
+                    // Uniform noise in -1...1 has an RMS of 1/sqrt(3); LFE plays 10 dB up.
+                    let lfe = role == .lowFrequencyEffects ? Double(Self.lfeInBandGain) : 1
+                    let expected = Double(levels[lane]) * lfe / 3.0.squareRoot()
+                    XCTAssertEqual(rms(out[lane].suffix(out[lane].count / 2)), expected, accuracy: expected * 0.03,
+                                   "\(layout) \(role) at \(rate) Hz")
+                }
+                XCTAssertEqual(N60LiveNChannelBridgeGetSnapshot(bridge).renderFailures, 0, "\(layout) at \(rate) Hz")
+            }
         }
     }
 
@@ -228,11 +259,11 @@ final class UpmixShipEndToEndTests: XCTestCase {
         XCTAssertNil(UnifiedGraphUpmixReading.State(rawValue: N60_UPMIX_STATE_TO_UPMIX + 1))
         let rate = 48_000.0
         let engine = try engineWithUpmixOn()
-        let shape = try XCTUnwrap(UnifiedGraphLayoutShape(roles: Self.layout.roles))
+        let shape = try XCTUnwrap(UnifiedGraphLayoutShape(roles: layout.roles))
         let program = try XCTUnwrap(try engine.makeUnifiedProgramDSP(sampleRate: rate, shape: shape, virtualSpeakers: false))
         func host(_ dsp: UnifiedGraphProgramDSP?) throws -> UnifiedGraphHost {
             var configuration = UnifiedGraphTranslator.multichannelConfiguration(
-                sampleRate: rate, programChannels: Self.channels, subwoofers: [])
+                sampleRate: rate, programChannels: channels, subwoofers: [])
             configuration.programDSP = dsp
             return try UnifiedGraphHost(spec: try configuration.makeSpec())
         }
@@ -246,7 +277,7 @@ final class UpmixShipEndToEndTests: XCTestCase {
         let small = 128
         var states: [UnifiedGraphUpmixReading.State] = []
         for b in 0..<(Int(rate) / small) {
-            let input = (0..<Self.channels).map { c in (0..<small).map { 0.05 * noise(b * small + $0, c) } }
+            let input = (0..<channels).map { c in (0..<small).map { 0.05 * noise(b * small + $0, c) } }
             _ = try live.processOffline(input: input, frames: small)
             reading = try XCTUnwrap(live.upmixReading())
             if states.last != reading.state { states.append(reading.state) }

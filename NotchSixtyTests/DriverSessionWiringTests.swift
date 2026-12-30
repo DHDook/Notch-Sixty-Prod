@@ -143,7 +143,7 @@ final class DriverSessionWiringTests: XCTestCase {
                 var token = 0
                 let attachment = try DriverCaptureAttachment.open(
                     request(plug, ring: ring, scheduler: scheduler), outputUID: "dac", outputDeviceID: 5, dacRate: rate,
-                    maxCallbackFrames: 512, channelCount: channels, clientData: &token, captureProc: Self.captureProc,
+                    maxCallbackFrames: 512, layout: layout, clientData: &token, captureProc: Self.captureProc,
                     outputProc: Self.outputProc)
                 // The reader attaches at the live edge, so the driver's frames arrive after the app has attached, in blocks of
                 // the client's size (the reader sizes its cushion from it, E36 S9).
@@ -151,7 +151,9 @@ final class DriverSessionWiringTests: XCTestCase {
                 for frame in 0..<512 { for channel in 0..<channels { block[frame * channels + channel] = Float(channel + 1) / 16 } }
                 for _ in 0..<8 { _ = block.withUnsafeBufferPointer { n60_vd_ring_write(ring.storage, $0.baseAddress, 512, 1) } }
                 XCTAssertEqual(scheduler.intervals, [VirtualDeviceProtocol.leaseRenewMs], "steering runs on the control timer")
-                XCTAssertEqual(plug.writes.filter { $0.selector == N60_VD_PROP_LAYOUT }.count, 1)
+                XCTAssertEqual(plug.writes.filter { $0.selector == N60_VD_PROP_LAYOUT }.map { write in
+                    write.data.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }
+                }, [layout.rawValue], "\(layout) writes its own code")
 
                 var list = AudioBufferList()
                 var out = [Float](repeating: 0, count: 512 * channels)
@@ -183,18 +185,13 @@ final class DriverSessionWiringTests: XCTestCase {
         let plug = Plug()
         XCTAssertThrowsError(try DriverCaptureAttachment.open(
             request(plug, ring: nil), outputUID: "dac", outputDeviceID: 5, dacRate: 48_000, maxCallbackFrames: 512,
-            channelCount: 2, clientData: &token, captureProc: Self.captureProc, outputProc: Self.outputProc),
+            layout: .stereo, clientData: &token, captureProc: Self.captureProc, outputProc: Self.outputProc),
             "no driver publishing a ring: no silent fallback") {
             guard case DriverCaptureError.open = $0 else { return XCTFail("\($0)") }
         }
         XCTAssertThrowsError(try DriverCaptureAttachment.open(
-            request(plug, ring: nil), outputUID: "dac", outputDeviceID: 5, dacRate: 48_000, maxCallbackFrames: 512,
-            channelCount: 3, clientData: &token, captureProc: Self.captureProc, outputProc: Self.outputProc)) {
-            XCTAssertEqual($0 as? DriverCaptureError, .unsupportedChannelCount(3))
-        }
-        XCTAssertThrowsError(try DriverCaptureAttachment.open(
             request(plug, ring: VirtualDeviceCaptureTests.MemoryRing(channels: 2, rate: 48_000)), outputUID: N60_VD_DEVICE_UID,
-            outputDeviceID: 5, dacRate: 48_000, maxCallbackFrames: 512, channelCount: 2, clientData: &token,
+            outputDeviceID: 5, dacRate: 48_000, maxCallbackFrames: 512, layout: .stereo, clientData: &token,
             captureProc: Self.captureProc, outputProc: Self.outputProc), "the virtual device is never the output")
     }
 
@@ -335,7 +332,7 @@ final class DriverSessionWiringTests: XCTestCase {
             var token = 0
             _ = try DriverCaptureAttachment.open(
                 self.request(Plug(), ring: nil), outputUID: "dac", outputDeviceID: 5, dacRate: 48_000, maxCallbackFrames: 512,
-                channelCount: 2, clientData: &token, captureProc: Self.captureProc, outputProc: Self.outputProc)
+                layout: .stereo, clientData: &token, captureProc: Self.captureProc, outputProc: Self.outputProc)
         }
         coordinator.switchTo(.virtualDriver)
         XCTAssertEqual(coordinator.path, .processTap)
@@ -589,17 +586,52 @@ final class DriverSessionWiringTests: XCTestCase {
         engine.stopForInputSwitch()
     }
 
-    /// G22: the three layouts with no protocol code are refused with their own name, in the stereo and binaural paths.
-    func testLayoutsWithNoProtocolCodeAreRefusedByName() {
-        for layout in [OutputProgramLayout.threeOne, .fiveOneTwo, .nineOneSix] {
-            XCTAssertNil(layout.driverLayout)
-            let error = DriverCaptureError.unsupportedLayout(layout.displayName)
-            XCTAssertTrue(error.localizedDescription.contains(layout.displayName))
-            XCTAssertTrue(error.localizedDescription.contains("default capture path"))
-            XCTAssertTrue(AudioInputPathPresentation.supportedLayoutsNote.contains(layout.displayName))
+    /// E36 S15: every program layout has its own code, and a session's program finds it by role, so 5.1.2 and 7.1 (eight
+    /// channels each) never swap, in either direction.
+    func testEveryProgramLayoutFindsItsOwnDriverLayoutByRole() {
+        XCTAssertEqual(Set(OutputProgramLayout.allCases.map(\.driverLayout)), Set(VirtualDeviceLayout.allCases))
+        for layout in [OutputProgramLayout.sevenOne, .fiveOneTwo, .sevenOne] + OutputProgramLayout.allCases {
+            XCTAssertEqual(VirtualDeviceLayout.layout(carrying: layout.realtimeLayout), layout.driverLayout, "\(layout)")
+            XCTAssertEqual(layout.driverLayout.programLayout, layout)
+            XCTAssertEqual(layout.driverLayout.channelCount, layout.roles.count, "\(layout)")
         }
-        for layout in [OutputProgramLayout.stereo, .fiveOne, .sevenOne, .fiveOneFour, .sevenOneFour] {
-            XCTAssertNotNil(layout.driverLayout)
+        let unknown = [N60ProgramChannelRoleFrontLeft, N60ProgramChannelRoleFrontRight, N60ProgramChannelRoleFrontCenter]
+        let custom = unknown.withUnsafeBufferPointer { N60ProgramChannelLayoutMakeCustom($0.baseAddress, UInt32($0.count)) }
+        XCTAssertNil(VirtualDeviceLayout.layout(carrying: custom))
+    }
+
+    /// E36 S15: the ring order is the app's own role order, and each program compiles its input map from the ring labels.
+    func testRingLabelsAreTheProgramRolesInOrder() {
+        for layout in OutputProgramLayout.allCases {
+            let descriptions = layout.driverLayout.channelDescriptions
+            XCTAssertEqual(descriptions.map { OutputProgramRole(realtime: N60ProgramChannelRoleFromAudioChannelLabel($0.mChannelLabel)) },
+                           layout.roles, "\(layout)")
+            var map = N60ProgramInputMap()
+            XCTAssertTrue(descriptions.withUnsafeBufferPointer {
+                N60ProgramInputMapCompile($0.baseAddress!, UInt32($0.count), layout.realtimeLayout, &map)
+            }, "\(layout)")
+        }
+    }
+
+    /// E36 S15 (G83): an older driver refuses the new codes, and the message names the layout and says to update.
+    func testAnOlderDriverGivesTheUpdateMessageAndNoAttachment() {
+        for layout in VirtualDeviceLayout.allCases where layout.needsNewerDriver {
+            var token = 0
+            let scheduler = QuietScheduler()
+            let ring = VirtualDeviceCaptureTests.MemoryRing(channels: UInt32(layout.channelCount), rate: 48_000)
+            let driver = VirtualDeviceCaptureTests.RefusingDriver(status: OSStatus(kAudioHardwareIllegalOperationError))
+            let request = DriverCaptureSelection.Request(
+                plugIn: 77, appGroupID: Self.group, access: driver, mapper: VirtualDeviceCaptureTests.FakeMapper(ring: ring),
+                scheduler: scheduler, dacRates: { _, rate in [rate] })
+            let name = layout.programLayout.displayName
+            XCTAssertThrowsError(try DriverCaptureAttachment.open(
+                request, outputUID: "dac", outputDeviceID: 5, dacRate: 48_000, maxCallbackFrames: 512, layout: layout,
+                clientData: &token, captureProc: Self.captureProc, outputProc: Self.outputProc)) {
+                XCTAssertEqual($0 as? DriverCaptureError, .driverNeedsUpdate(name))
+                XCTAssertTrue($0.localizedDescription.contains(name))
+                XCTAssertTrue($0.localizedDescription.contains("Update the driver"))
+            }
+            XCTAssertTrue(scheduler.intervals.isEmpty, "nothing steers: \(name)")
         }
     }
 
@@ -633,7 +665,8 @@ final class DriverSessionWiringTests: XCTestCase {
     /// X2-G3: the numeric Core Audio labels the driver publishes per ring index (`channelLabel` in the driver repository's
     /// `channel_order.hpp`, copied here as data) equal the labels the app reads each layout's channels by.
     func testAppLabelsMatchTheDriversChannelOrderTable() {
-        let l = (left: 1, right: 2, centre: 3, lfe: 4, ls: 5, rs: 6, ltf: 13, rtf: 15, lrs: 33, rrs: 34, ltr: 52, rtr: 54)
+        let l = (left: 1, right: 2, centre: 3, lfe: 4, ls: 5, rs: 6, ltf: 13, rtf: 15, lrs: 33, rrs: 34, lw: 35, rw: 36,
+                 ltm: 49, rtm: 51, ltr: 52, rtr: 54)
         let bed = [l.left, l.right, l.centre, l.lfe, l.ls, l.rs]
         let tops = [l.ltf, l.rtf, l.ltr, l.rtr]
         let table: [VirtualDeviceLayout: [Int]] = [
@@ -642,6 +675,9 @@ final class DriverSessionWiringTests: XCTestCase {
             .surround71: bed + [l.lrs, l.rrs],
             .surround514: bed + tops,
             .surround714: bed + [l.lrs, l.rrs] + tops,
+            .surround31: [l.left, l.right, l.centre, l.lfe],
+            .surround512: bed + [l.ltm, l.rtm],
+            .surround916: bed + [l.lrs, l.rrs, l.lw, l.rw, l.ltf, l.rtf, l.ltm, l.rtm, l.ltr, l.rtr],
         ]
         XCTAssertEqual(Set(table.keys), Set(VirtualDeviceLayout.allCases), "every layout the app has is in the driver table")
         for (layout, expected) in table {

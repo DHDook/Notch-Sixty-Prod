@@ -145,10 +145,7 @@ final class CoreAudioBinauralHeadphoneTransportSession {
             let driverLayout: VirtualDeviceLayout?
             if driverRequest != nil {
                 // By layout, not channel count: 5.1.2 has eight channels but not the 7.1 order (G22).
-                guard let layout = programLayout.driverLayout else {
-                    throw DriverCaptureError.unsupportedLayout(programLayout.displayName)
-                }
-                driverLayout = layout
+                driverLayout = programLayout.driverLayout
             } else {
                 driverLayout = nil
             }
@@ -382,7 +379,7 @@ final class CoreAudioBinauralHeadphoneTransportSession {
                 let attachment = try DriverCaptureAttachment.open(
                     driverRequest, outputUID: selectedOutput.uid, outputDeviceID: selectedOutput.deviceID,
                     dacRate: outputFormat.sampleRate, maxCallbackFrames: outputBufferFrames,
-                    channelCount: driverLayout.channelCount, clientData: clientData,
+                    layout: driverLayout, clientData: clientData,
                     captureProc: N60BinauralHeadphoneCaptureIOProc, outputProc: N60BinauralHeadphoneOutputIOProc)
                 // E36 S8b (G30): headphones play the front pair on channels 0 and 1, as the bridge writes them.
                 attachment.setForwardRoutes(DriverCaptureAttachment.speakerForwardRoutes(

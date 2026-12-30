@@ -21,21 +21,22 @@ enum DriverStereoSessionShape {
         guard let programme = foldLayout, programme != .stereo else {
             throw DriverCaptureError.unsupportedChannelCount(foldLayout?.roles.count ?? 0)
         }
-        guard let layout = programme.driverLayout else { throw DriverCaptureError.unsupportedLayout(programme.displayName) }
-        return layout
+        return programme.driverLayout
     }
 }
 
 extension OutputProgramLayout {
-    /// The driver layout that carries this programme, nil for the layouts the protocol has no code for (3.1, 5.1.2, 9.1.6).
-    var driverLayout: VirtualDeviceLayout? {
+    /// The driver layout that carries this program.
+    var driverLayout: VirtualDeviceLayout {
         switch self {
         case .stereo: return .stereo
         case .fiveOne: return .surround51
         case .sevenOne: return .surround71
         case .fiveOneFour: return .surround514
         case .sevenOneFour: return .surround714
-        case .threeOne, .fiveOneTwo, .nineOneSix: return nil
+        case .threeOne: return .surround31
+        case .fiveOneTwo: return .surround512
+        case .nineOneSix: return .surround916
         }
     }
 }

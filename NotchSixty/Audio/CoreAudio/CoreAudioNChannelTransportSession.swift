@@ -442,7 +442,7 @@ final class CoreAudioNChannelTransportSession {
             // The driver layout the ring carries for this program; nil on the tap path.
             let driverLayout: VirtualDeviceLayout?
             if driverRequest != nil {
-                guard let layout = VirtualDeviceLayout.layout(channelCount: Int(graphBox.value.programLayout.channelCount)) else {
+                guard let layout = VirtualDeviceLayout.layout(carrying: graphBox.value.programLayout) else {
                     throw DriverCaptureError.unsupportedChannelCount(Int(graphBox.value.programLayout.channelCount))
                 }
                 driverLayout = layout
@@ -772,7 +772,7 @@ final class CoreAudioNChannelTransportSession {
                 let attachment = try DriverCaptureAttachment.open(
                     driverRequest, outputUID: selectedOutput.uid, outputDeviceID: selectedOutput.deviceID,
                     dacRate: outputFormat.sampleRate, maxCallbackFrames: outputBufferFrames,
-                    channelCount: driverLayout.channelCount, clientData: clientData,
+                    layout: driverLayout, clientData: clientData,
                     captureProc: N60LiveNChannelCaptureIOProc, outputProc: N60LiveNChannelOutputIOProc)
                 // E36 S8b (G30): each ring role to the physical channel the graph maps it to (no ways, no subs).
                 attachment.setForwardRoutes(DriverCaptureAttachment.nChannelForwardRoutes(
