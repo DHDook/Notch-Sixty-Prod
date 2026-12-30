@@ -12,7 +12,13 @@ final class DriverGroupTransportTests: XCTestCase {
     private static let rates = VirtualDeviceCaptureTests.rates
     private static let appGroup = "ABCDE12345.group.n60vd"
     private static let frames = 512
-    private static let amplitude: Float = 0.25
+    /// The second DAC's first block starts this many frames after the main DAC's.
+    private static let satelliteOffset = 1_000
+    /// The two program channels differ in level and pitch, so an output fed from the wrong one is caught.
+    private static let leftAmplitude: Float = 0.3
+    private static let rightAmplitude: Float = 0.15
+    /// Not a simple fraction of any tested rate, so 0.1 s of it reaches its peak level.
+    private static let rightHz = 7_900.0
     private let flags = FeatureFlags()
     private let suite = "DriverGroupTransportTests.\(UUID().uuidString)"
 
@@ -97,6 +103,8 @@ final class DriverGroupTransportTests: XCTestCase {
     /// Frames of program written to the ring so far, so the tones stay continuous across callbacks.
     private final class Program {
         var frame = 0
+        /// Set for the alignment check: instead of the tones, both channels carry one burst centred on this frame.
+        var burstCentre: Int?
     }
 
     private final class Starts {
@@ -208,20 +216,29 @@ final class DriverGroupTransportTests: XCTestCase {
 
     // MARK: Audio
 
-    /// Writes one DAC block of program: 200 Hz on the left, 8 kHz on the right.
+    /// Writes one DAC block of program: 200 Hz on the left and `rightHz` on the right, or the burst.
     private static func write(_ ring: VirtualDeviceCaptureTests.MemoryRing, _ program: Program, rate: Double) {
         var block = [Float](repeating: 0, count: frames * 2)
         for i in 0..<frames {
             let t = Double(program.frame + i) / rate
-            block[i * 2] = amplitude * Float(sin(2 * .pi * 200 * t))
-            block[i * 2 + 1] = amplitude * Float(sin(2 * .pi * 8_000 * t))
+            if let centre = program.burstCentre {
+                // A 2 kHz (the active crossover) tone under a 2 ms Gaussian: one arrival, unlike a tone, and narrow
+                // enough in frequency that the woofer and the tweeter give it nearly the same shape.
+                let x = Double(program.frame + i - centre) / rate
+                let value = leftAmplitude * Float(exp(-0.5 * pow(x / 0.002, 2)) * cos(2 * .pi * 2_000 * x))
+                block[i * 2] = value
+                block[i * 2 + 1] = value
+            } else {
+                block[i * 2] = leftAmplitude * Float(sin(2 * .pi * 200 * t))
+                block[i * 2 + 1] = rightAmplitude * Float(sin(2 * .pi * rightHz * t))
+            }
         }
         program.frame += frames
         _ = block.withUnsafeBufferPointer { n60_vd_ring_write(ring.storage, $0.baseAddress, UInt32(frames), 1) }
     }
 
     /// Plays both DACs from the ring: the main DAC's driver IOProc and the second DAC's satellite IOProc.
-    private func player(_ rig: Rig, rate: Double) throws -> SatelliteRig {
+    private func player(_ rig: Rig, rate: Double, program: Program = Program()) throws -> SatelliteRig {
         let session = try XCTUnwrap(rig.session, "\(rate)")
         let ring = try XCTUnwrap(rig.starts.rings.last)
         let satellites = try XCTUnwrap(session.satelliteOutput, "\(rate): the group runs on clock sync")
@@ -230,22 +247,21 @@ final class DriverGroupTransportTests: XCTestCase {
         try rig.engine.confirmCommissioningWays(routing.speakers.flatMap(\.ways).map(\.id))
         let player = try XCTUnwrap(SatelliteRig(
             session: session, output: satellites, rate: rate, masterBuffer: Self.frames, satelliteBuffer: 480,
-            satelliteOffsetFrames: 1_000, satellitePpm: 0, masterAirFrames: 0, satelliteAirFrames: 0,
+            satelliteOffsetFrames: Self.satelliteOffset, satellitePpm: 0, masterAirFrames: 0, satelliteAirFrames: 0,
             masterProc: N60VirtualRingOutputIOProc,
             masterClientData: try XCTUnwrap(session.testingDriverOutputClientData)))
-        let program = Program()
         for _ in 0..<8 { Self.write(ring, program, rate: rate) }
         player.masterPrepare = { _ in Self.write(ring, program, rate: rate) }
         return player
     }
 
-    /// Peak level of each of the first two channels of each DAC over `seconds` of master time starting at `start`.
+    /// Peak level of each of the four channels of each DAC over `seconds` of master time starting at `start`.
     private func peaks(_ player: SatelliteRig, from start: Double, seconds: Double) -> (main: [Float], sat: [Float]) {
-        var main: [Float] = [0, 0], sat: [Float] = [0, 0]
+        var main: [Float] = [0, 0, 0, 0], sat: [Float] = [0, 0, 0, 0]
         func measure(_ block: [Float], _ into: inout [Float]) {
             // Both DACs are four-channel.
             for f in 0..<(block.count / 4) {
-                for c in 0..<2 { into[c] = max(into[c], abs(block[f * 4 + c])) }
+                for c in 0..<4 { into[c] = max(into[c], abs(block[f * 4 + c])) }
             }
         }
         player.run(until: start, stop: { _ in false })
@@ -272,19 +288,98 @@ final class DriverGroupTransportTests: XCTestCase {
                 let player = try player(rig, rate: rate)
                 let locked = try lock(player, rate: rate)
                 let level = peaks(player, from: locked + 0.2, seconds: 0.1)
-                // Full range: left on the main DAC, right on the second. Active: the left woofer (200 Hz passes) is on
-                // the main DAC and the right tweeter (8 kHz passes) on the second; the other two ways reject their tone.
-                XCTAssertGreaterThan(level.main[0], 0.1, context)
-                XCTAssertLessThan(level.main[1], 0.01, context)
+                // Full range: left on main output 1, right on the second DAC's output 1. Active: the left woofer (200 Hz
+                // passes) is on the main DAC and the right tweeter (`rightHz` passes) on the second; the other two ways
+                // reject their tone. Outputs 3 and 4 of both DACs (and 2 in full range) are not in the speaker setup.
+                XCTAssertEqual(level.main[0], Self.leftAmplitude, accuracy: 0.015, "left: \(context)")
                 if kind == .fullRange {
-                    XCTAssertGreaterThan(level.sat[0], 0.1, context)
-                    XCTAssertLessThan(level.sat[1], 0.01, context)
+                    XCTAssertEqual(level.sat[0], Self.rightAmplitude, accuracy: 0.015, "right: \(context)")
+                    XCTAssertEqual(Array(level.main[1...]), [0, 0, 0], context)
+                    XCTAssertEqual(Array(level.sat[1...]), [0, 0, 0], context)
                 } else {
+                    XCTAssertLessThan(level.main[1], 0.01, context)
                     XCTAssertLessThan(level.sat[0], 0.01, context)
-                    XCTAssertGreaterThan(level.sat[1], 0.1, context)
+                    XCTAssertEqual(level.sat[1], Self.rightAmplitude, accuracy: 0.015, "right: \(context)")
+                    XCTAssertEqual(Array(level.main[2...]), [0, 0], context)
+                    XCTAssertEqual(Array(level.sat[2...]), [0, 0], context)
                 }
                 let report = try XCTUnwrap(rig.session?.satelliteOutput?.reports().first)
                 XCTAssertEqual(report.underruns, 0, context)
+            }
+        }
+    }
+
+    /// How much later, in frames, `sat` carries what `main` carries (the best cross-correlation), and how alike they
+    /// are there (1 is the same shape).
+    private static func lag(_ main: [Float], _ sat: [Float], within range: Int) -> (frames: Int, likeness: Double) {
+        let peak = main.map(abs).max() ?? 0
+        guard peak > 0, let first = main.firstIndex(where: { abs($0) > 0.01 * peak }),
+              let last = main.lastIndex(where: { abs($0) > 0.01 * peak }) else { return (0, 0) }
+        var best = (frames: 0, likeness: 0.0)
+        for shift in -range...range where first + shift >= 0 && last + shift < sat.count {
+            var cross = 0.0, a = 0.0, b = 0.0
+            for i in first...last {
+                let x = Double(main[i]), y = Double(sat[i + shift])
+                cross += x * y
+                a += x * x
+                b += y * y
+            }
+            let likeness = b > 0 ? cross / (a * b).squareRoot() : 0
+            if likeness > best.likeness { best = (shift, likeness) }
+        }
+        return best
+    }
+
+    /// Every DAC plays the same frame at the same instant. As in `ClockSyncEndToEndTests`, the fake driver reports each
+    /// DAC's latency and the simulated DACs take that long to sound; the engine aligns the graph from those reports and
+    /// the satellite path's own delay. One burst then goes through the driver's ring, on both ways' or speakers' inputs.
+    ///
+    /// Tolerance: 1 frame. The latencies are whole frames and both clocks are exact, so the only residue is the
+    /// satellite resampler's sub-frame phase while it is locked but not yet bypassed.
+    func testEveryDACOfTheGroupPlaysTheSameFrameAtTheSameInstantAtEveryRate() async throws {
+        try requireGraduated(.clockSync)
+        try requireGraduated(.multiDAC)
+        for rate in Self.rates {
+            for kind in Kind.allCases {
+                let context = "\(kind) at \(rate)"
+                let rig = try makeRig(kind, devices: Self.pair(rate: rate))
+                let masterAir = Int((0.0011 * rate).rounded()), satelliteAir = Int((0.0023 * rate).rounded())
+                rig.driver.timings = [
+                    10: SatelliteOutputTiming(latencySeconds: Double(masterAir) / rate, leadSeconds: 0.006),
+                    11: SatelliteOutputTiming(latencySeconds: Double(satelliteAir) / rate, leadSeconds: 0.004)]
+                try rig.engine.start()
+                defer { finish(rig) }
+                // The satellite report reaches the engine on the main queue and aligns the running graph.
+                await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                    DispatchQueue.main.async { done.resume() }
+                }
+                XCTAssertFalse(try XCTUnwrap(rig.session?.satelliteOutput).appliedDeviceLatencySeconds.isEmpty, context)
+                let program = Program()
+                let player = try player(rig, rate: rate, program: program)
+                let locked = try lock(player, rate: rate)
+                player.run(until: locked + 0.2, stop: { _ in false })
+                // The tones already in the ring (eight blocks) have played out before the capture starts.
+                program.burstCentre = program.frame + Int(0.2 * rate)
+
+                // What each DAC sounds, on one time line in frames. Output 1 of each, or the right tweeter (output 2).
+                let start = Int((locked + 0.4) * rate), length = Int(0.24 * rate)
+                var main = [Float](repeating: 0, count: length), sat = main
+                let satelliteChannel = kind == .fullRange ? 0 : 1
+                func place(_ block: [Float], at first: Int, channel: Int, _ into: inout [Float]) {
+                    for f in 0..<(block.count / 4) {
+                        let n = first + f - start
+                        if n >= 0, n < length { into[n] = block[f * 4 + channel] }
+                    }
+                }
+                player.run(
+                    until: locked + 0.66, stop: { _ in false },
+                    masterSink: { first, block in place(block, at: first + masterAir, channel: 0, &main) },
+                    satelliteSink: { first, block in
+                        place(block, at: first + Self.satelliteOffset + satelliteAir, channel: satelliteChannel, &sat)
+                    })
+                let found = Self.lag(main, sat, within: Int(0.02 * rate))
+                XCTAssertGreaterThan(found.likeness, 0.98, "the second DAC plays the same burst: \(context)")
+                XCTAssertLessThanOrEqual(abs(found.frames), 1, "frames late on the second DAC: \(context)")
             }
         }
     }
@@ -305,14 +400,15 @@ final class DriverGroupTransportTests: XCTestCase {
 
                 session.setOutputSilenced(true)
                 var level = peaks(player, from: locked + 0.4, seconds: 0.1)
-                XCTAssertEqual(level.main + level.sat, [0, 0, 0, 0], "silenced: nothing on either DAC: \(context)")
+                XCTAssertEqual(level.main + level.sat, [Float](repeating: 0, count: 8),
+                               "silenced: nothing on either DAC: \(context)")
 
                 session.setDriverForwardGain(0.5)
                 level = peaks(player, from: locked + 0.8, seconds: 0.1)
-                XCTAssertEqual(level.sat, [0, 0], "the second DAC stays silent: \(context)")
-                XCTAssertEqual(level.main[1], 0, "\(context)")
+                XCTAssertEqual(level.sat, [0, 0, 0, 0], "the second DAC stays silent: \(context)")
+                XCTAssertEqual(Array(level.main[1...]), [0, 0, 0], "\(context)")
                 if kind == .fullRange {
-                    XCTAssertEqual(level.main[0], 0.5 * Self.amplitude, accuracy: 0.01, "left, unprocessed: \(context)")
+                    XCTAssertEqual(level.main[0], 0.5 * Self.leftAmplitude, accuracy: 0.01, "left, unprocessed: \(context)")
                 } else {
                     XCTAssertEqual(level.main[0], 0, "a crossover way never gets the forward: \(context)")
                 }
