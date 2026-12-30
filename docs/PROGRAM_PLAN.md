@@ -837,6 +837,7 @@ graduated in its last slice, and is added to this section by its first slice PR.
     - [x] S39 `e38/measure-with-music-ship` (low-risk): shading in library and analysis, correction-source rule, end-to-end test, flag graduated
   - Volume popup on macOS 27.3.1 (owner report, 26 Dec 2026)
     - [x] S55 `e38/volume-popup-level` (low-risk): the covering popup sits above the system popup's new level and frame
+    - [x] S56 `e38/dashboard-eq-polish` (needs-owner): menu status colour, still Equalizer pickers, one Dashboard health card, one-line Playback card; nightly skips an unchanged `main` (E1).
 
 ### E39 Multi-DAC output groups and output routing page (owner, 13 Dec 2026)
 
