@@ -8,7 +8,7 @@ import Security
 // output-gate fade-in (`AudioStartupGatePolicy`) are the fades.
 //
 // Realtime: nothing here runs in a callback. The DAC callback is `N60VirtualRingOutputIOProc` (allocation: none; locks: none;
-// latency: the ring prime, two callbacks or 1024 frames; rates: the DAC's, any to 384 kHz; channels: the layout's, 2 to 12;
+// latency: the ring prime, two callbacks or 1024 frames; rates: the DAC's, any to 384 kHz; channels: the layout's, 2 to 16;
 // reset: the reader re-primes on attach, epoch change and underrun).
 
 /// What a session needs to build the ring source. Nil `current` means the process tap, which is the default.
@@ -62,16 +62,16 @@ enum DriverCaptureError: Error, LocalizedError, Equatable {
     /// The session shape cannot read the ring (a tap on another device as the programme, or a multi-device aggregate output).
     case unsupportedSession(String)
     case unsupportedChannelCount(Int)
-    /// A programme layout the protocol has no code for (3.1, 5.1.2, 9.1.6), named so the message says which.
-    case unsupportedLayout(String)
+    /// The installed driver predates this program layout (E36 S15, G83), named so the message says which.
+    case driverNeedsUpdate(String)
     case appGroupUnavailable
     case open(String)
 
     var errorDescription: String? {
         switch self {
         case .unsupportedSession(let what): return "The virtual audio driver cannot feed \(what)."
-        case .unsupportedLayout(let name):
-            return "The virtual audio driver cannot carry a \(name) program. It carries stereo, 5.1, 7.1, 5.1.4 and 7.1.4; use the default capture path for \(name)."
+        case .driverNeedsUpdate(let name):
+            return "The installed virtual audio driver is too old for a \(name) program. Update the driver, or use the default capture path for \(name)."
         case .unsupportedChannelCount(let count): return "The virtual audio driver has no \(count)-channel layout."
         case .appGroupUnavailable: return "This build has no app group for the virtual audio driver."
         case .open(let message): return "The virtual audio driver ring could not be opened: \(message)"
@@ -80,26 +80,50 @@ enum DriverCaptureError: Error, LocalizedError, Equatable {
 }
 
 extension VirtualDeviceLayout {
-    /// The layout with this many channels, if the driver offers one.
-    static func layout(channelCount: Int) -> VirtualDeviceLayout? {
-        allCases.first { $0.channelCount == channelCount }
+    /// The layout that carries exactly this program's speakers, by role and never by channel count (G82).
+    static func layout(carrying program: N60ProgramChannelLayout) -> VirtualDeviceLayout? {
+        var program = program
+        return allCases.first { candidate in
+            candidate.channelCount == Int(program.channelCount) && candidate.channelLabels.allSatisfy {
+                N60ProgramChannelLayoutIndexOfRole(&program, N60ProgramChannelRoleFromAudioChannelLabel($0)) >= 0
+            }
+        }
     }
 
-    /// Ring channel order (protocol spec): SMPTE-style, front pair, centre, LFE, side surrounds, rear surrounds, then top front
-    /// and top rear pairs. The N-channel and binaural sessions resolve their program map from these labels instead of reading
+    /// The program layout this code carries.
+    var programLayout: OutputProgramLayout {
+        switch self {
+        case .stereo: return .stereo
+        case .surround31: return .threeOne
+        case .surround51: return .fiveOne
+        case .surround71: return .sevenOne
+        case .surround512: return .fiveOneTwo
+        case .surround514: return .fiveOneFour
+        case .surround714: return .sevenOneFour
+        case .surround916: return .nineOneSix
+        }
+    }
+
+    /// Ring channel order (protocol spec): SMPTE-style, front pair, centre, LFE, side surrounds, rear surrounds, wide pair, then
+    /// top front, top middle and top rear pairs. Each is the app's own role order for the layout. The N-channel and binaural sessions resolve their program map from these labels instead of reading
     /// a device layout.
     var channelLabels: [AudioChannelLabel] {
         let base: [AudioChannelLabel] = [kAudioChannelLabel_Left, kAudioChannelLabel_Right]
         let bed = [kAudioChannelLabel_Center, kAudioChannelLabel_LFEScreen, kAudioChannelLabel_LeftSurround, kAudioChannelLabel_RightSurround]
         let rear = [kAudioChannelLabel_RearSurroundLeft, kAudioChannelLabel_RearSurroundRight]
-        let tops = [kAudioChannelLabel_LeftTopFront, kAudioChannelLabel_RightTopFront, kAudioChannelLabel_LeftTopRear, kAudioChannelLabel_RightTopRear]
+        let topFront = [kAudioChannelLabel_LeftTopFront, kAudioChannelLabel_RightTopFront]
+        let topMiddle = [kAudioChannelLabel_LeftTopMiddle, kAudioChannelLabel_RightTopMiddle]
+        let topRear = [kAudioChannelLabel_LeftTopRear, kAudioChannelLabel_RightTopRear]
+        let wide = [kAudioChannelLabel_LeftWide, kAudioChannelLabel_RightWide]
         switch self {
         case .stereo: return base
         case .surround51: return base + bed
         case .surround71: return base + bed + rear
-        case .surround514: return base + bed + [kAudioChannelLabel_LeftTopFront, kAudioChannelLabel_RightTopFront]
-            + [kAudioChannelLabel_LeftTopRear, kAudioChannelLabel_RightTopRear]
-        case .surround714: return base + bed + rear + tops
+        case .surround514: return base + bed + topFront + topRear
+        case .surround714: return base + bed + rear + topFront + topRear
+        case .surround31: return base + [kAudioChannelLabel_Center, kAudioChannelLabel_LFEScreen]
+        case .surround512: return base + bed + topMiddle
+        case .surround916: return base + bed + rear + wide + topFront + topMiddle + topRear
         }
     }
 
@@ -177,12 +201,9 @@ final class DriverCaptureAttachment {
     /// `outputProc` are the session's own bridge and IOProcs.
     static func open(
         _ request: DriverCaptureSelection.Request, outputUID: String, outputDeviceID: AudioDeviceID, dacRate: Double,
-        maxCallbackFrames: UInt32, channelCount: Int, clientData: UnsafeMutableRawPointer, captureProc: AudioDeviceIOProc,
+        maxCallbackFrames: UInt32, layout: VirtualDeviceLayout, clientData: UnsafeMutableRawPointer, captureProc: AudioDeviceIOProc,
         outputProc: AudioDeviceIOProc
     ) throws -> DriverCaptureAttachment {
-        guard let layout = VirtualDeviceLayout.layout(channelCount: channelCount) else {
-            throw DriverCaptureError.unsupportedChannelCount(channelCount)
-        }
         let source = VirtualDeviceCaptureSource(mapper: request.mapper, access: request.access)
         let callbackFrames = Swift.max(maxCallbackFrames, 64)
         let configuration = VirtualDeviceCaptureSource.Configuration(
@@ -191,6 +212,8 @@ final class DriverCaptureAttachment {
             followsPlayerRate: request.followsPlayerRate())
         do {
             try source.open(configuration, clientData: clientData, captureProc: captureProc, outputProc: outputProc)
+        } catch VirtualDeviceCaptureSource.OpenError.layoutNeedsDriverUpdate {
+            throw DriverCaptureError.driverNeedsUpdate(layout.programLayout.displayName)
         } catch {
             throw DriverCaptureError.open(String(describing: error))
         }

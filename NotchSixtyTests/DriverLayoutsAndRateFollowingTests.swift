@@ -19,7 +19,8 @@ final class DriverLayoutsAndRateFollowingTests: XCTestCase {
     }
 
     func testFoldFromTheDriverReadsTheWiderRing() throws {
-        let cases: [(OutputProgramLayout, Int)] = [(.fiveOne, 6), (.sevenOne, 8), (.fiveOneFour, 10), (.sevenOneFour, 12)]
+        let cases: [(OutputProgramLayout, Int)] = [
+            (.threeOne, 4), (.fiveOne, 6), (.sevenOne, 8), (.fiveOneTwo, 8), (.fiveOneFour, 10), (.sevenOneFour, 12), (.nineOneSix, 16)]
         for (programme, channels) in cases {
             let layout = try DriverStereoSessionShape.resolve(
                 programSourceUID: ProgramFoldDown.driverSourceUID, foldLayout: programme, hasAggregatePlan: false)
@@ -35,13 +36,6 @@ final class DriverLayoutsAndRateFollowingTests: XCTestCase {
         XCTAssertThrowsError(try DriverStereoSessionShape.resolve(programSourceUID: "other", foldLayout: .fiveOne, hasAggregatePlan: false)) {
             XCTAssertEqual($0 as? DriverCaptureError, .unsupportedSession("a program taken from another device"))
         }
-        for programme in [OutputProgramLayout.threeOne, .fiveOneTwo, .nineOneSix] {
-            XCTAssertNil(programme.driverLayout)
-            XCTAssertThrowsError(try DriverStereoSessionShape.resolve(
-                programSourceUID: ProgramFoldDown.driverSourceUID, foldLayout: programme, hasAggregatePlan: false)) {
-                XCTAssertEqual($0 as? DriverCaptureError, .unsupportedLayout(programme.displayName))
-            }
-        }
     }
 
     // MARK: Fold through the ring's channel order
@@ -49,8 +43,8 @@ final class DriverLayoutsAndRateFollowingTests: XCTestCase {
     /// A unit sample on each ring channel must come out of the compiled fold with that role's gain on each feed: the ring
     /// order, the labels the session resolves and the matrix agree for every layout the driver carries.
     func testFoldGainsFollowTheRingChannelOrder() throws {
-        for programme in [OutputProgramLayout.fiveOne, .sevenOne, .fiveOneFour, .sevenOneFour] {
-            let ring = try XCTUnwrap(programme.driverLayout)
+        for programme in OutputProgramLayout.allCases where programme != .stereo {
+            let ring = programme.driverLayout
             var fold = ProgramFoldDown()
             fold.programSourceDeviceUID = ProgramFoldDown.driverSourceUID
             fold.lfe = .foldPlus10dBWithLimiter
@@ -72,8 +66,8 @@ final class DriverLayoutsAndRateFollowingTests: XCTestCase {
     }
 
     func testRingStreamFormatCarriesTheLayoutAtEveryRate() throws {
-        for programme in [OutputProgramLayout.fiveOne, .sevenOne, .fiveOneFour, .sevenOneFour] {
-            let ring = try XCTUnwrap(programme.driverLayout)
+        for programme in OutputProgramLayout.allCases where programme != .stereo {
+            let ring = programme.driverLayout
             for rate in Self.rates {
                 let format = ring.streamFormat(sampleRate: rate)
                 XCTAssertEqual(Int(format.channelCount), programme.roles.count)

@@ -27,7 +27,7 @@ All are custom properties on the plug-in object, scope global, element main. Sel
 | `N60_VD_PROP_LEASE` | `n6ls` | write | `N60VDLease` | S2 |
 | `N60_VD_PROP_CLOCK_SCALAR` | `n6cs` | write | float64 rate scalar | S3 |
 | `N60_VD_PROP_DAC_RATES` | `n6dr` | write | float64 array, the DAC's rates up to 384 kHz | S3 |
-| `N60_VD_PROP_LAYOUT` | `n6ly` | write | uint32 layout code (stereo to 7.1.4) | S3 |
+| `N60_VD_PROP_LAYOUT` | `n6ly` | write | uint32 layout code (stereo to 9.1.6) | S3 |
 | `N60_VD_PROP_LATENCY` | `n6lt` | write | uint32 frames of added delay | S6 |
 
 ### Wire form
@@ -52,8 +52,11 @@ The bytes inside the CFData. Native-endian, one property call per value; `N60Vir
   DAC's rate alone first, and leaves the longer list only while automatic rate following is on. The ring header's rate is
   restarted by the driver at StartIO; the app plays a ring at another rate than the DAC's as silence.
 - `n6ly` layout: uint32 code, `N60_VD_LAYOUT_STEREO` (1, 2 channels), `_5_1` (2, 6), `_7_1` (3, 8), `_5_1_4` (4, 10),
-  `_7_1_4` (5, 12).
-- Ring channel order, as the driver writes it (driver repository `core/include/n60vd/channel_order.hpp`, X2; checked by `testAppLabelsMatchTheDriversChannelOrderTable`). Core Audio channel labels by ring index: stereo 1, 2 (L, R); 5.1 adds 3, 4, 5, 6 (C, LFE, Ls, Rs); 7.1 adds 33, 34 (Lrs, Rrs); 5.1.4 is 5.1 then 13, 15, 52, 54 (Ltf, Rtf, Ltr, Rtr); 7.1.4 is 7.1 then 13, 15, 52, 54. Earlier wording (S3b, the driver must write it): L, R, C, LFE, Ls, Rs, then 7.1 adds Lrs, Rrs; 5.1.4 adds Ltf, Rtf, Ltr, Rtr after Rs; 7.1.4 is 7.1 then Ltf, Rtf, Ltr, Rtr. The app labels the ring's channels in this order (`VirtualDeviceLayout.channelLabels`).
+  `_7_1_4` (5, 12), `_3_1` (6, 4), `_5_1_2` (7, 8), `_9_1_6` (8, 16). Codes are in the order they were added, and 7.1 and
+  5.1.2 both have 8 channels, so neither side picks a layout by channel count; a change between them is a device
+  configuration change. Codes 6 to 8 came with E36 S15 and X4 without a protocol version bump: an older driver refuses
+  them (`kAudioHardwareIllegalOperationError`) and the app says the driver needs an update for that layout.
+- Ring channel order, as the driver writes it (driver repository `core/include/n60vd/channel_order.hpp`, X2; checked by `testAppLabelsMatchTheDriversChannelOrderTable`). Core Audio channel labels by ring index: stereo 1, 2 (L, R); 5.1 adds 3, 4, 5, 6 (C, LFE, Ls, Rs); 7.1 adds 33, 34 (Lrs, Rrs); 5.1.4 is 5.1 then 13, 15, 52, 54 (Ltf, Rtf, Ltr, Rtr); 7.1.4 is 7.1 then 13, 15, 52, 54; 3.1 is 1, 2, 3, 4 (L, R, C, LFE); 5.1.2 is 5.1 then 49, 51 (Ltm, Rtm); 9.1.6 is 7.1 then 35, 36 (Lw, Rw), 13, 15 (Ltf, Rtf), 49, 51 (Ltm, Rtm), 52, 54 (Ltr, Rtr). Earlier wording (S3b, the driver must write it): L, R, C, LFE, Ls, Rs, then 7.1 adds Lrs, Rrs; 5.1.4 adds Ltf, Rtf, Ltr, Rtr after Rs; 7.1.4 is 7.1 then Ltf, Rtf, Ltr, Rtr. The app labels the ring's channels in this order (`VirtualDeviceLayout.channelLabels`).
 - Shared memory: POSIX shm name `<TeamID>.group.n60vd/n60vd` (app-group entitlement `$(TeamIdentifierPrefix)group.n60vd`; the app reads its own entitlement for the id).
 - `n6lt` latency (S6a): uint32 frames of added delay.
 

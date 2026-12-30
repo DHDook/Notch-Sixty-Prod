@@ -55,7 +55,7 @@ final class DriverProcessingOffForwardTests: XCTestCase {
         let token = UnsafeMutablePointer<Int>.allocate(capacity: 1)
         let attachment = try DriverCaptureAttachment.open(
             request, outputUID: "dac", outputDeviceID: 5, dacRate: rate, maxCallbackFrames: UInt32(Self.frames),
-            channelCount: channels, clientData: token, captureProc: Self.captureProc, outputProc: Self.outputProc)
+            layout: layout, clientData: token, captureProc: Self.captureProc, outputProc: Self.outputProc)
         return (attachment, ring, token)
     }
 
@@ -83,7 +83,7 @@ final class DriverProcessingOffForwardTests: XCTestCase {
 
     func testForwardPassesTheFrontPairAtTheAppGainThenHandsBackToTheBridgeAtEveryRate() throws {
         for rate in Self.rates {
-            for layout in [VirtualDeviceLayout.stereo, .surround51, .surround714] {
+            for layout in VirtualDeviceLayout.allCases {
                 Recorder.reset()
                 let channels = layout.channelCount
                 let (attachment, ring, token) = try open(rate: rate, layout: layout)
