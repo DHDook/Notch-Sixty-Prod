@@ -247,7 +247,7 @@ final class DriverLayoutsAndRateFollowingTests: XCTestCase {
     func testModelFollowsOnlyWhileTheDriverIsInUse() {
         let world = World()
         world.player = 96_000
-        let model = AudioInputPathModel(probe: { .inUse(version: 1) }, downloadURL: nil, openURL: { _ in })
+        let model = AudioInputPathModel(probe: { .inUse(version: 1) })
         model.rateFollower = DriverRateFollower(store: MemoryStore(), ports: world.ports)
         model.setRateFollowing(true)
         XCTAssertTrue(model.rateFollowingEnabled)

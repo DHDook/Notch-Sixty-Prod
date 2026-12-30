@@ -221,7 +221,7 @@ final class DashboardPickerTests: XCTestCase {
         let coordinator = DriverInputCoordinator(
             driver: DriverStatusModel(discovery: DriverDiscovery(access: plug), lease: lease),
             output: output, store: Fakes.FakeStore(), hooks: switcher.hooks)
-        let model = AudioInputPathModel(probe: { coordinator.status }, downloadURL: nil, openURL: { _ in },
+        let model = AudioInputPathModel(probe: { coordinator.status },
                                         coordinator: coordinator)
         model.engineSwitcher = switcher
         return (model, lease)
@@ -265,7 +265,7 @@ final class DashboardPickerTests: XCTestCase {
         try requireGraduated(.virtualDriver)
         let rig = Fakes.Rig()
         let coordinator: DriverInputCoordinator = rig.coordinator
-        let model = AudioInputPathModel(probe: { coordinator.status }, downloadURL: nil, openURL: { _ in },
+        let model = AudioInputPathModel(probe: { coordinator.status },
                                         coordinator: coordinator)
         XCTAssertFalse(model.offersDriverPath, "not offered before the driver is watched")
         model.startMonitoring(everySeconds: 3600)
@@ -287,7 +287,7 @@ final class DashboardPickerTests: XCTestCase {
         let rig = Fakes.Rig()
         rig.output.refuseSet = true
         let coordinator: DriverInputCoordinator = rig.coordinator
-        let model = AudioInputPathModel(probe: { coordinator.status }, downloadURL: nil, openURL: { _ in },
+        let model = AudioInputPathModel(probe: { coordinator.status },
                                         coordinator: coordinator)
         model.select(.virtualDriver)
         XCTAssertEqual(model.driverChoiceTitle, "Virtual driver (waiting)")
@@ -299,7 +299,7 @@ final class DashboardPickerTests: XCTestCase {
         let rig = Fakes.Rig()
         rig.plug.installed = false
         let coordinator: DriverInputCoordinator = rig.coordinator
-        let model = AudioInputPathModel(probe: { coordinator.status }, downloadURL: nil, openURL: { _ in },
+        let model = AudioInputPathModel(probe: { coordinator.status },
                                         coordinator: coordinator)
         model.refresh()
         XCTAssertFalse(model.canChooseDriver)

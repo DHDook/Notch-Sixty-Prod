@@ -5,7 +5,7 @@ import XCTest
 extension AudioInputPathModel {
     /// The input path on a Mac without the driver, for pages that only need it to be there.
     static func tapOnly() -> AudioInputPathModel {
-        AudioInputPathModel(probe: { .notInstalled }, downloadURL: nil, openURL: { _ in })
+        AudioInputPathModel(probe: { .notInstalled })
     }
 }
 
@@ -19,7 +19,7 @@ final class DashboardInputLineTests: XCTestCase {
 
     private func model(_ rig: Fakes.Rig) -> AudioInputPathModel {
         let coordinator: DriverInputCoordinator = rig.coordinator
-        return AudioInputPathModel(probe: { coordinator.status }, downloadURL: nil, openURL: { _ in }, coordinator: coordinator)
+        return AudioInputPathModel(probe: { coordinator.status }, coordinator: coordinator)
     }
 
     func testTheTextFollowsTheDriverOnAndOff() {

@@ -35,7 +35,7 @@ final class DriverUnlocksTests: XCTestCase {
     }
 
     func testModelUnlocksComeFromTheRegistry() {
-        let model = AudioInputPathModel(probe: { .notInstalled }, downloadURL: nil, openURL: { _ in })
+        let model = AudioInputPathModel(probe: { .notInstalled })
         XCTAssertEqual(model.unlocks, DriverUnlockRegistry.presentation(path: .processTap, status: .notInstalled))
     }
 

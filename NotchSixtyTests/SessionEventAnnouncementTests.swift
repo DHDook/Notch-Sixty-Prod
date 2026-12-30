@@ -102,7 +102,7 @@ final class SessionEventAnnouncementTests: XCTestCase {
 
     func testTheInputPathPollAnnouncesOnlyAChange() {
         var status = DriverStatus.installed(version: 1)
-        let model = AudioInputPathModel(probe: { status }, downloadURL: nil, openURL: { _ in })
+        let model = AudioInputPathModel(probe: { status })
         subscription = model.objectWillChange.sink { [unowned self] in announcements += 1 }
         announcements = 0
         model.refresh()

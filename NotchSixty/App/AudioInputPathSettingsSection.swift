@@ -29,11 +29,8 @@ struct AudioInputPathSettingsSection: View {
                 .font(DesignType.caption.font)
                 .fixedSize(horizontal: false, vertical: true)
 
-            // Wraps onto a second line instead of forcing the window wider (AGENTS.md section 13).
-            ViewThatFits(in: .horizontal) {
-                HStack { actionButtons(presentation) }
-                VStack(alignment: .leading) { actionButtons(presentation) }
-            }
+            Button("Check Again") { model.refresh() }
+                .buttonStyle(.glass)
 
             VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
                 Text("Needs the driver").font(DesignType.label.font.weight(.semibold))
@@ -68,40 +65,5 @@ struct AudioInputPathSettingsSection: View {
         .padding(DesignSpacing.l.pt)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassEffect(.regular, in: .rect(cornerRadius: DesignRadius.large.pt))
-        .sheet(isPresented: $model.isShowingSetupSheet) { setupSheet }
-    }
-
-    @ViewBuilder
-    private func actionButtons(_ presentation: AudioInputPathPresentation) -> some View {
-        if presentation.actions.contains(.openDownloadPage) {
-            Button("Set Up Driver…") { model.isShowingSetupSheet = true }
-                .buttonStyle(.glass)
-        }
-        if presentation.actions.contains(.recheck) {
-            Button("Check Again") { model.refresh() }
-                .buttonStyle(.glass)
-        }
-    }
-
-    private var setupSheet: some View {
-        VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
-            Text(AudioInputPathPresentation.sheetTitle).font(DesignType.sectionTitle.font)
-            Text(AudioInputPathPresentation.sheetBody)
-                .fixedSize(horizontal: false, vertical: true)
-            if !model.canOpenDownloadPage {
-                Text(AudioInputPathPresentation.downloadUnavailable)
-                    .font(DesignType.caption.font)
-                    .foregroundStyle(.secondary)
-            }
-            HStack {
-                Button("Open Download Page") { model.openDownloadPage() }
-                    .buttonStyle(.glass)
-                    .disabled(!model.canOpenDownloadPage)
-                Button("Close") { model.isShowingSetupSheet = false }
-                    .keyboardShortcut(.cancelAction)
-            }
-        }
-        .padding(DesignSpacing.xl.pt)
-        .frame(width: 420)
     }
 }

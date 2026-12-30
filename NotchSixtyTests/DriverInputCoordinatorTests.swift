@@ -159,7 +159,7 @@ final class DriverInputCoordinatorTests: XCTestCase {
     func testModelSwitchGoesThroughCoordinator() {
         let plug = Plug(), output = FakeOutput(), store = FakeStore(), log = LogBox()
         let (c, _) = make(plug, output, store, log: log)
-        let model = AudioInputPathModel(probe: { c.status }, downloadURL: nil, openURL: { _ in }, coordinator: c)
+        let model = AudioInputPathModel(probe: { c.status }, coordinator: c)
         model.select(.virtualDriver)
         XCTAssertEqual(model.selectedPath, .virtualDriver)
         XCTAssertEqual(output.current, N60_VD_DEVICE_UID)
@@ -561,7 +561,7 @@ final class DriverInputCoordinatorTests: XCTestCase {
     func testTheModelShowsTheDriverOffAfterTheOutputChanged() {
         let rig = Rig()
         let coordinator: DriverInputCoordinator = rig.coordinator
-        let model = AudioInputPathModel(probe: { coordinator.status }, downloadURL: nil, openURL: { _ in }, coordinator: coordinator)
+        let model = AudioInputPathModel(probe: { coordinator.status }, coordinator: coordinator)
         var activity = 0
         model.onPathActivity = { activity += 1 }
         model.select(.virtualDriver)
@@ -579,7 +579,7 @@ final class DriverInputCoordinatorTests: XCTestCase {
         try requireGraduated(.virtualDriver)
         let rig = Rig()
         let coordinator: DriverInputCoordinator = rig.coordinator
-        let model = AudioInputPathModel(probe: { coordinator.status }, downloadURL: nil, openURL: { _ in }, coordinator: coordinator)
+        let model = AudioInputPathModel(probe: { coordinator.status }, coordinator: coordinator)
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer {
             model.stopMonitoring()
