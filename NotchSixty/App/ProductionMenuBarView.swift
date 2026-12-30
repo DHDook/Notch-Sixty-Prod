@@ -80,35 +80,8 @@ struct ProductionMenuBarView: View {
         )
     }
 
-    private var statusLabel: String {
-        if product.recovery.safeLaunchActive {
-            return "Safe Launch"
-        }
-        switch engine.lifecycleState {
-        case .idle: return "Stopped"
-        case .running: return "Processing"
-        case .failed: return "Failed"
-        case .requestingPermission: return "Requesting Permission"
-        case .creatingTap, .creatingAggregate, .openingOutput, .starting: return "Starting"
-        case .reconfiguring: return "Reconfiguring"
-        case .recoveringOutput: return "Recovering Output"
-        case .switchingInput: return "Switching Input"
-        case .waitingForInputDevice: return "Waiting for Input"
-        case .outputHeldByAnotherApp: return "Output in Use by Another App"
-        case .stopping: return "Stopping"
-        }
-    }
-
-    private var statusSymbol: String {
-        if product.recovery.safeLaunchActive {
-            return "lifepreserver.fill"
-        }
-        switch engine.lifecycleState {
-        case .running: return "waveform.circle.fill"
-        case .failed: return "exclamationmark.triangle.fill"
-        case .idle: return "stop.circle"
-        default: return "arrow.triangle.2.circlepath.circle"
-        }
+    private var status: ProcessingStatusPresentation {
+        ProcessingStatusPresentation(engine.lifecycleState, safeLaunch: product.recovery.safeLaunchActive)
     }
 
     var body: some View {
@@ -125,15 +98,9 @@ struct ProductionMenuBarView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("NOTCH SIXTY")
                         .font(.headline)
-                    Label(statusLabel, systemImage: statusSymbol)
+                    Label(status.label, systemImage: status.symbol)
                         .font(.caption)
-                        .foregroundStyle(
-                            product.recovery.safeLaunchActive
-                                ? .orange
-                                : engine.lifecycleState == .failed
-                                    ? .red
-                                    : .secondary
-                        )
+                        .foregroundStyle(status.tone.color)
                 }
                 Spacer(minLength: 16)
             }

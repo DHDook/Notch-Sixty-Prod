@@ -87,21 +87,8 @@ struct ProductionRemotePanel: View {
         )
     }
 
-    private var statusLabel: String {
-        if product.recovery.safeLaunchActive { return "Safe Launch" }
-        switch engine.lifecycleState {
-        case .idle: return "Stopped"
-        case .running: return "Processing"
-        case .failed: return "Failed"
-        case .requestingPermission: return "Requesting Permission"
-        case .creatingTap, .creatingAggregate, .openingOutput, .starting: return "Starting"
-        case .reconfiguring: return "Reconfiguring"
-        case .switchingInput: return "Switching Input"
-        case .waitingForInputDevice: return "Waiting for Input"
-        case .outputHeldByAnotherApp: return "Output in Use by Another App"
-        case .recoveringOutput: return "Recovering Output"
-        case .stopping: return "Stopping"
-        }
+    private var status: ProcessingStatusPresentation {
+        ProcessingStatusPresentation(engine.lifecycleState, safeLaunch: product.recovery.safeLaunchActive)
     }
 
     /// E38 I6: the processing-off status line; nil with `e38.silence-when-off` off or while processing runs.
@@ -150,9 +137,10 @@ struct ProductionRemotePanel: View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("NOTCH SIXTY").font(.headline)
-                Label(statusLabel, systemImage: processingActive ? "waveform.circle.fill" : "stop.circle")
+                Label(status.label, systemImage: status.symbol)
                     .font(.caption)
-                    .foregroundStyle(engine.lifecycleState == .failed ? .red : .secondary)
+                    .foregroundStyle(status.tone.color)
+                    .accessibilityIdentifier("remote.status")
                 if let headline = processingOffHeadline {
                     Label(headline, systemImage: "speaker.slash")
                         .font(.caption)

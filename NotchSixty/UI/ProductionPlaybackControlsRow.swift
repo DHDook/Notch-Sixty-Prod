@@ -2,8 +2,9 @@ import SwiftUI
 
 /// E38 S27: the Dashboard's Playback controls row (owner, 12 Dec 2026): Output device, Input, Balance and Mono.
 /// Output and Input are pickers that work while audio plays (E36 S10, owner, 28 Dec 2026).
-/// Reuses the engine setters and `ProductionBalanceBar` of the legacy dashboard; Mono sits beside Balance. The row reflows
-/// (AGENTS section 13): one line when wide, two groups stacked when narrow.
+/// Reuses the engine setters and `ProductionBalanceBar` of the legacy dashboard; Mono sits beside Balance. E38 S56: one
+/// card, one line with each control under its label, messages below; Balance and Mono wrap to a second line when narrow
+/// (AGENTS section 13).
 struct ProductionPlaybackControlsRow: View {
     var engine: AudioIOEngine
     /// Not observed here: only `DashboardInputLine` redraws when the input path changes (E23 G127).
@@ -63,38 +64,15 @@ struct ProductionPlaybackControlsRow: View {
         let _ = ViewBodyProbe.tick("playbackRow.body")
         VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
             Text("Playback").font(DesignType.sectionTitle.font)
-            ViewThatFits(in: .horizontal) {
-                // Two columns: Output and Input on the left, Balance and Mono on the right, both left-aligned to a column.
-                HStack(alignment: .firstTextBaseline, spacing: DesignSpacing.l.pt) {
-                    devices.fixedSize(horizontal: true, vertical: false)
-                    // A rule between the device controls and Balance, so Balance does not read as the refresh button's label.
-                    Divider().frame(height: 22)
-                    balanceAndMono.frame(minWidth: 400, maxWidth: 480, alignment: .leading)
-                    Spacer(minLength: 0)
-                }
-                VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
-                    devices
-                    balanceAndMono
-                }
+            VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
+                controls
+                messages
             }
-            if FeatureFlags().isEnabled(.everyday) { rateNotices }
-            if let rateError = rateModel.message {
-                Label(rateError, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                    .accessibilityIdentifier("dashboard.rateError")
-            }
-            if let actionError {
-                Label(actionError, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("dashboard.outputError")
-            }
-            if let note = DashboardOutputChoice.correctionNote(engine: engine, profiles: profiles) {
-                Label(note, systemImage: "info.circle").foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("dashboard.correctionNote")
-            }
+            .padding(DesignSpacing.l.pt)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .designSurface(.large)
+            .layoutProbe("playback.card")
         }
-        .padding(DesignSpacing.m.pt)
-        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("dashboard.playbackControls")
         .leaveOutputGroupDialog($leavingGroup, profiles: profiles, error: $actionError) {
             engine.transport.macOutputHold?.notePick($0)
@@ -186,106 +164,182 @@ struct ProductionPlaybackControlsRow: View {
         return (model.pickerRates, OutputRateChoiceModel.pickerLabel, model.pickerHelp)
     }
 
-    /// The rate picker with a visible "Rate" label styled like "Output" (owner, 12 Dec 2026).
-    private var rateLabelled: some View {
-        HStack(spacing: DesignSpacing.xs.pt) {
-            Text("Rate").font(DesignType.caption.font.weight(.semibold)).foregroundStyle(.secondary)
-                .fixedSize()
-            ratePicker
+    private var controls: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: DesignSpacing.l.pt) {
+                outputColumn
+                rateColumn
+                inputColumn
+                balanceColumn
+                monoColumn
+            }
+            VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
+                HStack(alignment: .top, spacing: DesignSpacing.l.pt) {
+                    outputColumn
+                    rateColumn
+                    inputColumn
+                }
+                HStack(alignment: .top, spacing: DesignSpacing.l.pt) {
+                    balanceColumn
+                    monoColumn
+                }
+            }
         }
     }
 
-    private var devices: some View {
-        VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
+    private func caption(_ text: String) -> some View {
+        Text(text).font(DesignType.caption.font.weight(.semibold)).foregroundStyle(.secondary).fixedSize()
+    }
+
+    /// A control under its label. The control area has one height, so labels and controls line up across the row.
+    private func column<Control: View>(
+        _ title: String, probe: String, @ViewBuilder control: () -> Control
+    ) -> some View {
+        VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
+            caption(title)
+            control().frame(height: Self.controlHeight)
+        }
+        .layoutProbe(probe)
+    }
+
+    private static let controlHeight: CGFloat = 24
+
+    private var outputColumn: some View {
+        column("Output", probe: "playback.output") { outputMenu }
+    }
+
+    private var rateColumn: some View {
+        column("Rate", probe: "playback.rate") { ratePicker }
+    }
+
+    private var inputColumn: some View {
+        column("Input", probe: "playback.input") {
+            DashboardInputLine(model: inputPath)
+                .disabled(engine.transport.outputSwitchInProgress)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("dashboard.input")
+    }
+
+    /// The output picker, with "Rescan devices" as the last item of its menu: an action, so it selects nothing.
+    private var outputMenu: some View {
+        let pickable = DashboardOutputChoice.isEnabled(engine: engine, playsGroup: playsGroup, followingMacOS: followingMacOS)
+        let rescannable = Self.canRescan(engine.lifecycleState)
+        let name = engine.outputDevices.first { $0.uid == engine.routeConfiguration.selectedOutputUID }?.name ?? "No Output"
+        return Menu {
+            Picker("Output device", selection: Binding(
+                get: { engine.routeConfiguration.selectedOutputUID },
+                set: { uid in chooseOutput(uid) }
+            )) {
+                Text("No Output").tag(String?.none)
+                ForEach(engine.outputDevices) { device in Text(device.name).tag(Optional(device.uid)) }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+            .disabled(!pickable)
+            Divider()
+            Button("Rescan devices") { actionError = Self.rescan(engine) }
+                .disabled(!rescannable)
+        } label: {
+            Text(name)
+        }
+        .fixedSize()
+        .disabled(!pickable && !rescannable)
+        .help(outputHelp)
+        .accessibilityLabel("Output device")
+        .accessibilityValue(name)
+        .accessibilityIdentifier("dashboard.output")
+    }
+
+    /// Rescanning is for an idle engine, for example after plugging in a DAC.
+    static func canRescan(_ state: AudioLifecycleState) -> Bool { state == .idle }
+
+    /// Rescans the output devices and returns the error to show, if any. It changes no selection.
+    static func rescan(_ engine: AudioIOEngine) -> String? {
+        do { _ = try engine.refreshOutputDevices(); return nil } catch { return error.localizedDescription }
+    }
+
+    private var balanceColumn: some View {
+        VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
             HStack(spacing: DesignSpacing.s.pt) {
-                Text("Output").font(DesignType.caption.font.weight(.semibold)).foregroundStyle(.secondary)
-                    .frame(width: 44, alignment: .leading)
-                Picker("Output device", selection: Binding(
-                    get: { engine.routeConfiguration.selectedOutputUID },
-                    set: { uid in chooseOutput(uid) }
-                )) {
-                    Text("No Output").tag(String?.none)
-                    ForEach(engine.outputDevices) { device in Text(device.name).tag(Optional(device.uid)) }
-                }
-                .labelsHidden()
-                .fixedSize()
-                .disabled(!DashboardOutputChoice.isEnabled(engine: engine, playsGroup: playsGroup, followingMacOS: followingMacOS))
-                .help(outputHelp)
-                Button { perform { try engine.refreshOutputDevices() } } label: {
-                    Label("Refresh outputs", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
-                }
-                .buttonStyle(.glass)
-                .help("Rescan for output devices, for example after plugging in a DAC")
-                .disabled(engine.lifecycleState != .idle)
-                rateLabelled
-            }
-            if let message = engine.transport.macOutputHold?.message {
-                // A set width, so it wraps instead of widening the column (AGENTS.md section 13).
-                Text(message).font(DesignType.caption.font).foregroundStyle(.red)
-                    .frame(width: 380, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("dashboard.holdMessage")
-            } else if let hold = engine.transport.macOutputHold, let note = hold.launchNote, !followingMacOS {
-                HStack(alignment: .top, spacing: DesignSpacing.s.pt) {
-                    Text(note).font(DesignType.caption.font).foregroundStyle(.secondary)
-                        .frame(width: 380, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Button("Dismiss") { hold.dismissLaunchNote() }
-                        .buttonStyle(.glass)
-                }
-                .accessibilityIdentifier("dashboard.launchNote")
-            }
-            HStack(alignment: .firstTextBaseline, spacing: DesignSpacing.s.pt) {
-                Text("Input").font(DesignType.caption.font.weight(.semibold)).foregroundStyle(.secondary)
-                    .frame(width: 44, alignment: .leading)
-                DashboardInputLine(model: inputPath)
-                    .disabled(engine.transport.outputSwitchInProgress)
+                caption("Balance")
                 Spacer(minLength: 0)
+                Text(ProductionDashboardView.balanceReadout(engine.playbackControlConfiguration.balance))
+                    .font(DesignType.caption.font.monospacedDigit()).foregroundStyle(.secondary)
+                    .fixedSize()
+                    .accessibilityIdentifier("dashboard.balanceReadout")
             }
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("dashboard.input")
-        }
-    }
-
-    private var balanceAndMono: some View {
-        // One line, like Output, Rate and Buffer: Balance, the slider with its offset readout below it, Mono (owner, 12 Dec 2026).
-        HStack(spacing: DesignSpacing.s.pt) {
-                Text("Balance").font(DesignType.caption.font.weight(.semibold)).foregroundStyle(.secondary)
-                Text("L").font(DesignType.caption.font.weight(.semibold)).foregroundStyle(.secondary)
+            HStack(spacing: DesignSpacing.s.pt) {
+                caption("L")
                 ProductionBalanceBar(balance: Binding(
                     get: { engine.playbackControlConfiguration.balance },
                     set: { value in perform { try engine.setChannelBalance(value) } }))
-                    .frame(minWidth: 140)
-                    // The offset reads under the bar, centered, only when off center (owner, 12 Dec 2026). An overlay, so the row keeps
-                    // its height and Balance stays level with Output; the space below is free because Input fills only the left column.
-                    .overlay(alignment: .bottom) {
-                        let readout = ProductionDashboardView.balanceRowReadout(engine.playbackControlConfiguration.balance)
-                        if !readout.isEmpty {
-                            Text(readout).font(DesignType.caption.font).monospacedDigit().foregroundStyle(.secondary)
-                                .fixedSize()
-                                .offset(y: 18)
-                                .accessibilityIdentifier("dashboard.balanceReadout")
-                        }
-                    }
                     .help("Balance: \(ProductionDashboardView.balanceReadout(engine.playbackControlConfiguration.balance)). Center is unity on both channels. Double-click to re-center.")
-                Text("R").font(DesignType.caption.font.weight(.semibold)).foregroundStyle(.secondary)
-                Toggle("Mono", isOn: Binding(
-                    get: { engine.playbackControlConfiguration.monoOutput },
-                    set: { on in perform { try engine.setMonoOutput(on) } }))
-                    .toggleStyle(.switch)
-                    .fixedSize()
-                    .help("Mono: play the sum of left and right on both speakers.")
-                    .accessibilityLabel("Mono")
-                    .accessibilityHint("Plays the sum of left and right on both speakers")
-                    .accessibilityIdentifier("dashboard.mono")
+                caption("R")
+            }
+            .frame(height: Self.controlHeight)
         }
+        .frame(minWidth: 220, idealWidth: 220, maxWidth: .infinity)
+        .layoutProbe("playback.balance")
+    }
+
+    private var monoColumn: some View {
+        column("Mono", probe: "playback.mono") {
+            Toggle("Mono", isOn: Binding(
+                get: { engine.playbackControlConfiguration.monoOutput },
+                set: { on in perform { try engine.setMonoOutput(on) } }))
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .fixedSize()
+                .help("Mono: play the sum of left and right on both speakers.")
+                .accessibilityLabel("Mono")
+                .accessibilityHint("Plays the sum of left and right on both speakers")
+                .accessibilityIdentifier("dashboard.mono")
+        }
+    }
+
+    /// Every message, full width below the controls, so none of them moves a control sideways.
+    @ViewBuilder private var messages: some View {
+        if let message = engine.transport.macOutputHold?.message {
+            Text(message).font(DesignType.caption.font).foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("dashboard.holdMessage")
+        } else if let hold = engine.transport.macOutputHold, let note = hold.launchNote, !followingMacOS {
+            HStack(alignment: .top, spacing: DesignSpacing.s.pt) {
+                Text(note).font(DesignType.caption.font).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Dismiss") { hold.dismissLaunchNote() }
+                    .buttonStyle(.glass)
+            }
+            .accessibilityIdentifier("dashboard.launchNote")
+        }
+        if FeatureFlags().isEnabled(.everyday) { rateNotices }
+        if let rateError = rateModel.message {
+            Label(rateError, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                .accessibilityIdentifier("dashboard.rateError")
+        }
+        if let actionError {
+            Label(actionError, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("dashboard.outputError")
+        }
+        if let note = DashboardOutputChoice.correctionNote(engine: engine, profiles: profiles) {
+            Label(note, systemImage: "info.circle").foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("dashboard.correctionNote")
+        }
+        DashboardInputLine(model: inputPath, part: .caption)
     }
 }
 
 /// The Input picker (E36 S10), observing the input path model by itself (E36 G57). Where the driver path is not offered
 /// it is the plain line naming the path.
 struct DashboardInputLine: View {
+    /// E38 S56: the control sits in the row, its caption below the row with the other messages.
+    enum Part { case picker, caption }
+
     @ObservedObject var model: AudioInputPathModel
+    var part = Part.picker
 
     /// The same `select` the switch in Settings used.
     var selection: Binding<AudioInputPath> {
@@ -294,27 +348,30 @@ struct DashboardInputLine: View {
 
     var body: some View {
         let _ = ViewBodyProbe.tick("inputLine.body")
+        switch part {
+        case .picker: picker
+        case .caption:
+            if model.offersDriverPath, let caption = model.dashboardInputCaption {
+                Text(caption).font(DesignType.caption.font).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("dashboard.inputCaption")
+            }
+        }
+    }
+
+    @ViewBuilder private var picker: some View {
         let line = model.dashboardInput
         if model.offersDriverPath {
-            VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
-                Picker("Input path", selection: selection) {
-                    Text(DashboardInputPresentation(driverInUse: false).text).tag(AudioInputPath.processTap)
-                    Text(model.driverChoiceTitle).tag(AudioInputPath.virtualDriver)
-                        .selectionDisabled(!model.canChooseDriver)
-                }
-                .labelsHidden()
-                .fixedSize()
-                .help(line.help)
-                .accessibilityLabel("Input path")
-                .accessibilityIdentifier("dashboard.inputPicker")
-                if let caption = model.dashboardInputCaption {
-                    // A set width, so a long reason wraps instead of widening the column (AGENTS.md section 13).
-                    Text(caption).font(DesignType.caption.font).foregroundStyle(.secondary)
-                        .frame(width: 320, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("dashboard.inputCaption")
-                }
+            Picker("Input path", selection: selection) {
+                Text(DashboardInputPresentation(driverInUse: false).text).tag(AudioInputPath.processTap)
+                Text(model.driverChoiceTitle).tag(AudioInputPath.virtualDriver)
+                    .selectionDisabled(!model.canChooseDriver)
             }
+            .labelsHidden()
+            .fixedSize()
+            .help(line.help)
+            .accessibilityLabel("Input path")
+            .accessibilityIdentifier("dashboard.inputPicker")
         } else {
             Text(line.text).foregroundStyle(.secondary)
                 .help(line.help)
