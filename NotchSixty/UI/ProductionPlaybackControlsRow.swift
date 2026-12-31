@@ -44,7 +44,7 @@ struct ProductionPlaybackControlsRow: View {
 
     private var outputHelp: String {
         if playsGroup {
-            return "The clock leader of the group of devices Notch Sixty plays to. Choosing a device outside the group leaves it."
+            return "Notch Sixty plays to a group of devices, named after its clock leader. Choosing a device outside the group leaves it."
         }
         return followingMacOS ? "Following macOS: change the output in System Settings."
             : "The output device Notch Sixty plays to; your Mac's sound output moves with it. While processing runs, "
@@ -226,7 +226,7 @@ struct ProductionPlaybackControlsRow: View {
     private var outputMenu: some View {
         let pickable = DashboardOutputChoice.isEnabled(engine: engine, playsGroup: playsGroup, followingMacOS: followingMacOS)
         let rescannable = Self.canRescan(engine.lifecycleState)
-        let name = engine.outputDevices.first { $0.uid == engine.routeConfiguration.selectedOutputUID }?.name ?? "No Output"
+        let name = engine.outputDisplayName ?? "No Output"
         return Menu {
             Picker("Output device", selection: Binding(
                 get: { engine.routeConfiguration.selectedOutputUID },

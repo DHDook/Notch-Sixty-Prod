@@ -690,6 +690,32 @@ final class E39SetupChangePagesTests: XCTestCase {
 
     // MARK: Choosing an output (G45, Q15)
 
+    func testTheDashboardNamesAGroupAfterItsClockLeaderAndStillFits() async throws {
+        try requireGraduated(.multiDAC)
+        let app = try await app(.pairGroup)
+        XCTAssertEqual(app.engine.outputDisplayName, "The dac Group")
+        XCTAssertEqual(app.engine.outputDevices.map(\.name), ["The dac", "The other", "The third"], "the menu lists devices")
+        defer { LayoutFrameProbe.frames = nil }
+        for width in [690, 1_280, 1_920] as [CGFloat] {
+            LayoutFrameProbe.frames = [:]
+            let page = HostedPage(
+                ProductionStatusDashboardView(
+                    engine: app.engine, profiles: app.profiles, navigation: ProductionNavigation(), failsafeMessage: nil,
+                    resume: ResumeProcessingCoordinator(), inputPath: .tapOnly()),
+                size: CGSize(width: width, height: 800))
+            page.settle()
+            let frames = LayoutFrameProbe.frames ?? [:]
+            let card = try XCTUnwrap(frames["playback.card"])
+            for name in ["output", "rate", "input", "balance", "mono"] {
+                let frame = try XCTUnwrap(frames["playback.\(name)"], name)
+                XCTAssertLessThanOrEqual(frame.maxX, card.maxX + 0.5, "\(name) at \(width)")
+            }
+        }
+        try app.profiles.leaveOutputGroup(playingOn: "third")
+        await finished(app)
+        XCTAssertEqual(app.engine.outputDisplayName, "The third")
+    }
+
     /// E36 S10: the protected order cannot leave a group, so while playing on the tap path the Dashboard refuses.
     func testTheDashboardRefusesToLeaveAPlayingGroupOnTheTapPath() async throws {
         try requireGraduated(.multiDAC)

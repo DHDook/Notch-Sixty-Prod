@@ -72,6 +72,11 @@ extension AudioIOEngine {
             selectedUID: routeConfiguration.selectedOutputUID)
     }
 
+    /// What the Dashboard calls the output: the device's name, or "<clock leader> Group" for a group.
+    var outputDisplayName: String? {
+        selectedOutputDevice.map { activeOutputGroup == nil ? $0.name : "\($0.name) Group" }
+    }
+
     /// G7: the device the transport references. nil means the selected output.
     var outputGroupReferenceUID: String? { activeOutputGroup?.leaderUID }
 
