@@ -11,7 +11,10 @@ final class SystemSetupRoutedTrimsTests: XCTestCase {
     private static let second = "e38-second-dac"
     private let flags = FeatureFlags()
 
-    override func tearDown() async throws { flags.resetOverrides() }
+    override func tearDown() async throws {
+        DriverPathForTests.release()
+        flags.resetOverrides()
+    }
 
     // MARK: Fixtures
 
@@ -145,6 +148,7 @@ final class SystemSetupRoutedTrimsTests: XCTestCase {
     // MARK: End to end, at every rate
 
     func testANudgeMovesBothDriversOfThatSpeakerOnlyAndKeepsItsProtectionAtEveryRate() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for rate in SignalPathFixtures.rates {
             let rig = try rig(rate: rate)
             defer { rig.engine.removeTestingNChannelSession(); rig.tearDown() }
@@ -201,6 +205,7 @@ final class SystemSetupRoutedTrimsTests: XCTestCase {
     // MARK: Cancel, Close and resume
 
     func testCancelAndClosePutTheDriversBackAndResumePlaysTheTrimsAgain() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for (playing, groups) in [(false, false), (true, false), (false, true), (true, true)] {
             flags.setEnabled(groups, for: .multiDAC)
             let rig = try rig()

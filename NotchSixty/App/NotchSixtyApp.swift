@@ -100,6 +100,7 @@ struct NotchSixtyApp: App {
         let navigation = ProductionNavigation()
         _product = StateObject(wrappedValue: controller)
         QuitVolumeWarning.engine = controller.audioEngine
+        QuitVolumeWarning.inputPath = controller.audioInputPath
         _navigation = StateObject(wrappedValue: navigation)
         // E16 S1: App Intents reach the app through this holder. The service reads `e16.automation` on every command.
         let service = controller.makeControlService()

@@ -1,0 +1,126 @@
+import Foundation
+
+// E36 S13 (design note 12): which outputs may only be played through the virtual audio driver.
+//
+// Capture (the process tap) mutes other apps only while this app's tap is being read, so when the app is not running
+// macOS plays full-range audio straight to its default output. Full-range speakers, with or without a subwoofer, take
+// that; a separately wired driver does not. The rule is by driver type, not by `crossoverDeviceUIDs` (which also counts
+// a full-range main high-passed for a subwoofer). Control plane only: nothing here runs on an audio callback.
+
+extension ActiveSpeakerFailsafe {
+    /// The devices of an enabled speaker routing that carry a separate driver: split speakers, single ways named tweeter,
+    /// midrange or woofer, and unnamed or only inferred drivers the app cannot tell are full range.
+    static func separateDriverUIDs(_ configuration: SpeakerRoutingConfiguration) -> Set<String> {
+        guard configuration.enabled else { return [] }
+        let handsOffToSubwoofer = configuration.speakers.contains { speaker in
+            speaker.ways.contains { way in
+                isSubwoofer(way, of: speaker)
+                    && way.lowPass.map { $0.cornerHz <= BassManagementConfiguration.frequencyRange.upperBound } == true
+            }
+        }
+        var uids = Set<String>()
+        for speaker in configuration.speakers {
+            let others = speaker.ways.filter { !isSubwoofer($0, of: speaker) }
+            // One old bus sent to two outputs converts to identical ways: copies of one band, not a split speaker.
+            let oneBand = others.dropFirst().allSatisfy { hasSameBand($0, others[0]) }
+            for way in others {
+                let fullRange: Bool
+                switch way.role {
+                case .fullRange where way.roleInferred != true:
+                    fullRange = true
+                case .fullRange:
+                    fullRange = oneBand && (isUnfiltered(way) || (handsOffToSubwoofer && isSubwooferHighPass(way)))
+                case nil:
+                    fullRange = others.count == 1 && isUnfiltered(way)
+                case .tweeter, .midrange, .woofer, .subwoofer:
+                    fullRange = false
+                }
+                if !fullRange { uids.insert(way.endpoint.deviceUID) }
+            }
+        }
+        return uids
+    }
+
+    /// The devices of the old stereo routing that carry a Bi-Amp or Tri-Amp band.
+    static func separateDriverUIDs(
+        legacy: MultiOutputRoutingConfiguration, mode: SpeakerCrossoverMode?
+    ) -> Set<String> {
+        guard legacy.enabled else { return [] }
+        return Set(legacy.routes.filter { route in
+            guard route.enabled else { return false }
+            switch route.bus {
+            case .leftLow, .rightLow, .leftMid, .rightMid, .leftHigh, .rightHigh: return mode != .mainsSub
+            case .leftFullRange, .rightFullRange, .subMono: return false
+            }
+        }.map(\.destination.deviceUID))
+    }
+
+    private static func isSubwoofer(_ way: RoutedWay, of speaker: RoutedSpeaker) -> Bool {
+        way.role == .subwoofer || (way.role == nil && speaker.source.kind == .sub)
+    }
+
+    private static func isCrossoverSection(_ section: RoutingEQSection) -> Bool { section.type == 3 || section.type == 4 }
+
+    private static func isUnfiltered(_ way: RoutedWay) -> Bool {
+        way.highPass == nil && way.lowPass == nil && way.importedFIR == nil && !way.eq.contains(where: isCrossoverSection)
+    }
+
+    /// Filtered only by a high-pass low enough to be a hand-over to a subwoofer.
+    private static func isSubwooferHighPass(_ way: RoutedWay) -> Bool {
+        guard way.lowPass == nil, way.importedFIR == nil, !way.eq.contains(where: { $0.type == 3 }),
+              let corner = way.effectiveHighPassHz else { return false }
+        return corner <= BassManagementConfiguration.frequencyRange.upperBound
+    }
+
+    private static func hasSameBand(_ first: RoutedWay, _ second: RoutedWay) -> Bool {
+        first.role == second.role && first.highPass == second.highPass && first.lowPass == second.lowPass
+            && first.importedFIR == second.importedFIR
+            && first.eq.filter(isCrossoverSection) == second.eq.filter(isCrossoverSection)
+    }
+}
+
+extension ActiveSpeakerFailsafe {
+    /// `found` plus every aggregate or virtual output: its members are not known here, so while separate drivers exist
+    /// it is never given the Mac's sound and is kept silent like their own DAC. The driver's device is not one of them.
+    static func includingOpaqueOutputs(_ found: Set<String>, outputs: [AudioOutputDevice]) -> Set<String> {
+        guard !found.isEmpty else { return found }
+        return found.union(outputs.filter {
+            ($0.transport == .aggregate || $0.transport == .virtual) && $0.uid != N60_VD_DEVICE_UID
+        }.map(\.uid))
+    }
+}
+
+/// E36 S13: playback is refused on the capture path because an output carries a separate driver. No saved crossover is
+/// changed; the user turns the driver on.
+struct SeparateDriversNeedDriverError: LocalizedError, CrossoverStartRefusal, Equatable {
+    var outputName: String
+    var driverInstalled: Bool
+
+    var errorDescription: String? {
+        "\(outputName) feeds separate speaker drivers, so it plays only through the Notch Sixty virtual audio driver."
+            + " Without it, macOS can play full-range audio straight to a tweeter when Notch Sixty is not running. "
+            + (driverInstalled
+                ? "Turn the virtual audio driver on to play."
+                : "The virtual audio driver is an optional add-on and is not installed.")
+    }
+}
+
+extension AudioIOEngine {
+    /// The outputs that feed separate drivers in the current settings.
+    var separateDriverOutputUIDs: Set<String> {
+        var uids = speakerRoutingConfiguration.map(ActiveSpeakerFailsafe.separateDriverUIDs) ?? []
+        if let legacy = multiOutputRoutingConfiguration {
+            uids.formUnion(ActiveSpeakerFailsafe.separateDriverUIDs(
+                legacy: legacy, mode: bassManagementConfiguration.physicalOutputMode))
+        }
+        return uids
+    }
+
+    /// Nil on the driver path, where the Mac's output is the virtual device and macOS cannot reach the drivers.
+    func separateDriversRefusal(uids: Set<String>) -> SeparateDriversNeedDriverError? {
+        guard !isOnDriverInputPath, let uid = uids.sorted().first else { return nil }
+        return SeparateDriversNeedDriverError(
+            outputName: outputDevices.first { $0.uid == uid }?.name ?? uid,
+            driverInstalled: transport.driverInstalled?() ?? false)
+    }
+}

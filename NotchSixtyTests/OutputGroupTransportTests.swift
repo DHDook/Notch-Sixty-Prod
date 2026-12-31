@@ -18,6 +18,7 @@ final class OutputGroupTransportTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        DriverPathForTests.release()
         flags.resetOverrides()
     }
 
@@ -192,6 +193,7 @@ final class OutputGroupTransportTests: XCTestCase {
 
     /// E39 S8: the lights are read on a timer by several pages, so their reads must not add drift samples.
     func testReadingTheHealthLightsAgainAtOnceAddsNoDriftSample() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.clockSync)
         final class Counting: DeviceClockSource {
             var reads = 0
@@ -223,6 +225,7 @@ final class OutputGroupTransportTests: XCTestCase {
     // MARK: Start (G5, G7)
 
     func testStartSetsTheCommonRateAndBufferOnEveryMemberAtEveryRate() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         for rate in Self.rates {
             let other = rate == 48_000 ? 96_000.0 : 48_000.0
@@ -242,6 +245,7 @@ final class OutputGroupTransportTests: XCTestCase {
     }
 
     func testNoCommonRateAboveTheLeaderPicksTheHighestCommonRate() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let low = [AudioSampleRateRange(minimum: 44_100, maximum: 96_000)]
         let rig = try makeRig(devices: [Self.device(10, "main", rate: 192_000), Self.device(11, "sat", rate: 96_000, ranges: low)])
@@ -254,6 +258,7 @@ final class OutputGroupTransportTests: XCTestCase {
     }
 
     func testTheLeaderNotTheSelectedOutputIsTheReferenceDevice() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         for rate in Self.rates {
             let rig = try makeRig(
@@ -269,6 +274,7 @@ final class OutputGroupTransportTests: XCTestCase {
     }
 
     func testNoCommonRateRefusesTheStartNamingTheDevices() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let a = [AudioSampleRateRange(minimum: 44_100, maximum: 44_100)]
         let b = [AudioSampleRateRange(minimum: 96_000, maximum: 96_000)]
@@ -281,6 +287,7 @@ final class OutputGroupTransportTests: XCTestCase {
     }
 
     func testAMemberThatRefusesTheRateRefusesTheStart() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let rig = try makeRig(devices: [Self.device(10, "main", rate: 96_000), Self.device(11, "sat", rate: 48_000)])
         rig.rateController.refuse = true
@@ -290,6 +297,7 @@ final class OutputGroupTransportTests: XCTestCase {
     }
 
     func testStartWithAMemberMissingRefusesNamingIt() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let rig = try makeRig(devices: [Self.device(10, "main", rate: 48_000)])
         XCTAssertThrowsError(try rig.engine.start())
         XCTAssertTrue((rig.engine.lastErrorDescription ?? "").contains("sat"))
@@ -299,6 +307,7 @@ final class OutputGroupTransportTests: XCTestCase {
     /// E40 S3: the rate listeners are off during a rebuild, so a second change made in that time sends nothing. It is found
     /// when they are back, on the leader or another member, and the rebuild settles at the leader's rate.
     func testARateChangeDuringARebuildIsActedOnAtEveryRate() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         for rate in Self.rates {
             for (uid, settled) in [("main", rate), ("sat", 32_000.0)] {
@@ -327,6 +336,7 @@ final class OutputGroupTransportTests: XCTestCase {
     // MARK: Unplug (decision 5)
 
     func testUnplugOfAnyMemberStopsTheWholeGroupAndRestartsOnlyWhenEveryUIDReturns() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         for unplugged in [["sat"], ["main"], ["third"], ["sat", "third"]] {
             let devices = [Self.device(10, "main", rate: 96_000), Self.device(11, "sat", rate: 96_000),
@@ -361,6 +371,7 @@ final class OutputGroupTransportTests: XCTestCase {
     }
 
     func testRecoveryNamesTheMemberItWaitsFor() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let rig = try makeRig(devices: [Self.device(10, "main", rate: 48_000), Self.device(11, "sat", rate: 48_000)])
         try rig.engine.start()
@@ -374,6 +385,7 @@ final class OutputGroupTransportTests: XCTestCase {
     // MARK: Member rate change (G5)
 
     func testAMemberRateChangeRestartsAtTheLeadersRateAtEveryRate() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         for rate in Self.rates {
             let changed = rate == 48_000 ? 96_000.0 : 48_000.0
@@ -391,6 +403,7 @@ final class OutputGroupTransportTests: XCTestCase {
     }
 
     func testALeaderRateChangeMovesTheMemberToTheNewCommonRate() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let rig = try makeRig(devices: [Self.device(10, "main", rate: 48_000), Self.device(11, "sat", rate: 48_000)])
         try rig.engine.start()
@@ -404,6 +417,7 @@ final class OutputGroupTransportTests: XCTestCase {
     }
 
     func testAMemberRateChangeWithNoCommonRateRefuses() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let rig = try makeRig(devices: [Self.device(10, "main", rate: 48_000), Self.device(11, "sat", rate: 48_000)])
         try rig.engine.start()
@@ -418,6 +432,7 @@ final class OutputGroupTransportTests: XCTestCase {
     // MARK: Sleep/wake and Stop/Start
 
     func testSleepStopsTheGroupAndWakeWaitsForEveryMember() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let devices = [Self.device(10, "main", rate: 96_000), Self.device(11, "sat", rate: 96_000)]
         let rig = try makeRig(devices: devices)
         try rig.engine.start()
@@ -441,6 +456,7 @@ final class OutputGroupTransportTests: XCTestCase {
     }
 
     func testStopStartRunsTheSameStartPathAtEveryRate() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         for rate in Self.rates {
             let rig = try makeRig(devices: [Self.device(10, "main", rate: rate), Self.device(11, "sat", rate: 48_000 == rate ? 96_000 : 48_000)])
@@ -461,6 +477,7 @@ final class OutputGroupTransportTests: XCTestCase {
     // MARK: Start offset check (E39 S6a)
 
     func testStartOffsetFirstStoresABaselineThenAMoveStopsTheGroup() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.clockSync)
         let rig = try makeRig(devices: [Self.device(10, "main", rate: 48_000), Self.device(11, "sat", rate: 48_000)])
         try rig.engine.start()
@@ -489,6 +506,7 @@ final class OutputGroupTransportTests: XCTestCase {
     // MARK: Member rates off the main actor (E39 S8, G14)
 
     func testMemberRatesAreSetOffTheMainThreadBeforeAStartAtEveryRate() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         for rate in Self.rates {
             let other = rate == 48_000 ? 96_000.0 : 48_000.0
@@ -520,6 +538,7 @@ final class OutputGroupTransportTests: XCTestCase {
     }
 
     func testARefusedMemberRateIsReportedByTheStartWithoutASecondWrite() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let rig = try makeRig(devices: [Self.device(10, "main", rate: 96_000), Self.device(11, "sat", rate: 48_000)])
         defer { finish(rig) }
@@ -532,6 +551,7 @@ final class OutputGroupTransportTests: XCTestCase {
     }
 
     func testAStartAfterAFailureAlsoSetsMemberRatesOffTheMainThread() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let rig = try makeRig(devices: [Self.device(10, "main", rate: 96_000), Self.device(11, "sat", rate: 48_000)])
         defer { finish(rig) }
@@ -547,6 +567,7 @@ final class OutputGroupTransportTests: XCTestCase {
     }
 
     func testARefusedMemberRateOnAStartAfterAFailureIsNotWrittenAgainOnTheMainThread() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let rig = try makeRig(devices: [Self.device(10, "main", rate: 96_000), Self.device(11, "sat", rate: 48_000)])
         defer { finish(rig) }
@@ -566,6 +587,7 @@ final class OutputGroupTransportTests: XCTestCase {
     }
 
     func testAStopWhileIdleForgetsARefusedMemberRate() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let rig = try makeRig(devices: [Self.device(10, "main", rate: 96_000), Self.device(11, "sat", rate: 48_000)])
         defer { finish(rig) }
@@ -581,6 +603,7 @@ final class OutputGroupTransportTests: XCTestCase {
     }
 
     func testASecondStartLeavesARefusalTheFirstHasNotRead() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let rig = try makeRig(devices: [Self.device(10, "main", rate: 96_000), Self.device(11, "sat", rate: 48_000)])
         defer { finish(rig) }
@@ -624,6 +647,7 @@ final class OutputGroupTransportTests: XCTestCase {
     /// The reason live Quiet Zone and MIMO are refused, read from the engine while the real group transport runs and
     /// while it is stopped. Devices on one clock domain are not refused.
     func testIndependentClocksRefuseTreatmentThroughTheRunningGroup() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         for rate in Self.rates {
             for domains in [(UInt32(0), UInt32(0)), (7, 8), (7, 7)] {
@@ -739,6 +763,7 @@ final class OutputGroupTransportTests: XCTestCase {
     }
 
     func testFlagOffKeepsE37KeepPlayingAndTheSelectedOutputAsReference() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         flags.setEnabled(false, for: .multiDAC)
         let rig = try makeRig(
             devices: [Self.device(10, "main", rate: 96_000), Self.device(11, "sat", rate: 48_000)], leader: "sat")

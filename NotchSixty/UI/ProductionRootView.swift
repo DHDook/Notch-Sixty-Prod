@@ -486,6 +486,7 @@ struct ProductionRootView: View {
                 .safeAreaInset(edge: .top, spacing: 0) {
                     VStack(spacing: 0) {
                         StoredCrossoverBanner(engine: engine, profiles: product.profiles)
+                        SeparateDriversBanner(engine: engine, profiles: product.profiles, model: product.audioInputPath)
                         failsafeBanner
                         DriverDelayNoteBanner(model: product.audioInputPath)
                     }
@@ -501,6 +502,7 @@ struct ProductionRootView: View {
         .outputHeadroomLinks(navigation)
         .environment(\.deviceOffsetStore, { [profiles = product.profiles] table in profiles.storeDeviceOffsets(table) })
         .environment(\.speaker3DCalibration, product.multichannelCalibration)
+        .environment(\.audioInputPath, product.audioInputPath)
         .task {
             // E9 S8 (G28): a Core Audio listener keeps the default output current; the read runs off the main thread.
             defaultOutput.start()

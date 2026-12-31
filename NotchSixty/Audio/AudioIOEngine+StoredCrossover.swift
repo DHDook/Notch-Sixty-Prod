@@ -64,10 +64,12 @@ extension AudioIOEngine {
         try requireStoredCrossoverForStart()
     }
 
-    /// Refuses audible playback while the stored crossover is missing. A silent processing-off session is exempt: it
-    /// renders zeros and its tap keeps other apps off the same speakers. Resuming it checks again.
+    /// Refuses audible playback while the stored crossover is missing, and on the capture path to separate drivers
+    /// (E36 S13). A silent processing-off session is exempt: it renders zeros and its tap keeps other apps off the same
+    /// speakers. Resuming it checks again.
     func requireStoredCrossoverForStart() throws {
-        guard let error = transport.storedCrossoverBlock?() else { return }
+        let block: (any LocalizedError)? = transport.storedCrossoverBlock?()
+        guard let error = block ?? separateDriversRefusal(uids: separateDriverOutputUIDs) else { return }
         setLastError(error.localizedDescription)
         throw error
     }

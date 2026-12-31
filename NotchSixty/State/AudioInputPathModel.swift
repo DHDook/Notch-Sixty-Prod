@@ -103,6 +103,10 @@ final class AudioInputPathModel: ObservableObject {
     /// Set while the driver path is chosen but the driver is missing, stale or refused; never a silent tap fallback.
     @Published private(set) var waitingMessage: String?
     let coordinator: DriverInputCoordinator?
+    /// E36 S13: asked before the driver is turned off with no safe Mac output. Tests replace it.
+    var confirmDriverOff: (_ message: String) -> Bool = { message in
+        DesignDialogs.confirm(title: "Turn the driver off?", message: message, buttons: ["Turn Off", "Cancel"]) == 0
+    }
     /// E36 S3b: the engine half of the switch; the product controller attaches the engine once it exists.
     var engineSwitcher: DriverEngineSwitcher?
     /// E36 S8: told after every switch and poll, so the processing-off coordinator follows the input path.
@@ -260,6 +264,7 @@ final class AudioInputPathModel: ObservableObject {
     func select(_ path: AudioInputPath) {
         if path == .virtualDriver, !status.isUsable { return }
         guard path != selectedPath else { return }
+        if path == .processTap, let warning = coordinator?.noSafeOutputWarning, !confirmDriverOff(warning) { return }
         launchChoiceSettled = true  // the user's own choice stands over the remembered one
         if let coordinator {
             selectedPath = coordinator.switchTo(path)

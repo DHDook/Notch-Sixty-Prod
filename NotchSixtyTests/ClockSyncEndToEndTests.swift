@@ -22,6 +22,7 @@ final class ClockSyncEndToEndTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        DriverPathForTests.release()
         flags.resetOverrides()
     }
 
@@ -139,6 +140,7 @@ final class ClockSyncEndToEndTests: XCTestCase {
     // MARK: End to end at the eight rates
 
     func testRoutingLockOffsetCompensationAndBypassThroughProductionWiringAtEveryRate() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.clockSync)
         try requireGraduated(.clockSync)
         for rate in Self.rates {
@@ -285,6 +287,7 @@ final class ClockSyncEndToEndTests: XCTestCase {
     /// while held, and Start resumes the same session with no relock. The offset probe is off while held (the master
     /// IOProc skips it once the hold is latched): a measurement ends the hold first (`takeDeviceFromProcessingOffHold`).
     func testProcessingOffHoldKeepsTheSatelliteLockAndTheDriftAlarmThroughProductionWiring() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.clockSync)
         let run = try Self.start(rate: 48_000)
         defer { run.engine.removeTestingNChannelSession() }
@@ -359,6 +362,7 @@ final class ClockSyncEndToEndTests: XCTestCase {
     /// comes from the debug factory on a fake driver, and the test does not call `observeSatelliteChanges`. Deleting the
     /// call in `buildRoutedTransport` leaves the callback nil and the graph unaligned.
     func testRoutedStartWiresTheSatelliteCallbackAtEveryRate() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.clockSync)
         try requireGraduated(.clockSync)
         for rate in Self.rates {
@@ -448,6 +452,7 @@ final class ClockSyncEndToEndTests: XCTestCase {
     // MARK: G23: the aggregate offset through the engine
 
     func testAggregateOffsetThroughTheEngineRefusesBadCablesStopsPlaybackAndStoresTheRecord() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.clockSync)
         try requireGraduated(.clockSync)
         let rate = 48_000.0

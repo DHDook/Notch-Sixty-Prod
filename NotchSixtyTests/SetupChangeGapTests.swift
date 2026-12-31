@@ -18,6 +18,7 @@ final class SetupChangeGapTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        DriverPathForTests.release()
         for engine in engines {
             engine.transport.setupWriteObserverForTesting = nil
             engine.transport.setupChangeRunning = false
@@ -270,6 +271,7 @@ final class SetupChangeGapTests: XCTestCase {
     /// The old settings feed no crossover, so nothing is muted at the teardown; what the new ones feed is muted before the
     /// restart is asked for.
     func testARestartMutesWhatOnlyTheNewSettingsFeed() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         flags.setEnabled(false, for: .multiDAC)
         let passive = try XCTUnwrap(SpeakerRoutingTemplate.mainsPlusSub.build(
             mains: [.init(lane: 0, name: "Left", endpoints: [Self.ep("dac", 0)]),
@@ -329,6 +331,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// G94: the reason a start failed does not replace the note that a device could not be muted.
     func testAFailedStartKeepsTheNoteThatADeviceCouldNotBeMuted() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for noteShownByTheTeardown in [false, true] {
             let volume = Volume()
             if !noteShownByTheTeardown {
@@ -364,6 +367,7 @@ final class SetupChangeGapTests: XCTestCase {
     // MARK: G61, the gap between two sessions
 
     func testADeviceFedByACrossoverIsMutedFromTheOldSessionToTheNextOne() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for hasMute in [true, false] {
             let app = try playingActive()
             app.volume.hasMute = hasMute
@@ -388,6 +392,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// G94: a device that cannot be muted stays as it is, and the end of the gap says so.
     func testADeviceThatCannotBeMutedIsNamedAfterTheGap() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let volume = Volume()
         volume.hasMute = false
         volume.loudest = [70: 0.9]  // different channel levels: the level is left alone as well
@@ -401,6 +406,7 @@ final class SetupChangeGapTests: XCTestCase {
     }
 
     func testTheGapEndsWhenTheChangeGivesUpOrTheUserStops() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for kind in ["one failed start", "two failed starts", "Stop"] {
             let app = try playingActive()
             installStart(app, failing: kind == "one failed start" ? 1 : kind == "Stop" ? 0 : 2) {
@@ -417,6 +423,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// The product's own restart, when the start fails after it built its session: the teardown is part of the same gap.
     func testARestartThatFailsAfterItsSessionWasBuiltUnmutesTheDevice() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try launch()
         let suite = testSuiteName("SetupChangeGapTests-\(UUID().uuidString)")
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
@@ -440,6 +447,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// A change made while stopped does not end the mute that an earlier change's restart still needs.
     func testAChangeThatStopsNothingLeavesAnotherChangesGap() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try playingActive()
         let one = try XCTUnwrap(app.profiles.selectedSystemProfileID)
         app.engine.stop()
@@ -460,6 +468,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// With every flag off too: a system switch needs no group.
     func testASystemSwitchMutesTheGapWithTheFlagOff() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         flags.setEnabled(false, for: .multiDAC)
         for restarts in [true, false] {
             let app = try playingActive()
@@ -483,6 +492,7 @@ final class SetupChangeGapTests: XCTestCase {
     }
 
     func testARebuildMutesTheGapAndAStopEndsIt() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try playingActive()
         app.engine.tearDownTransport(fadeOut: true, cause: .reconfiguration)
         XCTAssertTrue(app.volume.isSilent(70))
@@ -496,6 +506,7 @@ final class SetupChangeGapTests: XCTestCase {
     /// G94: every successful build notes what it feeds through a crossover, so a later change still mutes that device
     /// when the new settings no longer name it.
     func testARebuildNotesTheCrossoverDevicesForTheNextTeardownAtEveryRate() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try playingActive()
         for rate in [44_100.0, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000] {
             app.engine.recovery.crossoverGap.built = []
@@ -508,6 +519,7 @@ final class SetupChangeGapTests: XCTestCase {
     }
 
     func testTheUsersOwnMuteAndVolumeSurviveTheGap() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let muted = try playingActive()
         muted.volume.muted = [70]
@@ -530,6 +542,7 @@ final class SetupChangeGapTests: XCTestCase {
     }
 
     func testUnequalChannelsWithoutAMuteControlAreLeftAlone() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try playingActive()
         app.volume.hasMute = false
         app.volume.levels[70] = 0.4
@@ -541,6 +554,7 @@ final class SetupChangeGapTests: XCTestCase {
     }
 
     func testAForgottenGapEndsAtItsLimitAndQuitEndsItToo() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try playingActive()
         app.engine.tearDownTransport(fadeOut: true, cause: .reconfiguration)
         let gap = app.engine.recovery.crossoverGap.generation
@@ -561,6 +575,7 @@ final class SetupChangeGapTests: XCTestCase {
     }
 
     func testARefusedUnmuteIsReportedAndTriedAgain() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try playingActive()
         app.volume.refusesUnmute = true
         installStart(app)
@@ -575,6 +590,7 @@ final class SetupChangeGapTests: XCTestCase {
     /// G101: a device that refused to be put back keeps its record. Unmuted outside the app since, it is muted in the next
     /// gap like any other, and gets the level it had then.
     func testADeviceUnmutedOutsideTheAppIsMutedInTheNextGap() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for hasMute in [true, false] {
             let app = try playingActive()
             app.volume.hasMute = hasMute
@@ -604,6 +620,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// Core Audio may apply a write after the call has returned: the read back then shows the old value.
     func testAMuteThatTheDeviceShowsLateIsStillPutBack() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for hasMute in [true, false] {
             let app = try playingActive()
             app.volume.hasMute = hasMute
@@ -661,6 +678,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// E30 G24: a refused restart in the gap. The louder volume of the new system never reaches the crossover-fed device.
     func testARefusedRestartInTheGapNeverPlaysTheRestoredLouderVolume() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for hasMute in [true, false] {
             for late in [false, true] {
                 let what = "mute control \(hasMute), late \(late)"
@@ -687,6 +705,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// The same when the device already had the louder volume as the gap began: it is lowered before it is unmuted.
     func testADeviceMutedAtTheLouderVolumeIsLoweredBeforeItIsUnmuted() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for hasMute in [true, false] {
             let (app, louder) = try playingQuietly(hasMute: hasMute)
             XCTAssertEqual(app.profiles.selectSystemProfile(louder), .applied)
@@ -706,6 +725,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// Applying a plug-in rack that cannot be swapped live restarts the engine.
     func testAPlugInRackRestartMutesTheGapAndGivesTheDeviceBack() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for fails in [false, true] {
             let app = try playingActive()
             let build = try XCTUnwrap(app.engine.transport.routedSessionFactoryForTesting)
@@ -732,6 +752,7 @@ final class SetupChangeGapTests: XCTestCase {
     }
 
     func testTheLimitWaitsForARestartThatOwnsItsGapAndAnOlderRestartLeavesANewerGap() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try playingActive()
         app.engine.stopForSetupChange(cause: .stop)
         let first = app.engine.recovery.crossoverGap.generation
@@ -788,6 +809,7 @@ final class SetupChangeGapTests: XCTestCase {
     /// G56, through the product's own restart: a tone or a sweep that comes before the start is refused, stops nothing, and
     /// the start still happens. With the flag off too: a switch restarts playback on one device as well.
     func testEveryToolIsRefusedWhilePlaybackIsAboutToStartAgain() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for multiDAC in [true, false] {
             flags.setEnabled(multiDAC, for: .multiDAC)
             let app = try launch()
@@ -864,6 +886,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// G54: a group is built on its leader, across all its devices; a headphone profile over any of their crossovers is refused.
     func testAHeadphoneProfileIsRefusedOverTheCrossoverOfAnyDeviceOfAGroup() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let app = try launch()
         app.engine.setOutputGroup(Self.group(["dac", "other"]))
@@ -887,6 +910,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// G79, flag off: a snapshot restore is one change, and one that fails at any write leaves the earlier setup.
     func testASnapshotRestoreIsWholeWithTheFlagOff() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         flags.setEnabled(false, for: .multiDAC)
         let app = try playingActive()
         let snapshots = ConfigurationSnapshotService(
@@ -936,6 +960,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// G70, flag off, through the product's own restart: Stop while the start prepares is final.
     func testAStopDuringTheRestartIsFinalWithTheFlagOff() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         flags.setEnabled(false, for: .multiDAC)
         let app = try launch()
         let suite = testSuiteName("SetupChangeGapTests-\(UUID().uuidString)")
@@ -959,6 +984,7 @@ final class SetupChangeGapTests: XCTestCase {
     // MARK: G62, deleting a Playback System
 
     func testDeletingTheSelectedSystemAppliesTheNextOneFirst() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try launch()
         let kept = try XCTUnwrap(app.profiles.selectedSystemProfileID)
         try app.profiles.replaceSelectedSystemSpeakerRouting(Self.active)
@@ -984,6 +1010,7 @@ final class SetupChangeGapTests: XCTestCase {
     /// G62, second half: after a calibrated group's system is deleted, the next one has nothing of it, and a calibration
     /// made then is stored without the deleted system's group.
     func testACalibrationAfterDeletingAGroupsSystemHoldsNothingOfIt() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         for nextIsGroup in [false, true] {
             for playing in [false, true] {
@@ -1343,6 +1370,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// What a page stores while playback starts again, and no setup change writes, survives the undo of a failed start.
     func testAnEditDuringARestartThatFailsIsKept() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try playingActive()
         func editMeanwhile() {
             app.profiles.setSelectedSystemCorrectionStrength(0.25)
@@ -1359,6 +1387,7 @@ final class SetupChangeGapTests: XCTestCase {
     }
 
     func testAGroupWithOtherSettingsStopsFirst() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let app = try playingActive()
         installStart(app)
@@ -1376,6 +1405,7 @@ final class SetupChangeGapTests: XCTestCase {
     }
 
     func testPartsThatCouldNotBePutBackRefuseEveryStartUntilTheSystemIsLoadedOrTheUserAccepts() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for accepts in [false, true] {
             let app = try playingActive()
             installStart(app)
@@ -1420,6 +1450,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// The signal Follow macOS output waits for comes once per change, after the change has ended.
     func testTheEndOfASetupChangeIsAnnouncedOnce() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try playingActive()
         var ended = 0
         app.engine.transport.setupChangeEnded = {
@@ -1435,6 +1466,7 @@ final class SetupChangeGapTests: XCTestCase {
     }
 
     func testAChangeWhilePlaybackWaitsForADeviceOrAnotherApp() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         // Held by another app: the change is made and playback goes on waiting, on the new setup.
         let held = try launch()
         try held.profiles.replaceSelectedSystemSpeakerRouting(Self.active)
@@ -1544,6 +1576,7 @@ final class SetupChangeGapTests: XCTestCase {
     }
 
     func testTheRecordIsOnDiskBeforeTheDeviceIsTouchedAndGoneOnceItIsBack() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for hasMute in [true, false] {
             let hardware = Volume()
             hardware.hasMute = hasMute
@@ -1565,6 +1598,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// Nothing here depends on a flag: the mute is live for everyone.
     func testTheNextLaunchPutsBackWhatACrashInTheGapLeft() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         for flag in [true, false] {
             for hasMute in [true, false] {
@@ -1590,6 +1624,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// G61 holds at launch too: the mute comes off only when the new session runs.
     func testALaunchStraightIntoProcessingKeepsTheTweeterMutedUntilItRuns() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let hardware = try await crash()
         let app = try launch(on: hardware, recordsMutes: true)
         var states: [AudioLifecycleState] = []
@@ -1611,6 +1646,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// After a crash the product opens in Safe Launch: nothing plays until the user chooses, so the mute waits too.
     func testSafeLaunchKeepsTheMuteUntilTheUserHasChosen() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for silentAfterwards in [false, true] {
             if silentAfterwards { try requireGraduated(.silenceWhenOff) }
             let hardware = try await crash()
@@ -1647,6 +1683,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// The main window's tasks run again whenever it is opened: they must not touch a later change's gap.
     func testOpeningTheWindowAgainLeavesALaterChangesGapAlone() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let hardware = try await crash()
         // A second record, for a device that is away, stays pending through all of this.
         SetupMuteRecordStore(url: muteRecords).set(.init(restore: .init(
@@ -1678,6 +1715,7 @@ final class SetupChangeGapTests: XCTestCase {
     }
 
     func testAMuteTheUserSetsWhileSafeLaunchWaitsIsLeftAlone() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for hasMute in [true, false] {
             let hardware = try await crash(hasMute: hasMute)
             let app = try launch(on: hardware, recordsMutes: true)
@@ -1695,6 +1733,7 @@ final class SetupChangeGapTests: XCTestCase {
     }
 
     func testTheMessageAboutAMutedDeviceEndsWithTheMute() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let hardware = try await crash()
         hardware.levels[70] = 0.9
         try? FileManager.default.removeItem(at: store)
@@ -1711,6 +1750,7 @@ final class SetupChangeGapTests: XCTestCase {
     }
 
     func testQuittingInSafeLaunchPutsTheDeviceBack() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let hardware = try await crash()
         let app = try launch(on: hardware, recordsMutes: true)
         app.engine.recovery.mutesWaitForSafeLaunch = true
@@ -1721,6 +1761,7 @@ final class SetupChangeGapTests: XCTestCase {
     }
 
     func testADeviceThatIsAwayAtLaunchIsPutBackWhenItReturns() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for selected in ["dac", "other", nil] {
             let hardware = try await crash()
             let app = try launch(devices: ["dac", "other", "third"].filter { $0 != "dac" }, on: hardware, recordsMutes: true)
@@ -1759,6 +1800,7 @@ final class SetupChangeGapTests: XCTestCase {
     }
 
     func testASecondCrashDuringRecoveryIsRecoveredByTheNextLaunch() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let hardware = try await crash()
         let second = try launch(on: hardware, recordsMutes: true)
         second.engine.prepareForUse()
@@ -1785,6 +1827,7 @@ final class SetupChangeGapTests: XCTestCase {
     }
 
     func testAChangeTheUserMadeAfterTheCrashIsLeftAlone() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         typealias Case = (name: String, hasMute: Bool, change: (Volume) -> Void, told: Bool)
         let cases: [Case] = [
             ("unmuted", true, { $0.muted = [] }, false),
@@ -1809,6 +1852,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// A choice made in the app during the gap is part of the record, but nothing comes back louder than it was.
     func testAChoiceMadeInTheAppDuringTheGapComesBackOnlyWhereItIsQuieter() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         for (hasMute, grouped) in [(true, false), (false, false), (true, true), (false, true)] {
             // With the flag off the group is ignored and the device's own volume is the app's, as before E39 G145.
@@ -1852,6 +1896,7 @@ final class SetupChangeGapTests: XCTestCase {
     }
 
     func testACrashWhileTheDeviceWasPutBackNeverUndoesTheUsersMute() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         // Put back, but the record was not removed yet: nothing to do.
         let restored = try await crash(.afterTheRestore)
         let app = try launch(on: restored, recordsMutes: true)
@@ -1910,6 +1955,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// A record from disk is not acted on while another app has the device.
     func testTheRecoveryWaitsForAnotherAppsHold() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let hardware = try await crash()
         let app = try launch(on: hardware, recordsMutes: true)
         app.monitor.owner = 1  // launchd: alive, and not this app
@@ -1982,6 +2028,7 @@ final class SetupChangeGapTests: XCTestCase {
     }
 
     func testASystemSwitchOnARunningGroupStoresAndPlaysItsCalibration() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         for hasMute in [true, false] {
             try? FileManager.default.removeItem(at: store)
@@ -2044,6 +2091,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// Two systems on the same group and crossovers differ only in their calibration.
     func testASwitchBetweenTwoCalibrationsOfARunningGroupKeepsEachOne() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         try? FileManager.default.removeItem(at: store)
         let app = try launch(recordsMutes: true)
@@ -2087,6 +2135,7 @@ final class SetupChangeGapTests: XCTestCase {
     /// A calibration is refused while a setup change on the running group starts playback again; a crash in that gap leaves
     /// a record of both members, and the next launch puts both back.
     func testACalibrationIsRefusedAndACrashIsRepairedWhileARunningGroupChanges() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         try? FileManager.default.removeItem(at: store)
         let hardware = Volume()
@@ -2157,6 +2206,7 @@ final class SetupChangeGapTests: XCTestCase {
     }
 
     func testADashboardRateChangeMutesTheCrossoverOutputUntilTheNewRatePlaysAtEveryRate() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let hardware = Volume()
         hardware.levels[70] = 0.4
         let app = try playingActive(on: hardware, recordsMutes: true)
@@ -2183,6 +2233,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// E30 G35: the setup change has playback stopped and planned for the old rate, so it goes on as if nothing was chosen.
     func testADashboardRateChosenDuringASetupChangeIsRefusedAndTheChangeGoesOn() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let hardware = Volume()
         hardware.levels[70] = 0.4
         let app = try playingActive(on: hardware, recordsMutes: true)
@@ -2257,6 +2308,7 @@ final class SetupChangeGapTests: XCTestCase {
     }
 
     func testLosingADeviceOfAGroupMutesTheOthersThatNeedTheirCrossoverUntilItIsBack() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         for hasMute in [true, false] {
             let hardware = Volume()
@@ -2289,6 +2341,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// Every other way out of the wait gives the device its sound back.
     func testAGroupsMuteEndsWithStopQuitAFailureAndAnotherSetup() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         for way in ["Stop", "Quit", "failure", "another setup"] {
             let app = try await playingGroup(recordsMutes: true)
@@ -2323,6 +2376,7 @@ final class SetupChangeGapTests: XCTestCase {
     }
 
     func testTheNextLaunchPutsBackADeviceMutedForALostGroupMember() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let hardware = Volume()
         hardware.levels[70] = 0.4
@@ -2341,6 +2395,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// Two devices go; the one that comes back first waits muted, and a second loss of a device does the same.
     func testADeviceThatReturnsWhileAnotherIsAwayIsMutedToo() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let app = try await playingGroup()
         let tweeters = lose("other", app), idle = lose("third", app)
@@ -2361,6 +2416,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// The user's own unmute stays, and a device that cannot be muted is named: both with the warning.
     func testADeviceThatPlaysDuringTheWaitIsNamed() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let app = try await playingGroup()
         lose("third", app)
@@ -2386,6 +2442,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// A device lost during sleep, and one whose crossover is edited away while the group waits.
     func testADeviceLostDuringSleepMutesTheOthersAfterTheWake() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let app = try await playingGroup()
         app.monitor.onWillSleep?()
@@ -2401,6 +2458,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// One device without a group: its loss mutes nothing, as before.
     func testLosingTheOnlyDeviceMutesNothing() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try playingActive()
         lose("dac", app)
         XCTAssertEqual(app.engine.lifecycleState, .recoveringOutput)
@@ -2460,6 +2518,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// A change that is undone leaves the reference of before, in the file as well.
     func testAChangeThatIsUndoneLeavesTheStoredReference() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for failing in ["the start", "the file"] {
             let app = try playingActive(Self.corners(4_000))
             try app.profiles.replaceSelectedSystemSpeakerRouting(Self.corners(2_500))
@@ -2567,6 +2626,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// The editor of a group makes one checked change; its confirmation covers the low-pass there too.
     func testRemovingALowPassInAGroupAsksAndTheAnswerIsOneChange() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let app = try await playingGroup()
         installStart(app)
@@ -2591,6 +2651,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// E39 S8 (G118): with every output here and only the programme source gone, the crossover outputs are muted too.
     func testAGroupWaitingOnlyForItsProgramSourceMutesTheOutputsThatNeedTheirCrossover() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let hardware = Volume()
         hardware.levels = [70: 0.4, 71: 0.6, 72: 0.5]
@@ -2745,6 +2806,7 @@ final class SetupChangeGapTests: XCTestCase {
 
     /// A setup change asks too, one answer covers it, and a change that fails leaves the reference of before.
     func testACommittedChangeAsksAboutARaisedLowPassAndAFailedOneKeepsTheReference() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try playingActive(Self.active)
         let before = app.profiles.selectedSystemProfile?.highPassReferences
         let change = Self.change {

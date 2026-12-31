@@ -38,6 +38,20 @@ struct InputSwitchHooks {
     var playbackFailed: () -> Bool = { false }
     /// A plain message for the main window and menu panel.
     var announce: (String) -> Void = { _ in }
+    /// E36 S13: a restart that was refused is not tried again; processing stays stopped.
+    var dropOwedRestart: () -> Void = {}
+}
+
+/// E36 S13 (note 14): what separate drivers change about giving the driver up. With no `uids` every rule is the full-range
+/// one (27 and 28 Dec 2026).
+struct SeparateDriverHooks {
+    /// Outputs that feed separate drivers, in the engine or stored with the selected Playback System.
+    var uids: () -> Set<String> = { [] }
+    /// Outputs that carry any crossover; none of them is chosen for the Mac in place of an unsafe one.
+    var crossoverUIDs: () -> Set<String> = { [] }
+    var outputs: () -> [AudioOutputDevice] = { [] }
+    /// Silences the Mac with the holding tap while its output feeds separate drivers.
+    var holdMac: () -> Void = {}
 }
 
 @MainActor
@@ -69,6 +83,11 @@ final class DriverInputCoordinator {
     /// read it back.
     private var recoveredOutput: String?
     private let choice: any DriverChoiceStoring
+    var separateDrivers = SeparateDriverHooks()
+    /// E36 S13: the driver was given up and no safe Mac output has been read since.
+    private var guardsMac = false
+    static let noSafeOutputMessage = "No other connected output is safe for your speakers, so macOS will choose one itself "
+        + "and could play full-range audio to a tweeter. Turn the amplifier down or off first."
 
     private let driver: DriverStatusModel
     private let output: any SystemOutputControlling
@@ -127,7 +146,16 @@ final class DriverInputCoordinator {
     func declineRemembered(_ reason: String) {
         // A tap session still owed keeps the output where it is: giving it back now would play unmuted.
         guard !tapStartPending else { return }
-        turnOff("The virtual audio driver is not in use, so Notch Sixty is on the normal capture path. \(reason) Your choice is kept for the next launch.")
+        let now = separateDrivers.uids().isEmpty ? "Notch Sixty is on the normal capture path."
+            : "processing is stopped: separate speaker drivers play only through the driver."
+        turnOff("The virtual audio driver is not in use, so \(now) \(reason) Your choice is kept for the next launch.")
+    }
+
+    /// Safe Launch leaves the remembered driver alone, so a Mac already on separate drivers is kept silent (note 14).
+    func guardAfterSafeLaunch() {
+        guard remembersDriver, path == .processTap else { return }
+        guardsMac = true
+        guardMac()
     }
 
     /// The switch. Returns the path now in effect (`.virtualDriver` while waiting for the driver: the choice stands).
@@ -148,7 +176,9 @@ final class DriverInputCoordinator {
             engageDriver()
         case .processTap:
             choice.listensThroughDriver = false
+            guardsMac = true
             releaseDriver()
+            guardMac()
         }
         return path
     }
@@ -158,6 +188,7 @@ final class DriverInputCoordinator {
     func reconcile() {
         guard path == .virtualDriver else {
             if tapStartPending { retryTapStart() }
+            guardMac()
             return
         }
         if turnOffIfLost() { return }
@@ -187,6 +218,7 @@ final class DriverInputCoordinator {
     func defaultOutputChanged() {
         guard path == .virtualDriver else {
             if tapStartPending, outputMovedOffVirtualDevice() { releaseOutput() }
+            guardMac()
             return
         }
         if turnOffIfLost() { return }
@@ -235,12 +267,31 @@ final class DriverInputCoordinator {
         // A notification still queued must not start a tap session during Quit.
         path = .processTap
         tapStartPending = false
+        // Note 14: a Mac kept silent on separate drivers goes to a safe output before the hold is released.
+        let separate = separateDrivers.uids()
+        var movedTo: String?
+        if guardsMac, let current = output.defaultOutputUID(), separate.contains(current),
+           let safe = safeOutput(avoiding: separate), output.setDefaultOutput(uid: safe) {
+            movedTo = safe
+            waitForQuitMove(to: safe)
+        }
+        guardsMac = false
         // Read before the restore: macOS may announce the new output later (G49).
         let current = output.defaultOutputUID()
-        let handedBack = current == nil || current == virtualDeviceUID ? store.previousOutputUID : current
+        // Our own move is recorded as asked: macOS may still read back the old output.
+        let handedBack = movedTo ?? (current == nil || current == virtualDeviceUID ? restoreTarget() : current)
         releaseOutput()
         choice.handedBackOutputUID = choice.listensThroughDriver
             ? handedBack.flatMap { $0 != virtualDeviceUID && output.isDevicePresent(uid: $0) ? $0 : nil } : nil
+    }
+
+    /// The holding tap closes right after this, so wait, within a bound, until macOS reads the new output back and apps
+    /// have had `MacOutputHold.Timing.appsFollow` to re-route. Blocking is right here: the app is quitting.
+    private func waitForQuitMove(to uid: String) {
+        let timing = MacOutputHold.Timing()
+        let deadline = ContinuousClock.now + .seconds(1)
+        while output.defaultOutputUID() != uid, ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.005) }
+        Thread.sleep(forTimeInterval: timing.appsFollow / .seconds(1))
     }
 
     /// First launch after a crash: gives the output back if the crashed run left the virtual device as the default. Runs
@@ -291,6 +342,7 @@ final class DriverInputCoordinator {
             }
         }
         recoveredOutput = nil
+        guardsMac = false
         holdsOutput = false
         unconfirmedReads = 0
         confirmOutput()
@@ -298,7 +350,7 @@ final class DriverInputCoordinator {
         // output. macOS may announce that later: the listener (or the poll) comes back here, with the lease kept.
         if onTapSession, !holdsOutput {
             pollsAwaitingTakeover = 0
-            enterWaiting(message: "Waiting for macOS to switch the output to the virtual device. Until then audio keeps using the default capture path.")
+            enterWaiting(message: "Waiting for macOS to switch the output to the virtual device. " + untilThen)
             return
         }
         if onTapSession {
@@ -336,6 +388,13 @@ final class DriverInputCoordinator {
     private func startTapSession() {
         hooks.applySource(.processTap)
         if let failure = hooks.applyFailure() {
+            // E36 S13: separate drivers never go on to play on capture, so nothing is owed and the output goes back.
+            if !separateDrivers.uids().isEmpty {
+                hooks.dropOwedRestart()
+                turnOffNotice = [turnOffNotice, "Processing is stopped. \(failure)"].compactMap { $0 }.joined(separator: " ")
+                completeRelease()
+                return
+            }
             tapStartPending = true
             var message = [turnOffNotice, "Processing could not start on the default capture path: \(failure)."]
                 .compactMap { $0 }.joined(separator: " ")
@@ -412,9 +471,54 @@ final class DriverInputCoordinator {
     private func turnOff(_ reason: String) {
         if outputMovedOffVirtualDevice() { store.previousOutputUID = nil }
         turnOffNotice = reason
+        guardsMac = true
+        guardMac()  // G79: before the fade and the restart, which take longer
         move(to: .switchingInput)
         releaseDriver()
+        guardMac()
         hooks.announce(statusMessage ?? reason)
+    }
+
+    /// E36 S13 (note 14): while the Mac plays to an output that feeds separate drivers it is kept silent.
+    private func guardMac() {
+        guard guardsMac else { return }
+        let separate = separateDrivers.uids()
+        guard !separate.isEmpty else { guardsMac = false; return }
+        guard let current = output.defaultOutputUID(), current != virtualDeviceUID else { return }
+        if separate.contains(current) { separateDrivers.holdMac() } else { guardsMac = false }
+    }
+
+    /// E36 S13: why Quit, or turning the driver off, would leave the Mac's output to macOS or on separate drivers. Nil
+    /// when a safe output is there.
+    var noSafeOutputWarning: String? {
+        let separate = separateDrivers.uids()
+        guard !separate.isEmpty else { return nil }
+        let current = output.defaultOutputUID()
+        if let current, current != virtualDeviceUID {
+            return guardsMac && separate.contains(current) && safeOutput(avoiding: separate) == nil
+                ? Self.noSafeOutputMessage : nil
+        }
+        return path == .virtualDriver && safeOutput(avoiding: separate) == nil ? Self.noSafeOutputMessage : nil
+    }
+
+    /// The previous output if it is safe, the built-in speakers, then any other connected output with no crossover.
+    private func safeOutput(avoiding separate: Set<String>) -> String? {
+        let usable = { (uid: String) in uid != self.virtualDeviceUID && self.output.isDevicePresent(uid: uid) }
+        if let previous = store.previousOutputUID, !separate.contains(previous), usable(previous) { return previous }
+        let crossover = separate.union(separateDrivers.crossoverUIDs())
+        let others = separateDrivers.outputs().filter { !crossover.contains($0.uid) && usable($0.uid) }
+        return (others.first { $0.transport == .builtIn } ?? others.first)?.uid
+    }
+
+    /// The output the Mac gets back from the driver: the previous one, or with separate drivers only a safe one.
+    private func restoreTarget() -> String? {
+        let separate = separateDrivers.uids()
+        return separate.isEmpty ? store.previousOutputUID : safeOutput(avoiding: separate)
+    }
+
+    private var untilThen: String {
+        separateDrivers.uids().isEmpty ? "Until then audio keeps using the default capture path."
+            : "Until then processing stays stopped: separate speaker drivers play only through the driver."
     }
 
     /// Beside a running tap session the path waits; with the engine already off the tap it turns off instead.
@@ -427,15 +531,18 @@ final class DriverInputCoordinator {
         // A takeover that landed meanwhile is undone first; the running tap session mutes the DAC (G49).
         restoreOutput()
         driver.releaseLease()
-        enterWaiting(message: "\(reason)\(waiting) Until then audio keeps using the default capture path.")
+        enterWaiting(message: "\(reason)\(waiting) " + untilThen)
+        guardsMac = true
+        guardMac()
     }
 
     private func restoreOutput() {
-        guard let previous = store.previousOutputUID else { return }
+        // Separate drivers: also with no record, and never back to their DAC.
+        guard store.previousOutputUID != nil || !separateDrivers.uids().isEmpty else { return }
         let current = output.defaultOutputUID()
-        if current == nil || current == virtualDeviceUID {
+        if current == nil || current == virtualDeviceUID, let target = restoreTarget() {
             // A previous output that is gone stays unrestored: macOS already chose a real output.
-            _ = output.setDefaultOutput(uid: previous)
+            _ = output.setDefaultOutput(uid: target)
         }
         store.previousOutputUID = nil
     }

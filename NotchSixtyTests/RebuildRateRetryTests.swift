@@ -7,6 +7,10 @@ import XCTest
 /// DAC does while a player changes its rate is a bench check (E22).
 @MainActor
 final class RebuildRateRetryTests: XCTestCase {
+    override func tearDown() async throws {
+        DriverPathForTests.release()
+    }
+
     nonisolated static let rates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]
     private struct BuildFailed: Error {}
 
@@ -119,6 +123,7 @@ final class RebuildRateRetryTests: XCTestCase {
     }
 
     func testARateThatMovesDuringTheBuildIsRetriedOnceAndPlaysAtEveryRate() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for rate in Self.rates {
             let first = rate == 48_000 ? 96_000.0 : 48_000.0
             let rig = try Rig(rate: first)
@@ -137,6 +142,7 @@ final class RebuildRateRetryTests: XCTestCase {
     }
 
     func testASecondFailureFailsEvenWhenTheRateMovedAgain() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let rig = try Rig(rate: 48_000)
         defer { rig.finish() }
         rig.atBuild = { [unowned rig] build in
@@ -152,6 +158,7 @@ final class RebuildRateRetryTests: XCTestCase {
     }
 
     func testAFailureWithoutARateMoveIsNotRetried() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for readable in [true, false] {
             let rig = try Rig(rate: 48_000)
             defer { rig.finish() }
@@ -169,6 +176,7 @@ final class RebuildRateRetryTests: XCTestCase {
 
     /// The drivers behind the crossover never get another app's full-range audio between the two builds.
     func testTheDeviceBehindACrossoverStaysSilentUntilTheRetryRuns() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let rig = try Rig(rate: 48_000)
         defer { rig.finish() }
         XCTAssertFalse(rig.volume.muted)
@@ -190,6 +198,7 @@ final class RebuildRateRetryTests: XCTestCase {
     }
 
     func testStopBetweenTheTwoTriesCancelsTheRetry() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let rig = try Rig(rate: 48_000)
         defer { rig.finish() }
         rig.atBuild = { [unowned rig] _ in
@@ -207,6 +216,7 @@ final class RebuildRateRetryTests: XCTestCase {
     }
 
     func testADeviceThatLeavesBetweenTheTwoTriesIsWaitedFor() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let rig = try Rig(rate: 48_000)
         defer { rig.finish() }
         rig.atBuild = { [unowned rig] _ in
@@ -222,6 +232,7 @@ final class RebuildRateRetryTests: XCTestCase {
 
     /// A refusal that comes before the build notes any rate is never taken for a moved rate, even after a session at another.
     func testARefusalBeforeTheBuildIsNotRetried() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let rig = try Rig(rate: 48_000)
         defer { rig.finish() }
         var headphones = HeadphoneDeviceProfileConfiguration()

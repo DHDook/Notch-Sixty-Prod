@@ -55,6 +55,8 @@ final class TransportSessionState {
     @ObservationIgnored var processingOffRestart: (@MainActor () -> Void)?
     /// E39 S6d: set by `ProductProfileController`: why playback must not start (a stored crossover is not in the engine).
     @ObservationIgnored var storedCrossoverBlock: (@MainActor () -> StoredCrossoverMissingError?)?
+    /// E36 S13: whether the optional driver can be turned on, for the refusal's wording.
+    @ObservationIgnored var driverInstalled: (@MainActor () -> Bool)?
     /// E39 S6d: set by `ProductController`: starts playback again after a system switch stopped it to change the crossover.
     @ObservationIgnored var setupChangeRestart: (@MainActor () -> Void)?
     /// E39 S6f: set by `ProductController`: the normal start, awaited by a setup change that stopped playback. It starts

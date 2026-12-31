@@ -184,7 +184,9 @@ extension AudioIOEngine {
            let session = nChannelTransportSession, session.routePlan.isRouted, liveGraphEditsAvailable,
            current.outputEndpoints == configuration.outputEndpoints,
            current.subwooferSourceCount == configuration.subwooferSourceCount,
-           current.programLayout == configuration.programLayout {
+           current.programLayout == configuration.programLayout,
+           // E36 S13: an edit that makes a separate driver rebuilds instead, and the build refuses it on capture.
+           separateDriversRefusal(uids: ActiveSpeakerFailsafe.separateDriverUIDs(configuration)) == nil {
             try republishLiveGraph(currentLiveGraphInputs, routing: configuration)
             transport.setSpeakerRoutingConfiguration(configuration)
             clearLastErrorUnlessHeld()

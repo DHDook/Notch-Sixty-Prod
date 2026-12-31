@@ -26,7 +26,9 @@ final class SpeakerRoutingEditorModel: ObservableObject {
         guard let failsafe else { failsafeRefusal = nil; return false }
         let verdict = ActiveSpeakerFailsafe.verdict(
             next, defaultOutputUID: failsafe.defaultOutputUID(), devices: failsafe.devices())
-        failsafeRefusal = ActiveSpeakerFailsafe.message(verdict, launch: false)
+        // E36 S13 (G78): separate drivers are offered the driver, never another Mac output.
+        failsafeRefusal = ActiveSpeakerFailsafe.message(
+            verdict, launch: false, separateDrivers: !ActiveSpeakerFailsafe.separateDriverUIDs(next).isEmpty)
         return !verdict.isSafe
     }
 

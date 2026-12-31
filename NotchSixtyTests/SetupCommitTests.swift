@@ -19,6 +19,7 @@ final class SetupCommitTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        DriverPathForTests.release()
         for engine in engines {
             engine.transport.setupWriteObserverForTesting = nil
             engine.endProcessingOffHold()
@@ -286,6 +287,7 @@ final class SetupCommitTests: XCTestCase {
     /// E30 G45: a change that starts while a rate is being written, also with processing stopped, is refused with the
     /// reason and changes nothing; the same change goes through afterwards.
     func testAChangeIsRefusedWhileARateIsBeingWritten() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for row in Self.rows {
             for stopped in [true, false] {
                 let (app, _) = try await playing(row)
@@ -306,6 +308,7 @@ final class SetupCommitTests: XCTestCase {
     // MARK: The table, whole
 
     func testEveryChangeEndsInTheNewSetupPlayingAndSavedOnce() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         for row in Self.rows {
             let (app, starts) = try await playing(row)
@@ -349,6 +352,7 @@ final class SetupCommitTests: XCTestCase {
     }
 
     func testAFailureAtEveryWritePutsTheWholeEarlierSetupBack() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for row in Self.rows {
             let (probe, _) = try await playing(row)
             var steps = 0
@@ -382,6 +386,7 @@ final class SetupCommitTests: XCTestCase {
     }
 
     func testAFailedStartPutsTheEarlierSetupBackAndASecondFailureStaysStopped() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for row in Self.rows {
             for failing in [1, 2] {
                 let (app, starts) = try await playing(row, failingStarts: failing)
@@ -419,6 +424,7 @@ final class SetupCommitTests: XCTestCase {
     }
 
     func testAPartThatCannotBePutBackIsNamedAndNothingPlays() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (app, starts) = try await playing(Self.rows[0])
         app.engine.transport.setupWriteObserverForTesting = { step in if step == "gain" { throw Injected() } }
         let result = await app.profiles.commit(Self.toSpread)
@@ -434,6 +440,7 @@ final class SetupCommitTests: XCTestCase {
     }
 
     func testAPartThatCannotBePutBackOnALiveChangeStopsPlayback() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let row = try XCTUnwrap(Self.rows.last)
         let (app, starts) = try await playing(row)
         app.engine.transport.setupWriteObserverForTesting = { step in
@@ -449,6 +456,7 @@ final class SetupCommitTests: XCTestCase {
 
     /// The rollback itself cannot be published: the new crossover is still what is heard, so playback stops.
     func testARollbackThatCannotBePublishedStopsPlayback() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let row = try XCTUnwrap(Self.rows.last)
         let (app, starts) = try await playing(row)
         defer { AudioIOEngine.batchEndFailureForTesting = nil }
@@ -469,6 +477,7 @@ final class SetupCommitTests: XCTestCase {
 
     /// A change whose own publish fails, as a user change and as an undo: the earlier setup goes on, whole.
     func testAChangeThatCannotBePublishedLeavesTheEarlierSetupWhole() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let row = try XCTUnwrap(Self.rows.last)
         for intent in [SpeakerSetupPlanner.Intent.change, .restore] {
             let (app, _) = try await playing(row)
@@ -485,6 +494,7 @@ final class SetupCommitTests: XCTestCase {
     /// The selection and the parts of the setup cannot move while playback starts again, so a failed start puts the earlier
     /// setup back into its own system and never into another one.
     func testNothingElseChangesTheSystemsWhileAChangeStartsAgain() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (app, _) = try await playing(Self.rows[0])
         app.engine.stop()
         let first = try XCTUnwrap(app.profiles.selectedSystemProfileID)
@@ -520,6 +530,7 @@ final class SetupCommitTests: XCTestCase {
     }
 
     func testAGainTurnedDownWhilePlaybackStartsAgainStaysDownAfterARollback() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for (asked, expected) in [(-20.0, -20.0), (6.0, 0.0)] {
             let (app, _) = try await playing(Self.rows[0])
             XCTAssertEqual(app.engine.gainConfiguration.outputGainDB, 0)
@@ -540,6 +551,7 @@ final class SetupCommitTests: XCTestCase {
 
     /// If the selection moves all the same, the earlier setup goes into its own system and nothing plays.
     func testAMovedSelectionIsNeverWrittenAndNothingPlays() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (app, _) = try await playing(Self.rows[0])
         app.engine.stop()
         let first = try XCTUnwrap(app.profiles.selectedSystemProfileID)
@@ -562,6 +574,7 @@ final class SetupCommitTests: XCTestCase {
     // MARK: Restore
 
     func testARestoreGoesBackToTheEarlierValue() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (app, _) = try await playing(Self.rows[0])
         let before = end(app)
         _ = await app.profiles.commit(Self.toSpread)
@@ -573,6 +586,7 @@ final class SetupCommitTests: XCTestCase {
     }
 
     func testARestoreNamesWhatItCouldNotPutBackAndKeepsTheRest() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (app, _) = try await playing(Self.rows[0])
         let before = end(app)
         _ = await app.profiles.commit(Self.toSpread)
@@ -585,6 +599,7 @@ final class SetupCommitTests: XCTestCase {
     }
 
     func testARestoreWhoseFileCannotBeWrittenKeepsPlayingAndSaysSo() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (app, _) = try await playing(Self.rows[0])
         let before = end(app)
         _ = await app.profiles.commit(Self.toSpread)
@@ -599,6 +614,7 @@ final class SetupCommitTests: XCTestCase {
     // MARK: Refusals, stops and arms
 
     func testARefusedChangeTouchesNothing() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (app, starts) = try await playing(Self.rows[0])
         let before = end(app)
         var wrote = false
@@ -616,6 +632,7 @@ final class SetupCommitTests: XCTestCase {
     }
 
     func testASecondChangeOrSwitchDuringTheRestartIsRefusedAndAStopIsFinal() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let (app, _) = try await playing(Self.rows[0])
         let system = try XCTUnwrap(app.profiles.selectedSystemProfileID)
@@ -639,6 +656,7 @@ final class SetupCommitTests: XCTestCase {
 
     /// G70, through the product's own restart: Stop pressed while the start prepares.
     func testAStopWhileTheProductPreparesItsRestartIsFinal() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try launch()
         let defaults = try XCTUnwrap(UserDefaults(suiteName: testSuiteName("SetupCommitTests-\(UUID().uuidString)")))
         let product = ProductController(audioEngine: app.engine, processingOffSilenceDefaults: defaults)
@@ -678,6 +696,7 @@ final class SetupCommitTests: XCTestCase {
     }
 
     func testNothingIsArmedByAChange() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (app, _) = try await playing(Self.rows[0])
         let result = await app.profiles.commit(Self.toSpread)
         XCTAssertEqual(result.outcome, .committed)
@@ -703,6 +722,7 @@ final class SetupCommitTests: XCTestCase {
     }
 
     func testASystemSwitchThatChangesOnlyTheGroupStopsFirst() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let (app, _) = try await playing(Self.rows[0])
         app.engine.stop()
@@ -745,6 +765,7 @@ final class SetupCommitTests: XCTestCase {
     }
 
     func testEachSystemsVolumeSurvivesACommitARollbackAndARestore() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let (app, _) = try await playing(Self.rows[0])
         let (first, second) = try rememberingVolumes(app)
@@ -785,6 +806,7 @@ final class SetupCommitTests: XCTestCase {
 
     /// The louder volume a switch restored goes back when the start is refused, not when a change is refused with no start.
     func testARefusedStartOfAChangeTakesALouderRestoredVolumeBack() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for viaCommit in [false, true] {
             let (app, _) = try await playing(Self.rows[0])
             let defaults = try XCTUnwrap(UserDefaults(suiteName: testSuiteName("SetupCommitTests-\(UUID().uuidString)")))
@@ -827,6 +849,7 @@ final class SetupCommitTests: XCTestCase {
     }
 
     func testASnapshotRestoreIsOneChangeAndAFailedStartUndoesAllOfIt() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for failing in [0, 1] {
             let (app, _) = try await playing(Self.rows[0])
             let service = snapshots(app)
@@ -861,6 +884,7 @@ final class SetupCommitTests: XCTestCase {
     /// E30 G43: a new strength that still designs is not the one of the correction that plays. A restore whose start fails
     /// ends that change and goes back to the strength of the correction; one refused before anything is stored leaves it.
     func testAFailedRestoreDuringAStrengthChangeGoesBackToTheStrengthThatPlays() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for refusedAtOnce in [false, true] {
             let (app, _) = try await playing(Self.rows[0])
             let service = snapshots(app)
@@ -891,6 +915,7 @@ final class SetupCommitTests: XCTestCase {
     }
 
     func testASnapshotRestoreRefusedAtAnyWriteLeavesTheEarlierSetupPlaying() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (probe, _) = try await playing(Self.rows[0])
         let saved = snapshots(probe).save(named: "One device")
         _ = await probe.profiles.commit(Self.toSpread)
@@ -983,6 +1008,7 @@ final class SetupCommitTests: XCTestCase {
 
     /// The same actions with the flag off and on end in the same setup, file and graph.
     func testSingleDeviceActionsEndInTheSameSetupAndGraphWithTheFlagOffAndOnAtEveryRate() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for rate in Self.rates {
             var ends: [[SpeakerSetupState]] = [], graphs: [[UnifiedGraphConfiguration]] = [], files: [[PlaybackSystemState?]] = []
             for on in [false, true] {
@@ -1035,6 +1061,7 @@ final class SetupCommitTests: XCTestCase {
 
     /// A committed change plays the graph a relaunch of the same setup plays.
     func testACommittedChangePlaysTheGraphOfAFreshLaunchAtEveryRate() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for rate in Self.rates {
             for target in [Self.toSpread, Self.toSub] {
                 try? FileManager.default.removeItem(at: root.appendingPathComponent("profiles.json"))

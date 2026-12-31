@@ -14,6 +14,8 @@ struct ProductionRoutingEditorView: View {
     /// E37 S5: one drift meter for the drift card and the clock doctor.
     @StateObject private var driftMeter = ClockDriftMeter(source: CoreAudioDeviceClockSource())
     @State private var actionError: String?
+    /// E36 S13 (G78): the refusal below offers to turn the driver on.
+    @Environment(\.audioInputPath) private var inputPath
     @State private var interchangeNotes: [String] = []
     @State private var pendingSafe: PendingSafeChange?
     /// E8 S16 (G11): the family and slope a new template is built with.
@@ -90,6 +92,7 @@ struct ProductionRoutingEditorView: View {
             if let refusal = model.failsafeRefusal {
                 Label(refusal, systemImage: "exclamationmark.shield.fill")
                     .font(DesignType.label.font).foregroundStyle(StatusLevel.attention.color).selectableText(refusal)
+                if let inputPath { DriverOfferView(model: inputPath) }
             }
             if let actionError {
                 Label(actionError, systemImage: "exclamationmark.triangle.fill")
