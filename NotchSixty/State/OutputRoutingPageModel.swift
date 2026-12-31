@@ -55,6 +55,8 @@ final class OutputRoutingPageModel: ObservableObject {
     private let store: (OutputSetupDocument) throws -> Void
     private let confirmedStore: ((OutputSetupDocument) throws -> Void)?
     private let legacy: () -> LegacyRoutingNotice?
+    /// Stores a rebuild from the old routing, which also turns that routing off; without one, `store`.
+    private let rebuildStore: ((OutputSetupDocument) throws -> Void)?
     private let resetNote: () -> String?
     private let behindHold: BehindHold
 
@@ -67,13 +69,15 @@ final class OutputRoutingPageModel: ObservableObject {
     init(
         load: @escaping () -> OutputSetupDocument?, store: @escaping (OutputSetupDocument) throws -> Void,
         confirmedStore: ((OutputSetupDocument) throws -> Void)? = nil,
-        legacy: @escaping () -> LegacyRoutingNotice? = { nil }, resetNote: @escaping () -> String? = { nil },
+        legacy: @escaping () -> LegacyRoutingNotice? = { nil },
+        rebuildStore: ((OutputSetupDocument) throws -> Void)? = nil, resetNote: @escaping () -> String? = { nil },
         behindHold: @escaping BehindHold = { _, change, finished in finished(Result { try change() }) }
     ) {
         self.load = load
         self.store = store
         self.confirmedStore = confirmedStore
         self.legacy = legacy
+        self.rebuildStore = rebuildStore
         self.resetNote = resetNote
         self.behindHold = behindHold
     }
@@ -612,6 +616,7 @@ final class OutputRoutingPageModel: ObservableObject {
     }
 
     /// Replaces the speakers on this page with ones built from the old routing, adding the devices it used to the group.
+    /// The old routing is turned off in the same change.
     func rebuildFromLegacyRouting() {
         guard let document, canEditSpeakers, let notice = legacy() else { return }
         do {
@@ -631,7 +636,7 @@ final class OutputRoutingPageModel: ObservableObject {
                     next.group.members[index].channelsInUse = Int(endpoint.channelIndex) + 1
                 }
             }
-            commit(next) { [weak self] in
+            write(next, with: rebuildStore ?? store) { [weak self] in
                 self?.draft = [:]
                 self?.rebuildNotes = rebuilt.notes
             }

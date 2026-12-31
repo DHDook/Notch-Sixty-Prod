@@ -328,16 +328,18 @@ struct ProductionOutputRoutingPage: View {
         VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
             Label("Old routing, not imported", systemImage: "info.circle")
                 .font(DesignType.body.font)
-            Text("Your old output routing has no crossover mode, so its \(notice.routes.count) outputs are not wired here: "
-                + notice.routes.map { "\($0.name) → \(OutputConnections.deviceName($0.endpoint.deviceUID, devices)) · \($0.endpoint.channelIndex + 1)" }
-                    .joined(separator: ", ") + ".")
+            Text(notice.summary { OutputConnections.deviceName($0, devices) })
                 .font(DesignType.caption.font)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if model.canEditSpeakers {
+            if let refusal = notice.rebuildRefusal {
+                Text("\(refusal) Turn the old routing off on System > Speakers, then set the speakers up again.")
+                    .font(DesignType.caption.font)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if model.canEditSpeakers {
                 Button("Rebuild as speakers") { model.rebuildFromLegacyRouting() }
                     .accessibilityLabel("Rebuild the old routing as speakers")
-                Text("Rebuilding replaces the speakers listed above with ones made from the old outputs. The old routing is not changed.")
+                Text(notice.rebuildWarning)
                     .font(DesignType.caption.font)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -458,8 +460,12 @@ struct ProductionOutputRoutingHost: View {
             legacy: {
                 LegacyRoutingNotice.make(
                     routing: engine.multiOutputRoutingConfiguration, bassManagement: engine.bassManagementConfiguration,
-                    driverProcessing: engine.speakerDriverProcessingConfiguration)
-            }, resetNote: { profiles.setupResetNote },
+                    driverProcessing: engine.speakerDriverProcessingConfiguration,
+                    reason: (profiles.selectedSystemProfile?.state).flatMap(LegacyRoutingConversion.refusal(of:)),
+                    storedSetup: profiles.selectedSystemProfile?.state.speakerRouting)
+            },
+            rebuildStore: { try profiles.rebuildSelectedSystemFromLegacyRouting($0) },
+            resetNote: { profiles.setupResetNote },
             behindHold: { _ = Self.behindHold($0, engine: engine, change: $1, finished: $2) }))
     }
 

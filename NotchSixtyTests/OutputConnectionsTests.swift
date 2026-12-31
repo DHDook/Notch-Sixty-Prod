@@ -271,6 +271,92 @@ final class OutputConnectionsTests: XCTestCase {
         XCTAssertTrue(rebuilt.notes[0].contains("Spare"), rebuilt.notes[0])
     }
 
+    // MARK: E36 S12 rebuild of an old crossover
+
+    private func oldCrossover(
+        _ mode: SpeakerCrossoverMode, _ topology: CrossoverTopology, lower: Double, upper: Double,
+        driver: SpeakerDriverProcessingConfiguration? = nil
+    ) throws -> LegacyRoutingNotice {
+        let buses: [SpeakerOutputBus] = mode == .triAmp
+            ? [.leftLow, .leftMid, .leftHigh] : [.leftLow, .leftHigh]
+        let routing = MultiOutputRoutingConfiguration(enabled: true, routes: buses.enumerated().map {
+            SpeakerOutputRoute(name: "", bus: $0.element, destination: ep("A", UInt32($0.offset)))
+        })
+        var bass = BassManagementConfiguration()
+        bass.enabled = true
+        bass.physicalOutputMode = mode
+        bass.topology = topology
+        bass.upperTopology = topology
+        bass.frequencyHz = lower
+        bass.upperFrequencyHz = mode == .triAmp ? upper : nil
+        return try XCTUnwrap(LegacyRoutingNotice.make(
+            routing: routing, bassManagement: bass, driverProcessing: driver, reason: "a test"))
+    }
+
+    private func corner(_ way: RoutedWay) -> Double? {
+        way.highPass.map { max($0.cornerHz, way.eq.filter { $0.type == 4 }.map(\.frequencyHz).max() ?? 0) }
+    }
+
+    func testARebuildRaisesOnlyTheCornerADriverCannotTake() throws {
+        let rebuilt = try oldCrossover(.triAmp, .linkwitzRiley24, lower: 150, upper: 5_000).rebuiltSpeakers()
+        let ways = rebuilt.speakers[0].ways
+        XCTAssertEqual(ways[0].lowPass?.cornerHz, 200)
+        XCTAssertEqual(ways[1].highPass?.cornerHz, 200)
+        XCTAssertEqual(ways[1].lowPass?.cornerHz, 5_000)
+        XCTAssertEqual(corner(ways[2]), 5_000, "the tweeter keeps its corner")
+        XCTAssertEqual(rebuilt.notes.count, 1, "\(rebuilt.notes)")
+        XCTAssertTrue(rebuilt.notes[0].contains("150 Hz") && rebuilt.notes[0].contains("200 Hz"), rebuilt.notes[0])
+    }
+
+    func testARebuildNeverLowersOrSoftensAHighPass() throws {
+        for mode in [SpeakerCrossoverMode.biAmp, .triAmp] {
+            for topology in CrossoverTopology.allCases {
+                for lower in [80.0, 150, 200, 400, 1_200, 2_500] {
+                    for upper in [1_000.0, 3_000, 5_000, 9_000] where mode != .triAmp || upper > lower {
+                        if mode == .biAmp && upper != 3_000 { continue }
+                        let label = "\(mode) \(topology) \(lower)/\(upper)"
+                        let ways = try oldCrossover(mode, topology, lower: lower, upper: upper)
+                            .rebuiltSpeakers().speakers[0].ways
+                        let order = topology == .linkwitzRiley24 ? 4 : 8
+                        let old = mode == .triAmp ? [lower, upper] : [lower]
+                        for (index, wanted) in old.enumerated() {
+                            let way = ways[index + 1]
+                            XCTAssertGreaterThanOrEqual(try XCTUnwrap(corner(way), label), wanted, label)
+                            XCTAssertGreaterThanOrEqual(try XCTUnwrap(way.highPass, label).order, order, label)
+                            // The way below hands over exactly where this one starts.
+                            XCTAssertEqual(ways[index].lowPass?.cornerHz, corner(way), label)
+                            XCTAssertEqual(ways[index].lowPass?.order, order, label)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func testARebuildSaysWhenItCannotKeepAnEQDesign() throws {
+        var high = SpeakerDriverBusProcessingConfiguration(bus: .leftHigh)
+        high.eqBands = [EQBand(type: .peaking, frequencyHz: 9_000, gainDB: -4, q: 2, constantQ: true)]
+        let rebuilt = try oldCrossover(
+            .biAmp, .linkwitzRiley24, lower: 2_000, upper: 3_000,
+            driver: SpeakerDriverProcessingConfiguration(buses: [high])).rebuiltSpeakers()
+        XCTAssertTrue(rebuilt.notes.contains { $0.contains("constant-Q") && $0.contains("9000 Hz") }, "\(rebuilt.notes)")
+    }
+
+    func testTheBannerSaysWhatTheOldRoutingAndARebuildDo() throws {
+        let (routing, bass) = legacyRouting(mode: false)
+        func notice(_ stored: SpeakerRoutingConfiguration?) throws -> LegacyRoutingNotice {
+            try XCTUnwrap(LegacyRoutingNotice.make(
+                routing: routing, bassManagement: bass, driverProcessing: nil, reason: "a test", storedSetup: stored))
+        }
+        let plain = try notice(nil)
+        let stored = try notice(SpeakerRoutingConfiguration(speakers: try plain.rebuiltSpeakers().speakers))
+        // A stored setup may already wire these outputs, so a refused routing never claims they are unwired.
+        XCTAssertFalse(stored.summary { $0 }.contains("not wired"), stored.summary { $0 })
+        XCTAssertTrue(stored.summary { $0 }.contains("3 outputs"))
+        XCTAssertTrue(stored.rebuildWarning.contains("driver types and safety limits"), stored.rebuildWarning)
+        XCTAssertFalse(plain.rebuildWarning.contains("is also stored"), plain.rebuildWarning)
+    }
+
     // MARK: Screen fit
 
     func testConnectionsFitBothScreenSizes() {

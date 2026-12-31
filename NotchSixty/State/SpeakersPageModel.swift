@@ -47,8 +47,9 @@ struct SpeakersPageModel: Equatable, Sendable {
         line += bass.enabled ? " (crossover \(Int(bass.frequencyHz.rounded())) Hz)." : " (no crossover is on)."
         line += " Open the routing matrix below to take over with per-driver control."
         if let legacyRoutingReason {
-            line = "Bass and routing use an older physical crossover that the routing matrix cannot represent "
-                + "(\(legacyRoutingReason)). It keeps playing as stored."
+            // True for every refusal: some of these systems cannot start, and the matrix could hold some of them.
+            line = "This system still uses the old output routing, which is not converted: \(legacyRoutingReason). "
+                + "Its stored settings are unchanged."
         }
         var summary: String?
         if case .keepsPlaying(let reason) = carry { summary = SpeakersBassMigration.summary(of: bass, reason: reason) }

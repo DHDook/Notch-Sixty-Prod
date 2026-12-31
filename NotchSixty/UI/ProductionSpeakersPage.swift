@@ -18,6 +18,8 @@ struct ProductionSpeakersView: View {
         profiles.selectedSystemOutputRouting
     }
 
+    @State private var confirmingLegacyOff = false
+
     private var physicalRoutingLocked: Bool {
         engine.lifecycleState != .idle
     }
@@ -30,7 +32,7 @@ struct ProductionSpeakersView: View {
         SpeakersPageModel.make(
             matrixEnabled: engine.speakerRoutingConfiguration?.enabled == true,
             bass: engine.bassManagementConfiguration,
-            legacyRoutingReason: profiles.selectedSystemProfile?.state.unmigratedLegacyRoutingReason,
+            legacyRoutingReason: (profiles.selectedSystemProfile?.state).flatMap(LegacyRoutingConversion.refusal(of:)),
             carry: profiles.selectedSystemProfile.map {
                 SpeakersBassMigration.outcome(for: $0.state, detectedChannelCount: detectedChannelCount)
             } ?? .nothingToCarry)
@@ -419,15 +421,24 @@ struct ProductionSpeakersView: View {
 
     @ViewBuilder
     private var legacyRoutingSummary: some View {
-        if let reason = profiles.selectedSystemProfile?.state.unmigratedLegacyRoutingReason {
+        if let reason = (profiles.selectedSystemProfile?.state).flatMap(LegacyRoutingConversion.refusal(of:)) {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Legacy routing").font(.headline)
-                Text("This profile uses a legacy physical crossover that the routing editor cannot represent: \(reason) It stays as stored and blocks multichannel playback until it is turned off.")
+                Text("This system uses the old output routing, which is not converted: \(reason). It stays as stored. "
+                    + "Rebuild it as speakers on System > Output Routing, or turn it off.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Button("Turn off legacy routing") { turnOffLegacyRouting() }
+                Button("Turn off old routing") { confirmingLegacyOff = true }
                     .buttonStyle(.glass)
                     .disabled(physicalRoutingLocked)
+                    .confirmationDialog("Turn off the old routing?", isPresented: $confirmingLegacyOff) {
+                        Button("Turn off", role: .destructive) { turnOffLegacyRouting() }
+                    } message: {
+                        Text("Its crossover, driver limiters, levels, delays and polarity settings are removed. This affects "
+                            + "every output the old crossover fed. The selected output then plays full range, which can be "
+                            + "much louder, so first disconnect any tweeter or other driver that is wired straight to an "
+                            + "amplifier on any of those outputs.")
+                    }
             }
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -440,7 +451,8 @@ struct ProductionSpeakersView: View {
     }
 
     private func turnOffLegacyRouting() {
-        updateRouting { $0.enabled = false }
+        actionError = nil
+        do { try profiles.turnOffOldRoutingOfSelectedSystem() } catch { actionError = error.localizedDescription }
     }
 
     private func updateRouting(_ mutation: (inout MultiOutputRoutingConfiguration) -> Void) {

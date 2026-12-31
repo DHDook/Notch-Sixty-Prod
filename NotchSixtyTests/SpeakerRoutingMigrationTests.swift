@@ -365,7 +365,7 @@ final class SpeakerRoutingMigrationTests: XCTestCase {
             var state = PlaybackSystemState()
             state.bassManagement = bass(mode, .linkwitzRiley24)
             state.outputRouting = routes(busList)
-            state.speakerDriverProcessing = drivers(for: busList, rate: 48_000, limiter: -6)
+            state.speakerDriverProcessing = distinctDrivers(busList, rate: 48_000, limiter: -6)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
             let stored = try encoder.encode(state)
@@ -377,7 +377,7 @@ final class SpeakerRoutingMigrationTests: XCTestCase {
             XCTAssertEqual(migrated.bassManagement, state.bassManagement)
             XCTAssertEqual(migrated.outputRouting, state.outputRouting)
             XCTAssertEqual(migrated.speakerDriverProcessing, state.speakerDriverProcessing)
-            XCTAssertNil(migrated.unmigratedLegacyRoutingReason)
+            XCTAssertNil(LegacyRoutingConversion.refusal(of: migrated))
         }
     }
 
@@ -387,14 +387,15 @@ final class SpeakerRoutingMigrationTests: XCTestCase {
         var state = PlaybackSystemState()
         state.bassManagement = bass(.biAmp, .linkwitzRiley24)
         state.outputRouting = routes(busList)
-        XCTAssertNil(state.unmigratedLegacyRoutingReason, "migratable profile has nothing blocked")
+        state.speakerDriverProcessing = distinctDrivers(busList, rate: 48_000, limiter: -6)
+        XCTAssertNil(LegacyRoutingConversion.refusal(of: state), "migratable profile has nothing blocked")
         XCTAssertEqual(state.turningOffLegacyRouting().outputRouting?.enabled, false)
 
         state.speakerDriverProcessing = drivers(for: busList, rate: 48_000, limiter: -25)
-        XCTAssertNotNil(state.unmigratedLegacyRoutingReason)
+        XCTAssertNotNil(LegacyRoutingConversion.refusal(of: state))
         let off = state.turningOffLegacyRouting()
         XCTAssertEqual(off.outputRouting?.enabled, false)
-        XCTAssertNil(off.unmigratedLegacyRoutingReason)
+        XCTAssertNil(LegacyRoutingConversion.refusal(of: off))
         var expected = state
         expected.outputRouting?.enabled = false
         XCTAssertEqual(off, expected)
@@ -428,5 +429,455 @@ private extension RoutedWay {
         var copy = self
         copy.endpoint = endpoint
         return copy
+    }
+}
+
+extension PlaybackSystemState {
+    /// The routing the old crossover maps to, stored beside it: what files written before E36 S12 hold.
+    func migratingSpeakerRouting(enabled: Bool) -> PlaybackSystemState {
+        guard enabled, speakerRouting == nil,
+              let routing = SpeakerRoutingMigration.migrate(
+                  routing: outputRouting, bassManagement: bassManagement, driverProcessing: speakerDriverProcessing).routing
+        else { return self }
+        var copy = self
+        copy.speakerRouting = routing
+        return copy
+    }
+}
+
+// MARK: - E36 S12 part 2 (G77): an old system switches to the converted routing
+
+extension SpeakerRoutingMigrationTests {
+    /// The old routes on one DAC, or with every left output on one DAC, every right one on another and the sub on a third.
+    private func oldRoutes(_ busList: [SpeakerOutputBus], severalDACs: Bool) -> MultiOutputRoutingConfiguration {
+        var channels: [String: UInt32] = [:]
+        return MultiOutputRoutingConfiguration(enabled: true, routes: busList.map { bus in
+            let name = bus.rawValue.lowercased()
+            let device = !severalDACs ? "dac" : name.hasPrefix("left") ? "dacA" : name.hasPrefix("right") ? "dacB" : "dacS"
+            let channel = channels[device, default: 0]
+            channels[device] = channel + 1
+            return SpeakerOutputRoute(
+                name: bus.displayName, bus: bus,
+                destination: PhysicalOutputEndpoint(deviceUID: device, channelIndex: channel))
+        })
+    }
+
+    /// Every driver different from every other, so a swapped or lost setting shows.
+    private func distinctDrivers(
+        _ busList: [SpeakerOutputBus], rate: Double, limiter: Double?, lowHz: Double = 2_000
+    ) -> SpeakerDriverProcessingConfiguration {
+        let trims = [-3, 1.5, -6, 0, -4.5, -1.5]
+        return SpeakerDriverProcessingConfiguration(buses: busList.enumerated().filter { $0.element != .subMono }.map {
+            var one = driver($0.element, index: $0.offset, rate: rate, limiter: limiter)
+            one.trimDB = trims[$0.offset % trims.count]
+            one.delayMilliseconds = (Double(5 + 7 * $0.offset) + 1.0e-9) / rate * 1_000
+            let band = $0.element.rawValue.lowercased()
+            one.eqBands[0].frequencyHz = band.hasSuffix("low") ? lowHz : band.hasSuffix("mid") ? 1_200 : 10_000
+            one.eqBands[0].gainDB = 0.5 + Double($0.offset) / 5
+            return one
+        })
+    }
+
+    private func oldState(
+        _ mode: SpeakerCrossoverMode, _ topology: CrossoverTopology, rate: Double, limiter: Double?, severalDACs: Bool, lowHz: Double = 2_000
+    ) -> PlaybackSystemState {
+        var state = PlaybackSystemState()
+        state.bassManagement = bass(mode, topology)
+        if mode == .mainsSub {
+            state.bassManagement.subGainDB = -2
+            state.bassManagement.subPolarityInverted = true
+        }
+        state.outputRouting = oldRoutes(buses(for: mode), severalDACs: severalDACs)
+        state.speakerDriverProcessing = distinctDrivers(buses(for: mode), rate: rate, limiter: limiter, lowHz: lowHz)
+        return state
+    }
+
+    private func converted(
+        _ state: PlaybackSystemState, file: StaticString = #filePath, line: UInt = #line
+    ) throws -> PlaybackSystemState {
+        guard case .converted(let next) = LegacyRoutingConversion.convert(state) else {
+            XCTFail("\(LegacyRoutingConversion.convert(state))", file: file, line: line)
+            throw CancellationError()
+        }
+        return next
+    }
+
+    /// The two channels differ in tones and level, so a swap cannot pass.
+    private func twoSidedProgramme(rate: Double, scale: Float) -> (left: [Float], right: [Float]) {
+        func tones(_ hz: [Double], _ level: Double) -> [Float] {
+            (0..<Self.frames).map { n in
+                Float(hz.enumerated().reduce(0.0) {
+                    $0 + level * sin(2 * Double.pi * $1.element * Double(n) / rate + Double($1.offset))
+                }) * scale
+            }
+        }
+        return (tones([60, 300, 1_000, 5_000, 9_000], 0.08), tones([45, 220, 750, 3_700, 7_300], 0.05))
+    }
+
+    /// What the converted system plays, as it starts with the driver-type rules enforced.
+    private func renderConverted(
+        _ routing: SpeakerRoutingConfiguration, rate: Double, left: [Float], right: [Float]
+    ) throws -> [PhysicalOutputEndpoint: [Float]] {
+        let base = UnifiedGraphConfiguration(sampleRate: rate, lanes: [UnifiedGraphLane(), UnifiedGraphLane()])
+        let config = try SpeakerRoutingCompiler.compile(routing, onto: base, enforceDriverRoles: true)
+        let host = try UnifiedGraphHost(spec: try config.makeSpec())
+        defer { host.release() }
+        var outputs = [[Float]](repeating: [], count: Int(host.outputChannels))
+        var position = 0
+        while position < left.count {
+            let end = min(position + 512, left.count)
+            var planar = [Array(left[position..<end]), Array(right[position..<end])]
+            while planar.count < Int(host.inputChannels) { planar.append([Float](repeating: 0, count: end - position)) }
+            let result = try host.processOffline(input: planar, frames: end - position)
+            for channel in outputs.indices { outputs[channel] += result[channel][0..<(end - position)] }
+            position = end
+        }
+        var map: [PhysicalOutputEndpoint: [Float]] = [:]
+        for (index, endpoint) in routing.outputEndpoints.enumerated() { map[endpoint] = outputs[2 + index] }
+        return map
+    }
+
+    /// What the old routing sent to `bus`.
+    private func oldOutput(
+        _ bus: SpeakerOutputBus, of state: PlaybackSystemState, rate: Double, left: [Float], right: [Float]
+    ) throws -> [Float] {
+        var oracleDrivers = try XCTUnwrap(state.speakerDriverProcessing)
+        for index in oracleDrivers.buses.indices where !oracleDrivers.buses[index].limiterEnabled {
+            oracleDrivers.buses[index].limiterEnabled = true
+            oracleDrivers.buses[index].limiterThresholdDBFS = 0
+        }
+        var split = state.bassManagement
+        if split.physicalOutputMode == .mainsSub { split.physicalOutputMode = .biAmp }
+        if bus == .subMono {
+            split.subGainDB = 0
+            split.subPolarityInverted = false
+            let low = SpeakerDriverProcessingConfiguration(buses: [
+                SpeakerDriverBusProcessingConfiguration(
+                    bus: .leftLow, enabled: true, limiterEnabled: true, limiterThresholdDBFS: 0),
+            ])
+            let gain = Float(pow(10.0, state.bassManagement.subGainDB / 20))
+                * (state.bassManagement.subPolarityInverted ? -1 : 1)
+            return try oracle(
+                input: zip(left, right).map { 0.5 * ($0 + $1) }, bus: .leftLow, bass: split, driver: low, rate: rate
+            ).map { $0 * gain }
+        }
+        let isLeft = bus.rawValue.lowercased().hasPrefix("left")
+        return try oracle(input: isLeft ? left : right, bus: bus, bass: split, driver: oracleDrivers, rate: rate)
+    }
+
+    /// The worst difference over every old output, in dBFS, and the one latency (the converted limiters') serving them
+    /// all: found on the first output unless given.
+    private func worstDifference(
+        _ rendered: [PhysicalOutputEndpoint: [Float]], old state: PlaybackSystemState, rate: Double,
+        left: [Float], right: [Float], latency known: Int? = nil
+    ) throws -> (dbfs: Double, latency: Int) {
+        let routes = try XCTUnwrap(state.outputRouting).routes
+        let expected = try routes.map { try oldOutput($0.bus, of: state, rate: rate, left: left, right: right) }
+        let got = try routes.map { try XCTUnwrap(rendered[$0.destination], "\($0.bus) has no output") }
+        func difference(_ index: Int, latency: Int) -> Double {
+            var worst: Float = 0
+            for n in 0..<(expected[index].count - 2_048) {
+                worst = max(worst, abs(got[index][n + latency] - expected[index][n]))
+            }
+            return Double(worst)
+        }
+        let aligned: Int
+        if let known {
+            aligned = known
+        } else {
+            let first = try XCTUnwrap((0..<2_048).first { difference(0, latency: $0) < 1.0e-3 }, "no latency lines up")
+            aligned = (first..<min(first + 8, 2_048)).min { difference(0, latency: $0) < difference(0, latency: $1) }!
+        }
+        return (dbfs(routes.indices.reduce(0) { max($0, difference($1, latency: aligned)) }), aligned)
+    }
+
+    func testAConvertedSystemPlaysWhatTheOldRoutingPlayedAtEveryRate() throws {
+        for rate in Self.rates {
+            for mode in SpeakerCrossoverMode.allCases {
+                for topology in CrossoverTopology.allCases {
+                    for several in [false, true] {
+                        let state = oldState(mode, topology, rate: rate, limiter: nil, severalDACs: several)
+                        let routing = try XCTUnwrap(try converted(state).speakerRouting)
+                        XCTAssertEqual(Set(routing.outputEndpoints), Set(state.outputRouting!.routes.map(\.destination)))
+                        let (l, r) = twoSidedProgramme(rate: rate, scale: 0.5)
+                        let rendered = try renderConverted(routing, rate: rate, left: l, right: r)
+                        XCTAssertLessThan(
+                            try worstDifference(rendered, old: state, rate: rate, left: l, right: r).dbfs, -90,
+                            "\(mode) \(topology) several \(several) @\(rate)")
+                    }
+                }
+            }
+        }
+    }
+
+    /// The comparison above must be able to fail: swapped sides, a lost polarity and a lost crossover all show.
+    func testTheComparisonCatchesAWrongConversion() throws {
+        let rate = 48_000.0
+        let state = oldState(.biAmp, .linkwitzRiley24, rate: rate, limiter: nil, severalDACs: true)
+        let good = try XCTUnwrap(try converted(state).speakerRouting)
+        let (l, r) = twoSidedProgramme(rate: rate, scale: 0.5)
+        func difference(_ routing: SpeakerRoutingConfiguration, latency: Int? = nil) throws -> (dbfs: Double, latency: Int) {
+            try worstDifference(
+                try renderConverted(routing, rate: rate, left: l, right: r), old: state, rate: rate, left: l, right: r,
+                latency: latency)
+        }
+        let right = try difference(good)
+        XCTAssertLessThan(right.dbfs, -90)
+        var swapped = good
+        swapped.speakers[0].source = .program(1)
+        swapped.speakers[1].source = .program(0)
+        var polarity = good
+        polarity.speakers[1].ways[1].polarityInverted.toggle()
+        var full = good
+        full.speakers[1].ways[0].lowPass = nil
+        for wrong in [swapped, polarity, full] {
+            XCTAssertGreaterThan(try difference(wrong, latency: right.latency).dbfs, -60)
+        }
+    }
+
+    /// A low-frequency driver EQ band, held to -60 dBFS only: the old path runs driver EQ in single precision, whose
+    /// rounding noise at 150 Hz rises above -90 dBFS from 96 kHz up (the routing graph runs it in double).
+    func testALowFrequencyDriverEQIsCarriedAtEveryRate() throws {
+        for rate in Self.rates {
+            for mode in [SpeakerCrossoverMode.biAmp, .triAmp] {
+                let state = oldState(mode, .linkwitzRiley24, rate: rate, limiter: nil, severalDACs: false, lowHz: 150)
+                let routing = try XCTUnwrap(try converted(state).speakerRouting)
+                let (l, r) = twoSidedProgramme(rate: rate, scale: 0.5)
+                let rendered = try renderConverted(routing, rate: rate, left: l, right: r)
+                XCTAssertLessThan(
+                    try worstDifference(rendered, old: state, rate: rate, left: l, right: r).dbfs,
+                    rate <= 48_000 ? -90 : -60, "\(mode) @\(rate)")
+            }
+        }
+    }
+
+    func testAConvertedSystemKeepsEveryDriverLimiterAtEveryRate() throws {
+        for rate in Self.rates {
+            for mode in SpeakerCrossoverMode.allCases {
+                let state = oldState(mode, .linkwitzRiley24, rate: rate, limiter: -12, severalDACs: false)
+                let routing = try XCTUnwrap(try converted(state).speakerRouting)
+                let (l, r) = twoSidedProgramme(rate: rate, scale: 2.5)
+                let rendered = try renderConverted(routing, rate: rate, left: l, right: r)
+                for route in state.outputRouting!.routes where route.bus != .subMono {
+                    let way = try XCTUnwrap(routing.speakers.flatMap(\.ways).first { $0.endpoint == route.destination })
+                    XCTAssertEqual(way.limiter?.ceilingDB, -12, "\(route.bus)")
+                    let old = try oldOutput(route.bus, of: state, rate: rate, left: l, right: r)
+                    let new = try XCTUnwrap(rendered[route.destination])
+                    let was = dbfs(peakOf(old, from: old.count / 2)), now = dbfs(peakOf(new, from: new.count / 2))
+                    XCTAssertEqual(now, was, accuracy: 0.5, "\(mode) \(route.bus) @\(rate)")
+                }
+            }
+        }
+    }
+
+    /// The old routing never named a driver: the type is a guess, sweeps refuse it until the user names it, and the old
+    /// corner is the lowest it may go.
+    func testDriverTypesStayUnconfirmedAndNeverOutlawTheOldCrossover() throws {
+        for mode in SpeakerCrossoverMode.allCases {
+            let state = oldState(mode, .linkwitzRiley24, rate: 48_000, limiter: nil, severalDACs: false)
+            let next = try converted(state)
+            let routing = try XCTUnwrap(next.speakerRouting)
+            XCTAssertTrue(routing.speakers.flatMap(\.ways).allSatisfy { !$0.isDriverTypeKnown }, "\(mode)")
+            XCTAssertTrue(routing.driverRoleErrors.isEmpty, "\(mode)")
+            XCTAssertEqual(next.outputRouting?.enabled, false)
+            XCTAssertNil(next.speakerDriverProcessing)
+            XCTAssertNil(next.bassManagement.physicalOutputMode)
+            XCTAssertFalse(next.bassManagement.enabled)
+            XCTAssertEqual(LegacyRoutingConversion.convert(next), .notApplicable, "a second pass changes nothing")
+            let high = try XCTUnwrap(routing.speakers.first?.ways.last { $0.highPass != nil })
+            switch mode {
+            case .mainsSub:
+                XCTAssertEqual(high.role, .fullRange)
+                XCTAssertNil(high.lowestSafeHz)
+            case .biAmp:
+                XCTAssertEqual(high.role, .tweeter)
+                XCTAssertNil(high.lowestSafeHz, "the old corner is not a limit the user chose")
+                XCTAssertEqual(high.inheritedLowestSafeHz, 400)
+                XCTAssertEqual(high.effectiveLowestSafeHz, 400)
+                XCTAssertEqual(high.declaredLowestSafeHz, 1_500)
+            case .triAmp:
+                XCTAssertEqual(high.role, .tweeter)
+                XCTAssertNil(high.lowestSafeHz, "3 kHz is above a tweeter's usual limit")
+            }
+        }
+    }
+
+    /// A converted 400 Hz tweeter: the old corner is allowed only while nobody has said what the driver is.
+    private func convertedLowTweeter() throws -> (routing: SpeakerRoutingConfiguration, speaker: UUID, way: UUID) {
+        var state = oldState(.biAmp, .linkwitzRiley24, rate: 48_000, limiter: nil, severalDACs: false)
+        state.speakerDriverProcessing = nil
+        let routing = try XCTUnwrap(try converted(state).speakerRouting)
+        let speaker = routing.speakers[0]
+        return (routing, speaker.id, try XCTUnwrap(speaker.ways.last).id)
+    }
+
+    private func editor(_ routing: SpeakerRoutingConfiguration, enforce: Bool) -> SpeakerRoutingEditorModel {
+        SpeakerRoutingEditorModel(
+            configuration: routing,
+            context: SpeakerRoutingContext(programLanes: 2, subwoofers: 0, sampleRate: 48_000, enforceDriverRoles: enforce))
+    }
+
+    func testConfirmingAConvertedTweeterDoesNotAdoptTheOldCornerAsItsLimit() throws {
+        let (routing, speaker, id) = try convertedLowTweeter()
+        for enforce in [true, false] {
+            let model = editor(routing, enforce: enforce)
+            func way() -> RoutedWay { model.configuration.speakers[0].ways.last! }
+            model.confirmRole(way: id, speaker: speaker)
+            let refusal = try XCTUnwrap(model.roleRefusal, "enforced \(enforce)")
+            XCTAssertTrue(refusal.contains("1500 Hz") && refusal.contains("lowest safe frequency"), refusal)
+            model.setRole(.tweeter, way: id, speaker: speaker)
+            XCTAssertNotNil(model.roleRefusal)
+            XCTAssertEqual(model.configuration, routing, "it stays as it played")
+            // The field shows the type's limit; committing it unchanged enters nothing.
+            XCTAssertEqual(model.setLowestSafeHz(1_500, way: id, speaker: speaker), .applied)
+            XCTAssertEqual(model.configuration, routing)
+
+            // The driver's own figure, entered with its warning, then confirms.
+            guard case .needsConfirmation = model.setLowestSafeHz(400, way: id, speaker: speaker) else {
+                return XCTFail("a limit below a tweeter's asks first")
+            }
+            XCTAssertEqual(model.setLowestSafeHz(400, way: id, speaker: speaker, confirmed: true), .applied)
+            XCTAssertNil(way().inheritedLowestSafeHz)
+            model.confirmRole(way: id, speaker: speaker)
+            XCTAssertNil(model.roleRefusal)
+            XCTAssertTrue(way().isDriverTypeKnown)
+            XCTAssertEqual(way().effectiveLowestSafeHz, 400)
+        }
+    }
+
+    func testARaisedCrossoverOrAnotherTypeConfirmsAConvertedDriverWithoutTheOldCorner() throws {
+        let (routing, speaker, id) = try convertedLowTweeter()
+        let raised = editor(routing, enforce: true)
+        var spec = try XCTUnwrap(routing.speakers[0].ways.last?.highPass)
+        spec.cornerHz = 1_600
+        raised.setFilter(spec, edge: .highPass, way: id, speaker: speaker)
+        raised.confirmRole(way: id, speaker: speaker)
+        XCTAssertNil(raised.roleRefusal)
+        var way = try XCTUnwrap(raised.configuration.speakers[0].ways.last)
+        XCTAssertTrue(way.isDriverTypeKnown)
+        XCTAssertNil(way.inheritedLowestSafeHz)
+        XCTAssertEqual(way.effectiveLowestSafeHz, 1_500)
+
+        // A midrange may play from 200 Hz, so the 400 Hz corner suits it.
+        let other = editor(routing, enforce: true)
+        other.setRole(.midrange, way: id, speaker: speaker)
+        XCTAssertNil(other.roleRefusal)
+        way = try XCTUnwrap(other.configuration.speakers[0].ways.last)
+        XCTAssertNil(way.inheritedLowestSafeHz)
+        XCTAssertNil(way.lowestSafeHz)
+        XCTAssertEqual(way.effectiveLowestSafeHz, 200)
+    }
+
+    func testANewTypeKeepsAStoredFigureOnlyWhenItIsNoLooser() throws {
+        var way = try XCTUnwrap(try convertedLowTweeter().routing.speakers[0].ways.last)
+        way.role = .midrange
+        way.lowestSafeHz = 500
+        var tweeter = way
+        tweeter.confirmDriverType(as: .tweeter)
+        XCTAssertNil(tweeter.lowestSafeHz)
+        XCTAssertEqual(tweeter.effectiveLowestSafeHz, 1_500)
+        var woofer = way
+        woofer.confirmDriverType(as: .woofer)
+        XCTAssertEqual(woofer.effectiveLowestSafeHz, 500)
+    }
+
+    func testAStoredCopyWithNoTypeKeepsTheInferredOne() throws {
+        var state = oldState(.biAmp, .linkwitzRiley24, rate: 48_000, limiter: nil, severalDACs: false)
+            .migratingSpeakerRouting(enabled: true)
+        let last = try XCTUnwrap(state.speakerRouting?.speakers[0].ways.indices.last)
+        state.speakerRouting?.speakers[0].ways[last].role = nil
+        state.speakerRouting?.speakers[0].ways[last].roleInferred = nil
+        let way = try XCTUnwrap(try converted(state).speakerRouting?.speakers[0].ways.last)
+        XCTAssertEqual(way.role, .tweeter)
+        XCTAssertEqual(way.roleInferred, true)
+    }
+
+    func testTheInheritedCornerSurvivesSavingAndOldFilesStillDecode() throws {
+        let (routing, _, _) = try convertedLowTweeter()
+        let data = try JSONEncoder().encode(routing)
+        XCTAssertEqual(try JSONDecoder().decode(SpeakerRoutingConfiguration.self, from: data), routing)
+        let way = try XCTUnwrap(routing.speakers[0].ways.last)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(way)) as? [String: Any])
+        XCTAssertNotNil(json.removeValue(forKey: "inheritedLowestSafeHz"))
+        let old = try JSONDecoder().decode(RoutedWay.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertNil(old.inheritedLowestSafeHz)
+        XCTAssertEqual(old.effectiveLowestSafeHz, 1_500)
+    }
+
+    /// One bus sent to two outputs is two identical ways.
+    func testABusOnTwoOutputsConvertsToTwoIdenticalWays() throws {
+        var state = oldState(.biAmp, .linkwitzRiley48, rate: 48_000, limiter: -6, severalDACs: false)
+        let second = PhysicalOutputEndpoint(deviceUID: "other", channelIndex: 3)
+        let high = try XCTUnwrap(state.outputRouting?.routes.first { $0.bus == .leftHigh })
+        state.outputRouting?.routes.append(SpeakerOutputRoute(name: "Second", bus: .leftHigh, destination: second))
+        let routing = try XCTUnwrap(try converted(state).speakerRouting)
+        let (l, r) = twoSidedProgramme(rate: 48_000, scale: 0.5)
+        let rendered = try renderConverted(routing, rate: 48_000, left: l, right: r)
+        XCTAssertEqual(rendered[second], rendered[high.destination])
+        XCTAssertGreaterThan(peakOf(try XCTUnwrap(rendered[second])), 0.01)
+    }
+
+    func testWhatCannotBeCarriedExactlyIsRefused() throws {
+        let good = oldState(.biAmp, .linkwitzRiley24, rate: 48_000, limiter: -6, severalDACs: false)
+        _ = try converted(good)
+        var cases: [(String, PlaybackSystemState)] = []
+        func add(_ label: String, _ change: (inout PlaybackSystemState) -> Void) {
+            var state = good
+            change(&state)
+            cases.append((label, state))
+        }
+        add("limiter below the floor") { $0.speakerDriverProcessing?.buses[0].limiterThresholdDBFS = -25 }
+        add("EQ shape") { $0.speakerDriverProcessing?.buses[0].eqBands.append(
+            EQBand(type: .bandPass, frequencyHz: 1_000, gainDB: 0, q: 1)) }
+        add("bass management off") { $0.bassManagement.enabled = false }
+        add("no crossover mode") { $0.bassManagement.physicalOutputMode = nil }
+        add("another stored setup") {
+            $0.speakerRouting = SpeakerRoutingConfiguration(enabled: true, speakers: [
+                RoutedSpeaker(name: "Other", source: .program(0), ways: [
+                    RoutedWay(endpoint: PhysicalOutputEndpoint(deviceUID: "dac", channelIndex: 0))]),
+            ])
+        }
+        add("a bus the mode has not") {
+            $0.outputRouting?.routes.append(SpeakerOutputRoute(
+                name: "", bus: .subMono, destination: PhysicalOutputEndpoint(deviceUID: "dac", channelIndex: 7)))
+        }
+        add("boost below the corner") {
+            let index = $0.speakerDriverProcessing!.buses.firstIndex { $0.bus == .leftHigh }!
+            $0.speakerDriverProcessing!.buses[index].eqBands = [EQBand(type: .peaking, frequencyHz: 100, gainDB: 9, q: 2)]
+        }
+        for (label, state) in cases {
+            guard case .refused(let reason) = LegacyRoutingConversion.convert(state) else {
+                XCTFail("\(label): \(LegacyRoutingConversion.convert(state))")
+                continue
+            }
+            XCTAssertFalse(reason.isEmpty, label)
+        }
+    }
+
+    /// The old path designs matched and constant-Q driver bands its own way; a routing's plain section would differ.
+    func testADriverEQDesignTheRoutingCannotPlayIsRefused() throws {
+        var constantQ = EQBand(type: .peaking, frequencyHz: 10_000, gainDB: -4, q: 2, constantQ: true)
+        var matched = EQBand(type: .peaking, frequencyHz: 10_000, gainDB: -4, q: 2)
+        matched.filterMethod = .matched
+        let plain = EQBand(type: .peaking, frequencyHz: 10_000, gainDB: -4, q: 2)
+        for (band, design) in [(constantQ, "constant-Q"), (matched, "matched filter")] {
+            // The old path really does render it differently, at a rate where the two are apart.
+            let old = try band.compiledSections(sampleRate: 48_000)[0].coefficients
+            let standard = try plain.compiledSections(sampleRate: 48_000)[0].coefficients
+            XCTAssertGreaterThan(abs(old.b0 - standard.b0) + abs(old.a1 - standard.a1) + abs(old.a2 - standard.a2), 1.0e-4)
+            var state = oldState(.biAmp, .linkwitzRiley24, rate: 48_000, limiter: -6, severalDACs: false)
+            let index = try XCTUnwrap(state.speakerDriverProcessing?.buses.firstIndex { $0.bus == .leftHigh })
+            state.speakerDriverProcessing?.buses[index].eqBands = [band]
+            guard case .refused(let reason) = LegacyRoutingConversion.convert(state) else {
+                XCTFail(design)
+                continue
+            }
+            XCTAssertTrue(reason.contains(design), reason)
+        }
+        // At 0 dB every design is flat, so nothing is lost.
+        constantQ.gainDB = 0
+        var state = oldState(.biAmp, .linkwitzRiley24, rate: 48_000, limiter: -6, severalDACs: false)
+        state.speakerDriverProcessing?.buses[0].eqBands = [constantQ]
+        _ = try converted(state)
     }
 }

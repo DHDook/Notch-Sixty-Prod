@@ -353,6 +353,8 @@ final class ConfigurationSnapshotService: ObservableObject {
         // What the snapshot never captured stays exactly as the live profile has it.
         system.activeQuietZone = profiles.selectedSystemProfile?.state.activeQuietZone
         system.ambientCompensation = profiles.selectedSystemProfile?.state.ambientCompensation
+        // E36 S12: an old crossover is restored as what a launch and a backup restore make of it.
+        if case .converted(let converted) = LegacyRoutingConversion.convert(system) { system = converted }
         return (snapshot, system)
     }
 

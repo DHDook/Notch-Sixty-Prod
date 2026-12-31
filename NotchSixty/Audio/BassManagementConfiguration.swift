@@ -124,6 +124,9 @@ struct BassManagementConfiguration: Equatable, Codable, Sendable {
         }
     }
 
+    /// The stored upper corner, or the one the old splitter used when none was stored.
+    var effectiveUpperFrequencyHz: Double { upperFrequencyHz ?? max(frequencyHz + 1.0, frequencyHz * 2.0) }
+
     func makeSpeakerBusSplitterSnapshot(sampleRate: Double) throws -> N60SpeakerBusSplitterSnapshot {
         guard enabled, let physicalOutputMode else {
             throw BassManagementConfigurationError.physicalCrossoverModeRequired
@@ -132,7 +135,7 @@ struct BassManagementConfiguration: Equatable, Codable, Sendable {
               frequencyHz < sampleRate * 0.5 else {
             throw BassManagementConfigurationError.invalidFrequency(frequencyHz)
         }
-        let upper = upperFrequencyHz ?? max(frequencyHz + 1.0, frequencyHz * 2.0)
+        let upper = effectiveUpperFrequencyHz
         if physicalOutputMode == .triAmp {
             guard upper.isFinite, Self.speakerFrequencyRange.contains(upper),
                   upper > frequencyHz, upper < sampleRate * 0.5 else {

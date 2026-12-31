@@ -292,6 +292,17 @@ final class CrossoverSuggestionShipTests: XCTestCase {
         return (m, m.configuration.speakers[0])
     }
 
+    /// E36 S12: a converted tweeter's old 400 Hz corner keeps it playing, but is never a suggestion's lower bound.
+    func testASuggestionGoesByTheTypesLimitNotAnInheritedCorner() throws {
+        var (_, speaker) = twoWaySpeaker(rate: 48_000, captures: true)
+        let index = try XCTUnwrap(speaker.ways.firstIndex { $0.role == .tweeter })
+        speaker.ways[index].lowestSafeHz = nil
+        speaker.ways[index].roleInferred = true
+        speaker.ways[index].inheritedLowestSafeHz = 400
+        let suggested = try XCTUnwrap(CrossoverSuggestionPlanner.wayLines(speaker)?.first?.line.suggestedHz)
+        XCTAssertGreaterThanOrEqual(suggested, 1_500)
+    }
+
     func testRoutedTwoWaySuggestsAtOrAboveTheLowestSafeFrequencyAndUseMovesBothEdges() throws {
         for rate in Self.allRates {
             let label = "\(rate) Hz"

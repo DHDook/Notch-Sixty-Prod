@@ -143,6 +143,10 @@ struct RoutedWay: Identifiable, Codable, Equatable, Sendable {
     var roleInferred: Bool?
     /// E8 S13: true once the user switched the per-way limiter off, so the role default is not put back. Additive.
     var limiterDeclined: Bool?
+    /// E36 S12: the old physical crossover's corner, where it is below the type's normal limit. It holds only while the
+    /// type is unconfirmed, so a converted system keeps playing as before; it is never a limit the user chose.
+    /// Additive: a profile saved without it decodes unchanged.
+    var inheritedLowestSafeHz: Double?
     /// E8 S13: the long-term power limit; nil means none.
     var powerLimit: RoutingPowerLimit?
     /// E8 S16: the optional Linkwitz transform; nil means none. Additive, no schema bump.
@@ -151,8 +155,47 @@ struct RoutedWay: Identifiable, Codable, Equatable, Sendable {
     /// none. Cannot be combined with a linear-phase crossover or a linearisation (one FIR stage per way). Additive.
     var importedFIR: RoutingImportedFIR?
 
+    /// The type's normal limit, or the one the user entered: what a suggestion or a confirmed driver goes by.
+    var declaredLowestSafeHz: Double? { role == nil ? nil : (lowestSafeHz ?? role?.defaultLowestSafeHz) }
+
     /// The limit validation holds the high-pass to, nil when there is none.
-    var effectiveLowestSafeHz: Double? { role == nil ? nil : (lowestSafeHz ?? role?.defaultLowestSafeHz) }
+    var effectiveLowestSafeHz: Double? {
+        role != nil && roleInferred == true ? inheritedLowestSafeHz ?? declaredLowestSafeHz : declaredLowestSafeHz
+    }
+
+    /// Names the driver's type. A new type drops the old one's safe frequency; where the way still plays an old
+    /// crossover's corner, one at least as strict as the new type's is kept. That inherited corner never outlives this.
+    mutating func confirmDriverType(as role: DriverRole) {
+        let stricter = (lowestSafeHz ?? 0) >= (role.defaultLowestSafeHz ?? 0)
+        if self.role != role && !(inheritedLowestSafeHz != nil && stricter) { lowestSafeHz = nil }
+        self.role = role
+        roleInferred = nil
+        inheritedLowestSafeHz = nil
+    }
+
+    /// Why a way still playing an old crossover's corner cannot be confirmed as `role`; nil when it can.
+    func confirmationRefusal(as role: DriverRole) -> String? {
+        guard inheritedLowestSafeHz != nil else { return nil }
+        var way = self
+        way.confirmDriverType(as: role)
+        guard let safe = way.declaredLowestSafeHz else { return nil }
+        let single = SpeakerRoutingConfiguration(
+            speakers: [RoutedSpeaker(source: .program(0), ways: [way])])
+        let problem: String
+        if !SpeakerRoutingConfiguration.driverRoleErrors([way], label: { $0.name }).isEmpty {
+            problem = "its crossover does not meet"
+        } else if single.boostErrors(sampleRate: 384_000).contains(where: {
+            if case .boostBelowSafe = $0 { return true }
+            return false
+        }) {
+            problem = "an EQ boost reaches below"
+        } else {
+            return nil
+        }
+        return "Not confirmed: \(problem) the normal limit for a \(role.displayName.lowercased()) driver "
+            + "(\(Int(safe.rounded())) Hz). It keeps playing as before. Raise the crossover, or enter the driver's own "
+            + "lowest safe frequency from its data sheet in the routing editor on System > Speakers, then confirm."
+    }
 }
 
 /// One speaker: a source and 1 to 8 ways.
