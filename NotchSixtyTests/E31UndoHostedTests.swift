@@ -12,7 +12,10 @@ final class E31UndoHostedTests: XCTestCase {
 
     /// The flag's own default is what is tested (S7 part 4): no override.
     override func setUp() async throws { try requireGraduated(.signalPath) }
-    override func tearDown() async throws { flags.resetOverrides() }
+    override func tearDown() async throws {
+        DriverPathForTests.release()
+        flags.resetOverrides()
+    }
 
     // MARK: Fixtures
 
@@ -55,6 +58,7 @@ final class E31UndoHostedTests: XCTestCase {
 
     func testUndoOnTheSpeakersPagePutsBackTheGraphThatWasPlayingAtEveryRate() async throws {
         try requireGraduated(.clockSync)
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for rate in SignalPathFixtures.rates {
             let run = try ClockSyncEndToEndTests.start(rate: rate)
             let engine = run.engine

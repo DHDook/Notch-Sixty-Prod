@@ -367,6 +367,7 @@ final class SystemSetupRoutedTrimsTests: XCTestCase {
     /// E38 S54 (G235): the real Cancel of a crossover output wider than stereo on one device, from its own system and
     /// from another one, playing or not, puts the centre speaker's drivers back.
     func testCancelOfAWideCrossoverPutsTheCentreDriversBackFromItsOwnAndFromAnotherSystem() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for (away, playing) in [(false, false), (false, true), (true, false), (true, true)] {
             let rig = try OfflineSetupRig(rate: 48_000, seats: 1, outputChannels: 6)
             defer { rig.engine.removeTestingNChannelSession(); rig.tearDown() }

@@ -10,6 +10,8 @@ import XCTest
 final class MeasurementDropoutFollowupTests: XCTestCase {
     static var rates: [Double] { SystemSetupEndToEndTests.rates }
 
+    override func tearDown() async throws { DriverPathForTests.release() }
+
     // MARK: Fakes
 
     /// Take `n` adds `perTake[n]` late blocks between its begin and finish readings (reads alternate begin, finish).
@@ -326,6 +328,7 @@ final class MeasurementDropoutFollowupTests: XCTestCase {
     /// → the shared capture, with the protected way excitation played through the reference room. Only the first way's pass
     /// is scripted late.
     func testWayPassRetakesOnceThenWarnsAtEveryRate() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for rate in Self.rates {
             for (label, perTake, takes, warned) in [("clean", [UInt64(0)], 1, false), ("late once", [3, 0], 2, false),
                                                     ("late twice", [3, 2], 2, true)] {
