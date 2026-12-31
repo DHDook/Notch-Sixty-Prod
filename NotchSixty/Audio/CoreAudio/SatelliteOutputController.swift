@@ -181,11 +181,34 @@ struct SatelliteLatencySnapshot: Equatable {
 }
 
 final class SatelliteOutputController {
-    /// The routes this path serves: flag on, several devices, the selected output is the reference, no virtual driver.
+    /// The routes this path serves: flag on, several devices, the selected output is the reference. With the process tap an
+    /// ineligible route plays through an aggregate device; the virtual driver refuses it (`driverRefusal`).
     static func isEligible(routePlan: LiveNChannelOutputRoutePlan, selectedOutputUID: String, flagEnabled: Bool) -> Bool {
         flagEnabled && routePlan.usesMultiplePhysicalDevices && routePlan.referenceDeviceUID == selectedOutputUID
             && routePlan.orderedDeviceUIDs.count - 1 <= Int(N60_SATELLITE_MAX_SLOTS)
             && routePlan.orderedDeviceUIDs.contains(selectedOutputUID)
+    }
+
+    /// E36 S12: why the virtual driver cannot play a multi-device route, in words for the user; nil when the satellite
+    /// path serves it. The driver path reads a ring on one DAC's clock, so there is no aggregate device to fall back to.
+    static func driverRefusal(
+        routePlan: LiveNChannelOutputRoutePlan, selectedOutputUID: String, flagEnabled: Bool, devices: [AudioOutputDevice]
+    ) -> String? {
+        let limit = Int(N60_SATELLITE_MAX_SLOTS) + 1
+        if !flagEnabled { return "multi-DAC clock sync is turned off" }
+        if routePlan.orderedDeviceUIDs.count > limit {
+            return "it uses \(routePlan.orderedDeviceUIDs.count) DACs, and at most \(limit) can play at once"
+        }
+        if !isEligible(routePlan: routePlan, selectedOutputUID: selectedOutputUID, flagEnabled: flagEnabled) {
+            return "the selected output is not the group's main DAC"
+        }
+        if routePlan.orderedDeviceUIDs.contains(where: { uid in !devices.contains { $0.uid == uid } }) {
+            return "one of its DACs is not connected"
+        }
+        if layout(routePlan: routePlan, devices: devices) == nil {
+            return "its DACs have fewer output channels than the speaker setup uses"
+        }
+        return nil
     }
 
     /// Splits the flattened channel set by device in `orderedDeviceUIDs` order. Nil when a device is not in `devices`.

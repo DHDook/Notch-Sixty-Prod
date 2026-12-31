@@ -83,6 +83,21 @@ uint32_t n60_vd_forward_routes_nchannel(const N60ProgramChannelLayout *ringLayou
     return count;
 }
 
+uint32_t n60_vd_forward_routes_window(n60_vd_forward_route *routes, uint32_t count,
+                                      uint32_t firstChannel, uint32_t channelCount) {
+    if (routes == nullptr) return 0;
+    if (count > N60_VD_FORWARD_MAX_ROUTES) count = N60_VD_FORWARD_MAX_ROUTES;
+    uint32_t kept = 0;
+    for (uint32_t r = 0; r < count; ++r) {
+        const uint32_t channel = routes[r].outChannel;
+        if (channel < firstChannel || channel - firstChannel >= channelCount) continue;
+        routes[kept] = routes[r];
+        routes[kept].outChannel = channel - firstChannel;
+        ++kept;
+    }
+    return kept;
+}
+
 uint32_t n60_vd_forward_mix_routed(n60_vd_forward *s, float target, float step, const float *in, uint32_t inCh,
                                    const n60_vd_forward_route *routes, uint32_t routeCount, const N60OutputBuffer *buffers,
                                    uint32_t bufferCount, uint32_t firstFrame, uint32_t frames) {

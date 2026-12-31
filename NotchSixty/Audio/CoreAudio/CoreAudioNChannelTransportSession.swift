@@ -422,14 +422,17 @@ final class CoreAudioNChannelTransportSession {
         let driverRequest = DriverCaptureSelection.shared.current
         // E37 S2: the satellite path serves a multi-device route when the flag is on (the flag is read here, in Swift).
         let satelliteDriver = satelliteDriver ?? CoreAudioSatelliteDriver()
-        let satelliteLayout = driverRequest == nil && SatelliteOutputController.isEligible(
-            routePlan: routePlan, selectedOutputUID: selectedOutput.uid,
-            flagEnabled: satelliteFlagEnabled ?? FeatureFlags.isEnabledProcessWide(.clockSync))
-            ? SatelliteOutputController.layout(routePlan: routePlan, devices: satelliteDriver.outputDevices()) : nil
+        let satelliteFlag = satelliteFlagEnabled ?? FeatureFlags.isEnabledProcessWide(.clockSync)
+        // One device list for the refusal, the layout and the driver's rates, so they cannot disagree.
+        let satelliteDevices = routePlan.usesMultiplePhysicalDevices ? satelliteDriver.outputDevices() : []
+        let satelliteLayout = SatelliteOutputController.isEligible(
+            routePlan: routePlan, selectedOutputUID: selectedOutput.uid, flagEnabled: satelliteFlag)
+            ? SatelliteOutputController.layout(routePlan: routePlan, devices: satelliteDevices) : nil
         let usesAggregateOutput = routePlan.usesMultiplePhysicalDevices && satelliteLayout == nil
         do {
-            if driverRequest != nil, routePlan.usesMultiplePhysicalDevices {
-                throw DriverCaptureError.unsupportedSession("a multi-device output")
+            if driverRequest != nil {
+                try Self.requireDriverServes(
+                    routePlan: routePlan, selectedOutput: selectedOutput, flagEnabled: satelliteFlag, devices: satelliteDevices)
             }
             let processObject = try Self.currentProcessObjectID()
             let description = ProcessTapSpec(
@@ -768,17 +771,17 @@ final class CoreAudioNChannelTransportSession {
                 ? aggregateDeviceID
                 : selectedOutput.deviceID
             let clientData = UnsafeMutableRawPointer(newBridge)
+            // E36 S12: one satellite path for both inputs; only who calls the master callback differs.
+            if let satelliteLayout {
+                try makeSatellitePath(
+                    satelliteLayout, bridge: newBridge, sampleRate: outputFormat.sampleRate,
+                    bufferFrames: outputBufferFrames, driver: satelliteDriver, events: AudioHardwareEventMonitor())
+            }
             if let driverRequest, let driverLayout {
-                let attachment = try DriverCaptureAttachment.open(
-                    driverRequest, outputUID: selectedOutput.uid, outputDeviceID: selectedOutput.deviceID,
-                    dacRate: outputFormat.sampleRate, maxCallbackFrames: outputBufferFrames,
-                    layout: driverLayout, clientData: clientData,
-                    captureProc: N60LiveNChannelCaptureIOProc, outputProc: N60LiveNChannelOutputIOProc)
-                // E36 S8b (G30): each ring role to the physical channel the graph maps it to (no ways, no subs).
-                attachment.setForwardRoutes(DriverCaptureAttachment.nChannelForwardRoutes(
-                    ringLayout: inputMap.streamLayout, programLayout: graphBox.value.programLayout,
-                    map: graphBox.value.outputMap))
-                driverAttachment = attachment
+                let attachment = try attachDriver(
+                    driverRequest, layout: driverLayout, inputMap: inputMap, renderGraph: graphBox.value, bridge: newBridge,
+                    dacRate: outputFormat.sampleRate, bufferFrames: outputBufferFrames,
+                    satelliteLayout: satelliteLayout, satelliteDevices: satelliteDevices)
                 try Self.check(
                     AudioDeviceCreateIOProcID(outputDeviceID, N60VirtualRingOutputIOProc, attachment.outputClientData, &outputIOProcID),
                     operation: "create virtual driver semantic output IOProc"
@@ -786,21 +789,9 @@ final class CoreAudioNChannelTransportSession {
             } else {
                 var outputProc: AudioDeviceIOProc = N60LiveNChannelOutputIOProc
                 var outputClientData = clientData
-                if let satelliteLayout {
-                    let tee = N60SatelliteTeeCreate(
-                        newBridge, routePlan.physicalChannelCount, satelliteLayout.master.firstChannel,
-                        satelliteLayout.master.channelCount, max(outputBufferFrames &* 2, 8192))
-                    guard let tee else { throw LiveNChannelTransportError.ioProcUnavailable(role: "satellite output") }
-                    satelliteTee = tee
-                    satelliteController = SatelliteOutputController(
-                        tee: tee, satellites: satelliteLayout.satellites, masterRate: outputFormat.sampleRate,
-                        masterBufferFrames: outputBufferFrames, driver: satelliteDriver, events: AudioHardwareEventMonitor(),
-                        masterUID: satelliteLayout.master.uid)
-                    guard satelliteController != nil else {
-                        throw LiveNChannelTransportError.ioProcUnavailable(role: "satellite output")
-                    }
+                if let satelliteTee {
                     outputProc = N60SatelliteMasterIOProc
-                    outputClientData = UnsafeMutableRawPointer(tee)
+                    outputClientData = UnsafeMutableRawPointer(satelliteTee)
                 }
                 try Self.check(
                     AudioDeviceCreateIOProcID(
@@ -848,7 +839,8 @@ final class CoreAudioNChannelTransportSession {
         outputBufferFrames: UInt32 = 512,
         unifiedGraphConfiguration: UnifiedGraphConfiguration,
         ancFeedSplitter: N60SpeakerBusSplitterSnapshot? = nil,
-        satelliteDriver: SatelliteDeviceDriving? = nil
+        satelliteDriver: SatelliteDeviceDriving? = nil,
+        driverRequest: DriverCaptureSelection.Request? = nil
     ) throws {
         self.selectedOutput = selectedOutput
         self.routePlan = routePlan
@@ -896,26 +888,112 @@ final class CoreAudioNChannelTransportSession {
         if hostedAnc != nil { N60LiveNChannelBridgeSetOutputGainImmediate(newBridge, 1) }
         // E37 S6: with a fake driver, the satellite path is built exactly as the production init builds it (same
         // eligibility, layout, tee and controller); only the master IOProc is left to the test, which calls it directly.
-        if let satelliteDriver, SatelliteOutputController.isEligible(
-            routePlan: routePlan, selectedOutputUID: selectedOutput.uid,
-            flagEnabled: FeatureFlags.isEnabledProcessWide(.clockSync)),
-           let layout = SatelliteOutputController.layout(routePlan: routePlan, devices: satelliteDriver.outputDevices()) {
-            guard let tee = N60SatelliteTeeCreate(
-                newBridge, routePlan.physicalChannelCount, layout.master.firstChannel, layout.master.channelCount,
-                max(outputBufferFrames &* 2, 8192)) else {
-                stop(fadeOut: false)
-                throw LiveNChannelTransportError.ioProcUnavailable(role: "satellite output")
+        // E36 S12: with a driver request too, the ring is attached exactly as the production init attaches it, and the
+        // test calls the DAC's `N60VirtualRingOutputIOProc` with `testingDriverOutputClientData`.
+        do {
+            let flag = FeatureFlags.isEnabledProcessWide(.clockSync)
+            let satelliteDevices = satelliteDriver?.outputDevices() ?? []
+            if driverRequest != nil, satelliteDriver != nil {
+                try Self.requireDriverServes(
+                    routePlan: routePlan, selectedOutput: selectedOutput, flagEnabled: flag, devices: satelliteDevices)
             }
-            satelliteTee = tee
-            satelliteController = SatelliteOutputController(
-                tee: tee, satellites: layout.satellites, masterRate: sampleRate, masterBufferFrames: outputBufferFrames,
-                driver: satelliteDriver, events: nil, masterUID: layout.master.uid)
-            guard satelliteController != nil else {
-                stop(fadeOut: false)
-                throw LiveNChannelTransportError.ioProcUnavailable(role: "satellite output")
+            var satelliteLayout: SatelliteLayoutPair?
+            if satelliteDriver != nil, SatelliteOutputController.isEligible(
+                routePlan: routePlan, selectedOutputUID: selectedOutput.uid, flagEnabled: flag) {
+                satelliteLayout = SatelliteOutputController.layout(routePlan: routePlan, devices: satelliteDevices)
+            }
+            if let satelliteLayout, let satelliteDriver {
+                try makeSatellitePath(
+                    satelliteLayout, bridge: newBridge, sampleRate: sampleRate, bufferFrames: outputBufferFrames,
+                    driver: satelliteDriver, events: nil)
+            }
+            if let driverRequest {
+                guard let layout = VirtualDeviceLayout.layout(carrying: renderGraph.programLayout) else {
+                    throw DriverCaptureError.unsupportedChannelCount(Int(renderGraph.programLayout.channelCount))
+                }
+                _ = try attachDriver(
+                    driverRequest, layout: layout, inputMap: inputMap, renderGraph: renderGraph, bridge: newBridge,
+                    dacRate: sampleRate, bufferFrames: outputBufferFrames, satelliteLayout: satelliteLayout,
+                    satelliteDevices: satelliteDevices)
             }
             satelliteController?.start()
+        } catch {
+            stop(fadeOut: false)
+            throw error
         }
+    }
+
+    private typealias SatelliteLayoutPair = (master: SatelliteChannelLayout, satellites: [SatelliteChannelLayout])
+
+    /// E36 S12: the driver path reads a ring on the selected DAC's clock and has no aggregate device, so a group the
+    /// satellite path cannot serve is refused, saying why.
+    private static func requireDriverServes(
+        routePlan: LiveNChannelOutputRoutePlan, selectedOutput: AudioOutputDevice, flagEnabled: Bool,
+        devices: [AudioOutputDevice]
+    ) throws {
+        guard routePlan.usesMultiplePhysicalDevices else { return }
+        if let reason = SatelliteOutputController.driverRefusal(
+            routePlan: routePlan, selectedOutputUID: selectedOutput.uid, flagEnabled: flagEnabled,
+            devices: devices) {
+            throw DriverCaptureError.unsupportedGroup(reason)
+        }
+    }
+
+    /// E37 S2: the tee that replaces the master's output callback, and the controller that runs the other DACs.
+    private func makeSatellitePath(
+        _ layout: SatelliteLayoutPair, bridge: UnsafeMutablePointer<N60LiveNChannelBridge>, sampleRate: Double,
+        bufferFrames: UInt32, driver: SatelliteDeviceDriving, events: AudioHardwareEvents?
+    ) throws {
+        guard let tee = N60SatelliteTeeCreate(
+            bridge, routePlan.physicalChannelCount, layout.master.firstChannel, layout.master.channelCount,
+            max(bufferFrames &* 2, 8192)) else {
+            throw LiveNChannelTransportError.ioProcUnavailable(role: "satellite output")
+        }
+        satelliteTee = tee
+        satelliteController = SatelliteOutputController(
+            tee: tee, satellites: layout.satellites, masterRate: sampleRate, masterBufferFrames: bufferFrames,
+            driver: driver, events: events, masterUID: layout.master.uid)
+        guard satelliteController != nil else {
+            throw LiveNChannelTransportError.ioProcUnavailable(role: "satellite output")
+        }
+    }
+
+    /// E36 S3b/S12: the ring source for this session. For a DAC group the pump's output proc is the satellite master
+    /// callback (its own client data, the tee), only the rates every DAC offers are given to the driver, and the
+    /// processing-off forward keeps to the main DAC's channels (G76: the other DACs stay silent while forwarding).
+    private func attachDriver(
+        _ request: DriverCaptureSelection.Request, layout: VirtualDeviceLayout, inputMap: N60ProgramInputMap,
+        renderGraph: N60LiveNChannelRenderGraph, bridge: UnsafeMutablePointer<N60LiveNChannelBridge>, dacRate: Double,
+        bufferFrames: UInt32, satelliteLayout: SatelliteLayoutPair?, satelliteDevices: [AudioOutputDevice]
+    ) throws -> DriverCaptureAttachment {
+        var request = request
+        var outputProc: AudioDeviceIOProc = N60LiveNChannelOutputIOProc
+        var outputClientData: UnsafeMutableRawPointer?
+        if let satelliteLayout, let satelliteTee {
+            outputProc = N60SatelliteMasterIOProc
+            outputClientData = UnsafeMutableRawPointer(satelliteTee)
+            let members = satelliteDevices.filter { device in satelliteLayout.satellites.contains { $0.uid == device.uid } }
+            let offered = request.dacRates
+            request.dacRates = { deviceID, current in
+                offered(deviceID, current).filter { rate in
+                    rate == current || members.allSatisfy { $0.supports(sampleRate: rate) }
+                }
+            }
+        }
+        let attachment = try DriverCaptureAttachment.open(
+            request, outputUID: selectedOutput.uid, outputDeviceID: selectedOutput.deviceID, dacRate: dacRate,
+            maxCallbackFrames: bufferFrames, layout: layout, clientData: UnsafeMutableRawPointer(bridge),
+            captureProc: N60LiveNChannelCaptureIOProc, outputProc: outputProc, outputClientData: outputClientData)
+        // E36 S8b (G30): each ring role to the physical channel the graph maps it to (no ways, no subs).
+        var routes = DriverCaptureAttachment.nChannelForwardRoutes(
+            ringLayout: inputMap.streamLayout, programLayout: renderGraph.programLayout, map: renderGraph.outputMap)
+        if let satelliteLayout {
+            routes = DriverCaptureAttachment.forwardRoutes(
+                routes, window: satelliteLayout.master.firstChannel, channelCount: satelliteLayout.master.channelCount)
+        }
+        attachment.setForwardRoutes(routes)
+        driverAttachment = attachment
+        return attachment
     }
 
     deinit {
@@ -969,6 +1047,8 @@ final class CoreAudioNChannelTransportSession {
 
     /// Test seam (E37 S6): the satellite tee the test drives with `N60SatelliteMasterIOProc` and the slot IOProcs.
     var testingSatelliteTee: UnsafeMutablePointer<N60SatelliteTee>? { satelliteTee }
+    /// Test seam (E36 S12): what Core Audio would hand the DAC's `N60VirtualRingOutputIOProc`; nil without the driver.
+    var testingDriverOutputClientData: UnsafeMutableRawPointer? { driverAttachment?.outputClientData }
 
     /// Test seam (G29): replaces the bridge's host-time sink while no block runs; nil restores the feed's own sink.
     func testingSwapHostTimeSink(_ function: N60LiveNChannelHostTimeSinkFunction?, context: UnsafeMutableRawPointer?) {
@@ -1337,12 +1417,13 @@ final class CoreAudioNChannelTransportSession {
             self.captureIOProcID = nil
         }
         satelliteController = nil
+        // The driver's pump holds the tee (E36 S12): it goes first.
+        driverAttachment?.close()
+        driverAttachment = nil
         if let satelliteTee {
             N60SatelliteTeeDestroy(satelliteTee)
             self.satelliteTee = nil
         }
-        driverAttachment?.close()
-        driverAttachment = nil
         captureSource.close()
         // The worker reads the bridge's loudness ring; it must be quiet before the bridge goes.
         wideLoudnessWorker?.stop()

@@ -35,6 +35,11 @@ N60VirtualRingPump * _Nullable N60VirtualRingPumpCreateWithProcs(
     uint32_t channels, const void * _Nonnull ringBase, size_t ringBytes, uint32_t primeFrames, uint32_t maxFrames);
 void N60VirtualRingPumpDestroy(N60VirtualRingPump * _Nullable pump);
 
+/// Control plane (E36 S12). Gives `outputProc` its own client data when it is not the capture proc's: for a group of DACs
+/// the output proc is the satellite master callback and takes the satellite tee. Set before IO starts and never changed
+/// while the DAC IOProc runs; the pointer must outlive that IOProc. NULL leaves the capture proc's client data.
+void N60VirtualRingPumpConfigureOutputClientData(N60VirtualRingPump * _Nullable pump, void * _Nullable clientData);
+
 /// Control plane. The DAC's rate; call before IO starts. The forward gain slews at it (E36 S8: 20 ms for a full-scale
 /// change), and a ring whose header carries another rate is read as silence until the two agree.
 void N60VirtualRingPumpConfigureForward(N60VirtualRingPump * _Nullable pump, double sampleRate);
@@ -54,7 +59,8 @@ float N60VirtualRingPumpForwardGain(const N60VirtualRingPump * _Nullable pump);
 /// Silence while the ring primes, after an underrun or while its rate is not the DAC's, so the bridge always receives a full block.
 N60_RT_NONBLOCKING_C void N60VirtualRingPumpProcess(N60VirtualRingPump * _Nonnull pump, uint32_t frames);
 
-/// The DAC's IOProc for the driver path: pumps the ring into the bridge, then runs N60OutputIOProc on the same buffers.
+/// The DAC's IOProc for the driver path: pumps the ring into the bridge, then runs the session's output proc (the output
+/// proc above, with the client data configured for it) on the same buffers.
 /// `clientData` is the pump. One IOProc, one clock: no second device is read (E36 design note 9).
 N60_RT_NONBLOCKING_C OSStatus N60VirtualRingOutputIOProc(
     AudioDeviceID inDevice, const AudioTimeStamp * _Nonnull inNow, const AudioBufferList * _Nonnull inInputData,

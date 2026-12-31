@@ -562,6 +562,18 @@ static void testForwardRouteBuilders() {
     CHECK(n == 1 && r[0].ringChannel == 0 && r[0].outChannel == 6, "only the single-lane full-range role is forwarded");
 }
 
+// E36 S12: the DAC that reads the ring writes only its own channels of a group's flattened set.
+static void testForwardRouteWindow() {
+    n60_vd_forward_route r[4] = {{0, 0, 1.0f, 0}, {1, 4, 1.0f, 0}, {1, 5, 0.5f, 0}, {0, 8, 1.0f, 0}};
+    CHECK(n60_vd_forward_routes_window(r, 4, 4, 4) == 2, "only the window's routes remain");
+    CHECK(r[0].ringChannel == 1 && r[0].outChannel == 0 && r[1].outChannel == 1 && r[1].weight == 0.5f,
+          "renumbered from the window's first channel, in order");
+    n60_vd_forward_route first[2] = {{0, 1, 1.0f, 0}, {1, 4, 1.0f, 0}};
+    CHECK(n60_vd_forward_routes_window(first, 2, 0, 4) == 1 && first[0].outChannel == 1, "the window end is exclusive");
+    CHECK(n60_vd_forward_routes_window(first, 1, 0, 0) == 0, "an empty window keeps nothing");
+    CHECK(n60_vd_forward_routes_window(nullptr, 3, 0, 4) == 0, "null routes");
+}
+
 int main() {
     testGeometry();
     for (double rate : kRates)
@@ -579,6 +591,7 @@ int main() {
     testForwardChunkedAndSplit();
     testRoutedForward();
     testForwardRouteBuilders();
+    testForwardRouteWindow();
     if (failures) { std::fprintf(stderr, "%d failures\n", failures); return 1; }
     std::puts("vd ring tests passed");
     return 0;

@@ -109,6 +109,9 @@ enum ProcessingOffSilenceStatus: Equatable, Sendable {
     /// The virtual driver path with the switch off (E36 S8): the session passes the driver's audio to the output
     /// unprocessed at the app's volume. macOS cannot play it directly, because the virtual device is the default output.
     case forwarded(outputName: String)
+    /// E36 S12 (G76): `forwarded` with a group of DACs. The forward is written on the main DAC's callback after the bridge,
+    /// so only that DAC plays; the others stay silent.
+    case forwardedToGroupMain(outputName: String)
     /// Processing has never run on this Mac, so system-audio permission is not known; no silent session is started
     /// (it would ask for permission before the user pressed Start).
     case notYetRun
@@ -138,7 +141,7 @@ enum ProcessingOffPresentation {
         case .inactive: return nil
         case .silenced: return "Processing off: output silenced"
         case .starting: return "Processing off: silencing the output"
-        case .passThrough, .forwarded, .notYetRun, .noOutput, .unavailable, .heldByAnotherApp:
+        case .passThrough, .forwarded, .forwardedToGroupMain, .notYetRun, .noOutput, .unavailable, .heldByAnotherApp:
             return "Processing off: audio plays unprocessed"
         }
     }
@@ -155,6 +158,8 @@ enum ProcessingOffPresentation {
             return "Other apps play directly to the output at the device's own level. The volume control works only while processing is on."
         case .forwarded(let name):
             return "Notch Sixty passes other apps' audio to \(name) unprocessed, at the volume it holds. The volume control works only while processing is on."
+        case .forwardedToGroupMain(let name):
+            return "Other apps' audio plays only on full-range speaker outputs of \(name), unprocessed and at the volume it holds; with none there, nothing plays. The other DACs of the group stay silent, as do crossover and subwoofer outputs. The volume control works only while processing is on."
         case .notYetRun:
             return "Silencing starts after processing has run once on this Mac. Until then other apps play directly to the output."
         case .noOutput:
@@ -593,7 +598,9 @@ final class ProcessingOffSilenceCoordinator {
         guard let output else { return set(.noOutput) }
         if let holder = exclusiveHolder(output.uid) { return set(.heldByAnotherApp(holder)) }
         if engine.isRunningSilentWhileOff {
-            return set(forwarding ? .forwarded(outputName: output.name) : .silenced(outputName: output.name))
+            guard forwarding else { return set(.silenced(outputName: output.name)) }
+            let group = engine.nChannelTransportSession?.routePlan.usesMultiplePhysicalDevices == true
+            return set(group ? .forwardedToGroupMain(outputName: output.name) : .forwarded(outputName: output.name))
         }
         if engine.processingOffHoldBuilt { return set(.unavailable("Notch Sixty is reconnecting to the output.")) }
         if silentStartTask != nil { return set(.starting(outputName: output.name)) }
