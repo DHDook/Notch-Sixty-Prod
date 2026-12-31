@@ -1034,17 +1034,22 @@ extension SpeakerRoutingEditorModel {
         configuration.speakers.flatMap(\.ways).filter { $0.roleInferred == true }.map(\.id)
     }
 
+    private func way(_ wayID: UUID, speaker id: UUID) -> RoutedWay? {
+        configuration.speakers.first { $0.id == id }?.ways.first { $0.id == wayID }
+    }
+
     func confirmRole(way: UUID, speaker: UUID) {
-        editWay(way, speaker: speaker) { $0.roleInferred = nil }
+        guard let role = self.way(way, speaker: speaker)?.role else { return }
+        setRole(role, way: way, speaker: speaker)
     }
 
     /// Sets the role (confirming it). Refused with a reason when the way's high-pass would break the role's rule.
     func setRole(_ role: DriverRole, way: UUID, speaker: UUID) {
-        editWay(way, speaker: speaker) {
-            if $0.role != role { $0.lowestSafeHz = nil }
-            $0.role = role
-            $0.roleInferred = nil
+        if let refusal = self.way(way, speaker: speaker)?.confirmationRefusal(as: role) {
+            roleRefusal = refusal
+            return
         }
+        editWay(way, speaker: speaker) { $0.confirmDriverType(as: role) }
     }
 
     /// Changes the lowest safe frequency (nil returns to the role's default). Lowering it below the current limit asks
@@ -1055,8 +1060,10 @@ extension SpeakerRoutingEditorModel {
               current.role != nil else { return .refused("Set the driver's role first.") }
         roleRefusal = nil
         if let hz, !(hz.isFinite && hz > 0 && hz <= 20_000) { return .refused("The frequency is not valid.") }
+        // The field shows the normal limit over an inherited corner: committing it unchanged enters nothing.
+        if current.inheritedLowestSafeHz != nil && hz == current.declaredLowestSafeHz { return .applied }
         let target = hz ?? current.role?.defaultLowestSafeHz
-        if let target, let limit = current.effectiveLowestSafeHz, target < limit, !confirmed {
+        if let target, let limit = current.declaredLowestSafeHz, target < limit, !confirmed {
             return .needsConfirmation(
                 "Lowering the safe frequency to \(Int(target)) Hz lets deep bass reach this driver. "
                 + "A tweeter or midrange can be destroyed by it. Only do this if the driver's data sheet allows it.")
@@ -1065,7 +1072,10 @@ extension SpeakerRoutingEditorModel {
             return .needsConfirmation(
                 "Removing the limit lets any bass reach this driver, and a tweeter or midrange can be destroyed by it.")
         }
-        editWay(way, speaker: speaker) { $0.lowestSafeHz = hz }
+        editWay(way, speaker: speaker) {
+            $0.lowestSafeHz = hz
+            $0.inheritedLowestSafeHz = nil
+        }
         if let refusal = roleRefusal { return .refused(refusal) }
         return .applied
     }

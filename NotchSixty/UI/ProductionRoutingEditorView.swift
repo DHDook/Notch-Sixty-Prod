@@ -566,7 +566,7 @@ struct ProductionRoutingEditorView: View {
             }
             .frame(width: 220)
             if way.role != nil {
-                numberField("Lowest safe Hz", value: way.effectiveLowestSafeHz ?? 0) { v in
+                numberField("Lowest safe Hz", value: way.declaredLowestSafeHz ?? 0) { v in
                     let hz: Double? = v > 0 ? v : nil
                     if case .needsConfirmation(let message) = model.setLowestSafeHz(
                         hz, way: way.id, speaker: speaker.id) {
@@ -579,6 +579,12 @@ struct ProductionRoutingEditorView: View {
             if way.roleInferred == true {
                 Text("Suggested from this way's position.").font(.caption).foregroundStyle(.secondary)
                 Button("Confirm") { model.confirmRole(way: way.id, speaker: speaker.id) }
+                if let inherited = way.inheritedLowestSafeHz {
+                    Text("Plays the old crossover at \(Int(inherited.rounded())) Hz. To confirm, raise the crossover or "
+                        + "enter the driver's own lowest safe frequency.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 420, alignment: .leading)
+                }
             }
         }
     }

@@ -300,7 +300,10 @@ struct PlayedLevels {
         moved.highPass = way.highPass
         moved.lowPass = way.lowPass
         moved.realisation = way.realisation
-        if moved.role == nil { (moved.role, moved.roleInferred, moved.lowestSafeHz) = (way.role, way.roleInferred, way.lowestSafeHz) }
+        if moved.role == nil {
+            (moved.role, moved.roleInferred, moved.lowestSafeHz, moved.inheritedLowestSafeHz)
+                = (way.role, way.roleInferred, way.lowestSafeHz, way.inheritedLowestSafeHz)
+        }
     }
 
     /// What a way plays with that only a routing can hold, in words; nil for a plain way.

@@ -691,12 +691,93 @@ extension SpeakerRoutingMigrationTests {
                 XCTAssertNil(high.lowestSafeHz)
             case .biAmp:
                 XCTAssertEqual(high.role, .tweeter)
-                XCTAssertEqual(high.lowestSafeHz, 400)
+                XCTAssertNil(high.lowestSafeHz, "the old corner is not a limit the user chose")
+                XCTAssertEqual(high.inheritedLowestSafeHz, 400)
+                XCTAssertEqual(high.effectiveLowestSafeHz, 400)
+                XCTAssertEqual(high.declaredLowestSafeHz, 1_500)
             case .triAmp:
                 XCTAssertEqual(high.role, .tweeter)
                 XCTAssertNil(high.lowestSafeHz, "3 kHz is above a tweeter's usual limit")
             }
         }
+    }
+
+    /// A converted 400 Hz tweeter: the old corner is allowed only while nobody has said what the driver is.
+    private func convertedLowTweeter() throws -> (routing: SpeakerRoutingConfiguration, speaker: UUID, way: UUID) {
+        var state = oldState(.biAmp, .linkwitzRiley24, rate: 48_000, limiter: nil, severalDACs: false)
+        state.speakerDriverProcessing = nil
+        let routing = try XCTUnwrap(try converted(state).speakerRouting)
+        let speaker = routing.speakers[0]
+        return (routing, speaker.id, try XCTUnwrap(speaker.ways.last).id)
+    }
+
+    private func editor(_ routing: SpeakerRoutingConfiguration, enforce: Bool) -> SpeakerRoutingEditorModel {
+        SpeakerRoutingEditorModel(
+            configuration: routing,
+            context: SpeakerRoutingContext(programLanes: 2, subwoofers: 0, sampleRate: 48_000, enforceDriverRoles: enforce))
+    }
+
+    func testConfirmingAConvertedTweeterDoesNotAdoptTheOldCornerAsItsLimit() throws {
+        let (routing, speaker, id) = try convertedLowTweeter()
+        for enforce in [true, false] {
+            let model = editor(routing, enforce: enforce)
+            func way() -> RoutedWay { model.configuration.speakers[0].ways.last! }
+            model.confirmRole(way: id, speaker: speaker)
+            let refusal = try XCTUnwrap(model.roleRefusal, "enforced \(enforce)")
+            XCTAssertTrue(refusal.contains("1500 Hz") && refusal.contains("lowest safe frequency"), refusal)
+            model.setRole(.tweeter, way: id, speaker: speaker)
+            XCTAssertNotNil(model.roleRefusal)
+            XCTAssertEqual(model.configuration, routing, "it stays as it played")
+            // The field shows the type's limit; committing it unchanged enters nothing.
+            XCTAssertEqual(model.setLowestSafeHz(1_500, way: id, speaker: speaker), .applied)
+            XCTAssertEqual(model.configuration, routing)
+
+            // The driver's own figure, entered with its warning, then confirms.
+            guard case .needsConfirmation = model.setLowestSafeHz(400, way: id, speaker: speaker) else {
+                return XCTFail("a limit below a tweeter's asks first")
+            }
+            XCTAssertEqual(model.setLowestSafeHz(400, way: id, speaker: speaker, confirmed: true), .applied)
+            XCTAssertNil(way().inheritedLowestSafeHz)
+            model.confirmRole(way: id, speaker: speaker)
+            XCTAssertNil(model.roleRefusal)
+            XCTAssertTrue(way().isDriverTypeKnown)
+            XCTAssertEqual(way().effectiveLowestSafeHz, 400)
+        }
+    }
+
+    func testARaisedCrossoverOrAnotherTypeConfirmsAConvertedDriverWithoutTheOldCorner() throws {
+        let (routing, speaker, id) = try convertedLowTweeter()
+        let raised = editor(routing, enforce: true)
+        var spec = try XCTUnwrap(routing.speakers[0].ways.last?.highPass)
+        spec.cornerHz = 1_600
+        raised.setFilter(spec, edge: .highPass, way: id, speaker: speaker)
+        raised.confirmRole(way: id, speaker: speaker)
+        XCTAssertNil(raised.roleRefusal)
+        var way = try XCTUnwrap(raised.configuration.speakers[0].ways.last)
+        XCTAssertTrue(way.isDriverTypeKnown)
+        XCTAssertNil(way.inheritedLowestSafeHz)
+        XCTAssertEqual(way.effectiveLowestSafeHz, 1_500)
+
+        // A midrange may play from 200 Hz, so the 400 Hz corner suits it.
+        let other = editor(routing, enforce: true)
+        other.setRole(.midrange, way: id, speaker: speaker)
+        XCTAssertNil(other.roleRefusal)
+        way = try XCTUnwrap(other.configuration.speakers[0].ways.last)
+        XCTAssertNil(way.inheritedLowestSafeHz)
+        XCTAssertNil(way.lowestSafeHz)
+        XCTAssertEqual(way.effectiveLowestSafeHz, 200)
+    }
+
+    func testTheInheritedCornerSurvivesSavingAndOldFilesStillDecode() throws {
+        let (routing, _, _) = try convertedLowTweeter()
+        let data = try JSONEncoder().encode(routing)
+        XCTAssertEqual(try JSONDecoder().decode(SpeakerRoutingConfiguration.self, from: data), routing)
+        let way = try XCTUnwrap(routing.speakers[0].ways.last)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(way)) as? [String: Any])
+        XCTAssertNotNil(json.removeValue(forKey: "inheritedLowestSafeHz"))
+        let old = try JSONDecoder().decode(RoutedWay.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertNil(old.inheritedLowestSafeHz)
+        XCTAssertEqual(old.effectiveLowestSafeHz, 1_500)
     }
 
     /// One bus sent to two outputs is two identical ways.
@@ -747,5 +828,32 @@ extension SpeakerRoutingMigrationTests {
             }
             XCTAssertFalse(reason.isEmpty, label)
         }
+    }
+
+    /// The old path designs matched and constant-Q driver bands its own way; a routing's plain section would differ.
+    func testADriverEQDesignTheRoutingCannotPlayIsRefused() throws {
+        var constantQ = EQBand(type: .peaking, frequencyHz: 10_000, gainDB: -4, q: 2, constantQ: true)
+        var matched = EQBand(type: .peaking, frequencyHz: 10_000, gainDB: -4, q: 2)
+        matched.filterMethod = .matched
+        let plain = EQBand(type: .peaking, frequencyHz: 10_000, gainDB: -4, q: 2)
+        for (band, design) in [(constantQ, "constant-Q"), (matched, "matched filter")] {
+            // The old path really does render it differently, at a rate where the two are apart.
+            let old = try band.compiledSections(sampleRate: 48_000)[0].coefficients
+            let standard = try plain.compiledSections(sampleRate: 48_000)[0].coefficients
+            XCTAssertGreaterThan(abs(old.b0 - standard.b0) + abs(old.a1 - standard.a1) + abs(old.a2 - standard.a2), 1.0e-4)
+            var state = oldState(.biAmp, .linkwitzRiley24, rate: 48_000, limiter: -6, severalDACs: false)
+            let index = try XCTUnwrap(state.speakerDriverProcessing?.buses.firstIndex { $0.bus == .leftHigh })
+            state.speakerDriverProcessing?.buses[index].eqBands = [band]
+            guard case .refused(let reason) = LegacyRoutingConversion.convert(state) else {
+                XCTFail(design)
+                continue
+            }
+            XCTAssertTrue(reason.contains(design), reason)
+        }
+        // At 0 dB every design is flat, so nothing is lost.
+        constantQ.gainDB = 0
+        var state = oldState(.biAmp, .linkwitzRiley24, rate: 48_000, limiter: -6, severalDACs: false)
+        state.speakerDriverProcessing?.buses[0].eqBands = [constantQ]
+        _ = try converted(state)
     }
 }

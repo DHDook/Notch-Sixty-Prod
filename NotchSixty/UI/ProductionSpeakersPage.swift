@@ -434,9 +434,10 @@ struct ProductionSpeakersView: View {
                     .confirmationDialog("Turn off the old routing?", isPresented: $confirmingLegacyOff) {
                         Button("Turn off", role: .destructive) { turnOffLegacyRouting() }
                     } message: {
-                        Text("Its crossover, driver limiters, levels, delays and polarity settings are removed. The selected "
-                            + "output then plays full range, so first disconnect any tweeter or other driver that is wired "
-                            + "straight to an amplifier.")
+                        Text("Its crossover, driver limiters, levels, delays and polarity settings are removed. This affects "
+                            + "every output the old crossover fed. The selected output then plays full range, which can be "
+                            + "much louder, so first disconnect any tweeter or other driver that is wired straight to an "
+                            + "amplifier on any of those outputs.")
                     }
             }
             .padding(20)

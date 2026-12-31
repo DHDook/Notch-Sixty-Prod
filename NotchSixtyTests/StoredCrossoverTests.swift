@@ -1219,6 +1219,57 @@ extension StoredCrossoverTests {
         XCTAssertEqual(restored?.state, expected)
     }
 
+    /// The converted 400 Hz tweeter keeps its old corner through a relaunch and a snapshot, and naming it a tweeter on
+    /// the measurement card does not turn that corner into the driver's limit.
+    func testAConvertedTweetersOldCornerSurvivesAndTheCardDoesNotAdoptIt() throws {
+        let first = try launch()
+        try storeOldSystem(first)
+        let second = try launch()
+        func tweeter(_ app: App) throws -> RoutedWay {
+            try XCTUnwrap(app.profiles.selectedSystemProfile?.state.speakerRouting?.speakers[0].ways.last)
+        }
+        func assertInherited(_ app: App, _ label: String) throws {
+            let way = try tweeter(app)
+            XCTAssertEqual(way.inheritedLowestSafeHz, 400, label)
+            XCTAssertNil(way.lowestSafeHz, label)
+            XCTAssertEqual(way.roleInferred, true, label)
+        }
+        try assertInherited(second, "converted")
+        try assertInherited(try launch(), "reloaded")
+
+        let third = try launch()
+        let snapshots = ConfigurationSnapshotService(
+            engine: third.engine, profiles: third.profiles,
+            store: ConfigurationSnapshotStore(url: root.appendingPathComponent("snapshots.json")))
+        let saved = snapshots.save(named: "Converted")
+        var changed = try XCTUnwrap(third.engine.speakerRoutingConfiguration)
+        changed.speakers[0].ways[0].trimDB -= 2
+        try setCrossover(changed, in: third)
+        try snapshots.restore(saved.id)
+        try assertInherited(third, "snapshot restore")
+
+        let backup = third.profiles.makeBackupSnapshot()
+        try? FileManager.default.removeItem(at: root.appendingPathComponent("profiles.json"))
+        let empty = try launch()
+        _ = try empty.profiles.restoreBackupSnapshot(backup)
+        let restored = empty.profiles.systemProfiles.compactMap { $0.state.speakerRouting?.speakers.first?.ways.last }
+        XCTAssertEqual(restored.compactMap(\.inheritedLowestSafeHz), [400], "backup restore")
+        XCTAssertEqual(restored.compactMap(\.lowestSafeHz), [], "backup restore")
+
+        let stored = try XCTUnwrap(third.profiles.selectedSystemProfile?.state)
+        let id = try tweeter(third).id
+        let driver = try XCTUnwrap(third.profiles.labUnnamedDrivers.first { $0.wayID == id })
+        XCTAssertThrowsError(try third.profiles.nameDriver(driver, as: .tweeter)) {
+            XCTAssertTrue($0.localizedDescription.contains("lowest safe frequency"), $0.localizedDescription)
+        }
+        XCTAssertEqual(third.profiles.selectedSystemProfile?.state, stored)
+        try third.profiles.nameDriver(driver, as: .fullRange)
+        let named = try tweeter(third)
+        XCTAssertNil(named.inheritedLowestSafeHz)
+        XCTAssertNil(named.lowestSafeHz)
+        XCTAssertTrue(named.isDriverTypeKnown)
+    }
+
     func testARefusedOldSystemIsKeptAndTheRebuildWorks() throws {
         try requireGraduated(.multiDAC)
         let first = try launch()

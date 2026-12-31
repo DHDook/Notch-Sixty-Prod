@@ -78,13 +78,14 @@ enum LegacyRoutingConversion: Equatable, Sendable {
         if mode == .mainsSub, way.role == .tweeter { way.role = .fullRange }
         if let stored, stored.roleInferred != true {
             (way.role, way.roleInferred, way.lowestSafeHz) = (stored.role, stored.roleInferred, stored.lowestSafeHz)
+            way.inheritedLowestSafeHz = stored.inheritedLowestSafeHz
             return
         }
         if let limit = stored?.lowestSafeHz { way.lowestSafeHz = limit }
         guard let safe = way.effectiveLowestSafeHz, let highPass = way.highPass else { return }
         // Type 4 is a high-pass section: a tri-amped tweeter's upper corner.
         let corner = max(highPass.cornerHz, way.eq.filter { $0.type == 4 }.map(\.frequencyHz).max() ?? 0)
-        if corner < safe { way.lowestSafeHz = corner }
+        if corner < safe { way.inheritedLowestSafeHz = corner }
     }
 
     /// Why the old routing was not converted, or nil when it was or there is nothing to convert.

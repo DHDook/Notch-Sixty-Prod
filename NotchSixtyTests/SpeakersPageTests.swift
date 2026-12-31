@@ -46,11 +46,14 @@ final class SpeakersPageTests: XCTestCase {
         XCTAssertTrue(off.ownerLine.contains("no crossover is on"))
     }
 
-    func testUnmigratedLegacyRoutingKeepsPlayingAndSaysWhy() {
+    func testUnmigratedLegacyRoutingSaysWhyWithoutClaimingItPlays() {
         let page = SpeakersPageModel.make(
             matrixEnabled: false, bass: BassManagementConfiguration(), legacyRoutingReason: "three-way split.")
         XCTAssertTrue(page.ownerLine.contains("three-way split."))
-        XCTAssertTrue(page.ownerLine.contains("keeps playing"))
+        XCTAssertTrue(page.ownerLine.contains("old output routing"))
+        // Some refused systems cannot start, and the matrix could hold others: neither is claimed (E36 S12).
+        XCTAssertFalse(page.ownerLine.contains("keeps playing"), page.ownerLine)
+        XCTAssertFalse(page.ownerLine.contains("cannot represent"), page.ownerLine)
     }
 
     // MARK: Table units and rows (G18)

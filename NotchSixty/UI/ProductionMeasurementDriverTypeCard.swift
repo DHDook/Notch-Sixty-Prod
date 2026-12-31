@@ -49,15 +49,21 @@ extension ProductProfileController {
               let s = routing.speakers.firstIndex(where: { $0.id == driver.speakerID }),
               let w = routing.speakers[s].ways.firstIndex(where: { $0.id == driver.wayID })
         else { throw OutputGroupMeasurementIssue.writeBackMismatch }
-        if routing.speakers[s].ways[w].role != role { routing.speakers[s].ways[w].lowestSafeHz = nil }
-        routing.speakers[s].ways[w].role = role
-        routing.speakers[s].ways[w].roleInferred = nil
+        if let refusal = routing.speakers[s].ways[w].confirmationRefusal(as: role) {
+            throw DriverTypeRefusedError(errorDescription: refusal)
+        }
+        routing.speakers[s].ways[w].confirmDriverType(as: role)
         try replaceSelectedSystemSpeakerRouting(routing)
         // With the old output routing still on, this routing is not the one stored: never leave the page claiming it is.
         guard labSpeakerRouting?.speakers[s].ways[w].isDriverTypeKnown == true else {
             throw DriverTypeNotStoredError()
         }
     }
+}
+
+/// The way still plays an old crossover's corner, which the named type does not allow (E36 S12).
+struct DriverTypeRefusedError: LocalizedError, Equatable {
+    var errorDescription: String?
 }
 
 struct ProductionMeasurementDriverTypeCard: View {

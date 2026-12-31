@@ -176,6 +176,12 @@ enum SpeakerRoutingMigration {
         }
     }
 
+    private static func otherDesign(of band: EQBand) -> String? {
+        guard band.gainDB != 0 else { return nil }
+        if band.usesMatchedFilters { return "matched filter" }
+        return band.type == .peaking && band.constantQ ? "constant-Q" : nil
+    }
+
     private static func applyDriver(
         to way: inout RoutedWay, configuration: SpeakerDriverBusProcessingConfiguration?, bus: SpeakerOutputBus
     ) -> Refusal? {
@@ -183,6 +189,10 @@ enum SpeakerRoutingMigration {
         for band in configuration.eqBands where band.enabled {
             guard let code = typeCode(band.type) else {
                 return .unsupported("\(bus.displayName) driver EQ shape \(band.type.rawValue)")
+            }
+            // The old path designs these two differently from the routing's plain sections; at 0 dB all are flat.
+            if let design = otherDesign(of: band) {
+                return .unsupported("\(bus.displayName) driver EQ with the \(design) design")
             }
             way.eq.append(RoutingEQSection(type: code, frequencyHz: band.frequencyHz, gainDB: band.gainDB, q: band.q))
         }
@@ -208,9 +218,16 @@ enum SpeakerRoutingMigration {
         into way: inout RoutedWay, configuration: SpeakerDriverBusProcessingConfiguration?, bus: SpeakerOutputBus
     ) throws -> [String] {
         guard var carried = configuration, carried.enabled else { return [] }
-        let notes = carried.eqBands.filter { $0.enabled && typeCode($0.type) == nil }
+        var notes = carried.eqBands.filter { $0.enabled && typeCode($0.type) == nil }
             .map { "\(bus.displayName): the \($0.type.rawValue) EQ band has no equivalent here and was left out." }
         carried.eqBands.removeAll { typeCode($0.type) == nil }
+        for index in carried.eqBands.indices {
+            guard carried.eqBands[index].enabled, let design = otherDesign(of: carried.eqBands[index]) else { continue }
+            notes.append("\(bus.displayName): the \(design) EQ band at "
+                + "\(Int(carried.eqBands[index].frequencyHz.rounded())) Hz is now a standard band. Check it.")
+            carried.eqBands[index].constantQ = false
+            carried.eqBands[index].filterMethod = nil
+        }
         let protection = way.limiter
         way.limiter = nil
         if let refusal = applyDriver(to: &way, configuration: carried, bus: bus) {

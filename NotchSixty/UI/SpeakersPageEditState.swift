@@ -70,7 +70,8 @@ struct SpeakersPageEditState: Equatable, Sendable {
         if x.polarityInverted != y.polarityInverted { fields.append(("Speaker Polarity", "polarity")) }
         if x.highPass != y.highPass || x.lowPass != y.lowPass { fields.append(("Crossover Filter", "filter")) }
         if x.eq != y.eq { fields.append(("Speaker EQ", "eq")) }
-        if x.limiter != y.limiter || x.powerLimit != y.powerLimit || x.lowestSafeHz != y.lowestSafeHz {
+        if x.limiter != y.limiter || x.powerLimit != y.powerLimit || x.lowestSafeHz != y.lowestSafeHz
+            || x.inheritedLowestSafeHz != y.inheritedLowestSafeHz {
             fields.append(("Speaker Protection", "protection"))
         }
         guard fields.count == 1, let one = fields.first else { return ("Edit Speaker", nil) }

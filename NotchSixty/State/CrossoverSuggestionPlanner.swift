@@ -152,7 +152,7 @@ enum CrossoverSuggestionPlanner {
                 frequenciesHz: capture.nearField.frequenciesHz, levelDB: capture.nearField.levelsDB,
                 farFrequenciesHz: capture.farField?.frequenciesHz ?? [], farLevelDB: capture.farField?.levelsDB ?? [],
                 mergeHz: capture.farField == nil ? 0 : capture.mergeHz,
-                lowestSafeHz: way.effectiveLowestSafeHz ?? 0)
+                lowestSafeHz: way.declaredLowestSafeHz ?? 0)
         }
         let specs = zip(ways, ways.dropFirst()).map { lower, upper in boundarySpec(lower: lower, upper: upper) }
         guard let suggestion = try? RoomCorrectionCore.suggestWayCrossovers(
