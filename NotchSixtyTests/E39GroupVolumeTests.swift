@@ -15,6 +15,7 @@ final class E39GroupVolumeTests: XCTestCase {
     override func setUp() async throws { flags.setEnabled(true, for: .multiDAC) }
 
     override func tearDown() async throws {
+        DriverPathForTests.release()
         flags.resetOverrides()
         suites.forEach { UserDefaults.standard.removePersistentDomain(forName: $0) }
     }
@@ -239,6 +240,7 @@ final class E39GroupVolumeTests: XCTestCase {
     // MARK: In a group
 
     func testAGroupPlaysAtAppVolumeAndLeavesEveryDeviceWhereItIsAtEveryRate() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         for rate in Self.rates {
             let rig = try await makeRig(rate: rate, stored: 0.5)
@@ -377,6 +379,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testChangingFromAGroupToOneDeviceWhilePlayingNeverBuildsLouder() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let rig = try await makeRig()
         try rig.engine.replaceSpeakerRoutingConfiguration(Self.routing(tweeters: "sat"))
@@ -399,6 +402,7 @@ final class E39GroupVolumeTests: XCTestCase {
 
     /// The crossover gap mutes the device itself while the session is rebuilt, and takes that mute off again.
     func testLeavingAMutedGroupWhilePlayingStaysSilentThroughTheCrossoverGap() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let rig = try await makeRig()
         try rig.engine.replaceSpeakerRoutingConfiguration(Self.routing(tweeters: "sat"))
@@ -533,6 +537,7 @@ final class E39GroupVolumeTests: XCTestCase {
     // MARK: A group whose volume cannot be taken
 
     func testAGroupWhoseVolumeCannotBeReadIsNotStarted() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let rig = try await makeRig(stored: 0.5)
         defer { finish(rig) }
@@ -643,6 +648,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testAnUnpluggedLeaderComesBackAtTheSameVolume() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let rig = try await startedGroup()
         defer { finish(rig) }
@@ -657,6 +663,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testARateRebuildKeepsTheGroupVolume() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let rig = try await startedGroup()
         defer { finish(rig) }
@@ -666,6 +673,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testAFailedBuildLeavesTheGroupVolumeAndEveryDeviceAlone() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let rig = try await makeRig(stored: 0.5)
         defer { finish(rig) }
@@ -681,6 +689,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testAnExclusiveHoldGivesTheGroupBackNoLouder() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let rig = try await startedGroup()
         defer { finish(rig) }
@@ -699,6 +708,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testStopAndStartAfterLeavingKeepTheHandedOverVolume() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let rig = try await startedGroup()
         defer { finish(rig) }
@@ -733,6 +743,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testALeaderThatPlaysNothingKeepsItsOwnVolumeInARoutedGroup() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let rig = try await makeRig(stored: 0.5)
         defer { finish(rig) }
@@ -800,6 +811,7 @@ final class E39GroupVolumeTests: XCTestCase {
     private func mainLevel(_ rig: Rig) -> Double { rig.volume.devices[Self.main]!.level }
 
     func testTheSameGroupFormedAgainPutsTheVolumeBackOnlyOnceItPlays() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let rig = try await turnedDown()
         let lowered = mainLevel(rig)
@@ -816,6 +828,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testTheContourHearsOfTheLouderVolumeBeforeTheDeviceGetsIt() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let rig = try await turnedDown()
         try formApart(rig, grouped: true)
@@ -830,6 +843,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testAQuieterAppLevelKeepsTheVolumeComingBackAndALouderOneDoesNot() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         for (level, restored) in [(0.3, true), (0.8, false)] {
             let rig = try await turnedDown()
@@ -844,6 +858,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testTheGroupStartsNoLouderThanTheLevelThatWasTakenOff() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let rig = try await turnedDown()
         rig.store.storeSoftwareVolume(MasterVolumeConfiguration(level: 1, muted: false), forOutputUID: "main")
@@ -855,6 +870,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testAVolumeSomebodyChangedIsLeftAlone() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         for noticed in [true, false] {
             let rig = try await turnedDown()
@@ -874,6 +890,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testAVolumeThatDoesNotComeBackExactlyIsPutDownAgain() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let cases: [(name: String, change: (inout Volume.Device) -> Void)] = [
             ("refused", { $0.refuses = true }), ("lands short", { $0.ceiling = 0.65 }),
@@ -896,6 +913,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testAMaximumLevelBelowTheOldVolumeKeepsItDown() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let rig = try await turnedDown()
         let lowered = mainLevel(rig)
@@ -907,6 +925,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testTakingTheLevelOffTwiceStillGoesBackToTheFirstVolume() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let rig = try await turnedDown()
         try formApart(rig, grouped: true)
@@ -950,6 +969,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testARoutedGroupEndedWhileAnotherAppHoldsTheOutputIsStillOwed() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let rig = try await makeRig(stored: 0.5)
         defer { finish(rig) }
@@ -1017,6 +1037,7 @@ final class E39GroupVolumeTests: XCTestCase {
     }
 
     func testTheOldVolumeIsStillPutBackAfterQuitting() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let first = try await turnedDown()
         let next = try await makeRig(stored: 0.5, main: mainLevel(first), defaults: suites.last!)

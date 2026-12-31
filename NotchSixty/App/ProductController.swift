@@ -541,6 +541,39 @@ final class ProductController: @MainActor ObservableObject {
         audioEngine.transport.setupChangeStart = { [weak self] stops in
             try await self?.startProcessing(unlessStoppedSince: stops)
         }
+        installSeparateDriverRules()
+    }
+
+    /// E36 S13: what the engine, the driver switch and the holding tap know about separate drivers (note 14).
+    private func installSeparateDriverRules() {
+        let uids: () -> Set<String> = { [weak self] in
+            guard let self else { return [] }
+            var found = audioEngine.separateDriverOutputUIDs.union(
+                profiles.crossoverToGuard.map(ActiveSpeakerFailsafe.separateDriverUIDs) ?? [])
+            // A stored old Bi-Amp or Tri-Amp the engine does not hold (Safe Launch, a failed load).
+            if let state = profiles.selectedSystemProfile?.state, let legacy = state.legacyCrossover {
+                found.formUnion(ActiveSpeakerFailsafe.separateDriverUIDs(
+                    legacy: legacy, mode: state.bassManagement.physicalOutputMode))
+            }
+            return ActiveSpeakerFailsafe.includingOpaqueOutputs(found, outputs: audioEngine.outputDevices)
+        }
+        audioEngine.transport.macOutputHold?.separateDriverUIDs = uids
+        audioInputPath.coordinator?.separateDrivers = SeparateDriverHooks(
+            uids: uids,
+            crossoverUIDs: { [weak self] in
+                guard let self else { return [] }
+                return audioEngine.crossoverFedDeviceUIDs
+                    .union(profiles.crossoverToGuard.map(ActiveSpeakerFailsafe.crossoverDeviceUIDs) ?? [])
+                    .union(profiles.selectedSystemProfile?.state.crossoverDeviceUIDs ?? [])
+            },
+            outputs: { [weak self] in self?.audioEngine.outputDevices ?? [] },
+            holdMac: { [weak self] in
+                guard let hold = self?.audioEngine.transport.macOutputHold else { return }
+                hold.separateDriverUIDs = uids
+                hold.startGuardNow()
+                Task { @MainActor in await hold.guardSeparateDrivers() }
+            })
+        audioEngine.transport.driverInstalled = { [weak self] in self?.audioInputPath.status.isUsable == true }
     }
 
     /// E38 I6: the processing-off silence coordinator. With `e38.silence-when-off` off it is built but hooks nothing.
@@ -604,6 +637,7 @@ final class ProductController: @MainActor ObservableObject {
     private func startOnRememberedInputPath(resume: () async -> Void) async {
         func startSilent() { if startsSilentAtLaunch { processingOffSilence?.startSilentIfOff() } }
         guard !recovery.safeLaunchActive else {
+            audioInputPath.coordinator?.guardAfterSafeLaunch()  // E36 S13
             await resume()
             return startSilent()
         }

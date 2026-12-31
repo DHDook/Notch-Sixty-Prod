@@ -75,7 +75,7 @@ enum ActiveSpeakerFailsafe {
     }
 
     /// The text shown by the setup gate and the launch warning. nil when safe.
-    static func message(_ verdict: Verdict, launch: Bool) -> String? {
+    static func message(_ verdict: Verdict, launch: Bool, separateDrivers: Bool = true) -> String? {
         if case .defaultOutputIsSoftwareVolumeDevice(_, let name) = verdict {
             return "Notch Sixty turns \(name) down in software. If the app quits or stops, sound plays at full level. "
                 + "Stop playback or turn the amplifier down before quitting."
@@ -83,10 +83,11 @@ enum ActiveSpeakerFailsafe {
         guard case .defaultOutputIsCrossoverDevice(_, let name) = verdict else { return nil }
         let base = "\(name) feeds your drivers through an active crossover and is also the macOS default output. "
             + "When Notch Sixty is not running, macOS plays full-range audio straight to it, which can damage a tweeter. "
-        if launch {
-            return base + "Set another device (for example the built-in speakers or a headset) as the default in "
-                + "System Settings > Sound > Output, and fit a protection capacitor in series with each tweeter."
-        }
-        return base + "Choose a different macOS default output in System Settings > Sound > Output, then set up the crossover."
+        // E36 S13 (note 15): another Mac output would stop apps being heard on capture, so it is not the advice.
+        let driver = "Separate drivers play only through the virtual audio driver, an optional add-on"
+            + (launch ? ". " : separateDrivers ? ": turn it on to set up the crossover. "
+                : ": turn it on, or choose a different macOS default output while you set up the crossover. ")
+        return base + driver
+            + "Wire woofers, not tweeters, to channels 1 and 2 of the DAC, and fit a capacitor in series with each tweeter."
     }
 }

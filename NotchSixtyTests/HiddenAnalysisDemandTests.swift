@@ -40,6 +40,7 @@ final class HiddenAnalysisDemandTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        DriverPathForTests.release()
         ProductProcessEnvironment.preferences.set(storedMeters, forKey: PreferenceKeys.vuMetersEnabled)
         ProductionMeterHub.resetForTesting()
     }
@@ -126,16 +127,19 @@ final class HiddenAnalysisDemandTests: XCTestCase {
     }
 
     func testTheDashboardLoopHoldsItsDemandOnlyWhileVisible() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try await checkHidingAndShowing(metersOn: false, mask: Self.dashboardMask, page: dashboard)
     }
 
     func testTheFaceplateLoopHoldsItsDemandOnlyWhileVisible() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try await checkHidingAndShowing(metersOn: true, mask: Self.faceplateMask) {
             HostedPage(VUFaceplatePanel(engine: $0), size: CGSize(width: 1_280, height: 800))
         }
     }
 
     func testAPageOpenedHiddenHoldsNothingUntilShown() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         ProductProcessEnvironment.preferences.set(true, forKey: PreferenceKeys.vuMetersEnabled)
         let visibility = FakeVisibility()
         visibility.metersAreVisible = false
@@ -156,6 +160,7 @@ final class HiddenAnalysisDemandTests: XCTestCase {
     }
 
     func testTheMetersLoopHoldsItsDemandOnlyWhileVisible() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try await checkHidingAndShowing(metersOn: false, mask: nil) { engine in
             let product = ProductController(audioEngine: engine)
             return HostedPage(ProductionMetersView(
@@ -165,6 +170,7 @@ final class HiddenAnalysisDemandTests: XCTestCase {
     }
 
     func testTheSignalPathLoopHoldsItsDemandOnlyWhileVisible() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try await checkHidingAndShowing(metersOn: false, mask: UInt32(N60_ANALYSIS_DEMAND_STEREO)) {
             HostedPage(ProductionSignalPathView(engine: $0), size: CGSize(width: 1_280, height: 800))
         }
@@ -172,6 +178,7 @@ final class HiddenAnalysisDemandTests: XCTestCase {
 
     /// The page reads nothing while the engine is stopped, and must still let go when the window is hidden.
     func testTheSignalPathPageReleasesWhenHiddenAfterAStop() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let visibility = FakeVisibility()
         ProductionMeterHub.resetForTesting(visibility: visibility)
         let engine = try runningEngine()
@@ -199,6 +206,7 @@ final class HiddenAnalysisDemandTests: XCTestCase {
     }
 
     func testASessionBuiltInOneStepGetsTheDemandAPageHolds() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         ProductProcessEnvironment.preferences.set(false, forKey: PreferenceKeys.vuMetersEnabled)
         let visibility = FakeVisibility()
         ProductionMeterHub.resetForTesting(visibility: visibility)
@@ -233,6 +241,7 @@ final class HiddenAnalysisDemandTests: XCTestCase {
     }
 
     func testASessionBuiltInOneStepGetsTheDetailedMetersTheLevelsPageHolds() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         ProductionMeterHub.resetForTesting(visibility: FakeVisibility())
         let engine = try runningEngine()
         defer { finish(engine) }
@@ -248,6 +257,7 @@ final class HiddenAnalysisDemandTests: XCTestCase {
     }
 
     func testASessionGetsNoDemandWhenNobodyHoldsIt() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let engine = try runningEngine()
         defer { finish(engine) }
         let ledger = ProductionMetersView.analysisDemandLedger(for: engine)
@@ -258,6 +268,7 @@ final class HiddenAnalysisDemandTests: XCTestCase {
     }
 
     func testTheProgramAnalyserMeasuresTheNewSessionToo() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         ProductionMeterHub.resetForTesting(visibility: FakeVisibility())
         let engine = try runningEngine()
         defer { finish(engine) }

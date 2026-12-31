@@ -21,6 +21,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        DriverPathForTests.release()
         for engine in engines {
             engine.transport.setupWriteObserverForTesting = nil
             engine.endProcessingOffHold()
@@ -333,6 +334,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     // MARK: Next and Cancel, the Mac kept silent (E36 G67)
 
     func testNextAndCancelWhileTheMacIsKeptSilentAreMadeBehindTheHoldingTap() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         for start in [Start.tunedGroup, .twoWay] {
             try reset()
@@ -1331,6 +1333,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     /// G37, G39: a crossover that the chosen speakers would lose is refused with the driver named; one device keeps it, with
     /// the bass switch its lanes need.
     func testACrossoverIsNeverLost() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         for playing in [false, true] {
             try reset()
@@ -1375,6 +1378,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     }
 
     func testLeavingAGroupWhoseTweetersAreOnTheOtherDeviceIsRefused() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try launch()
         let group = OutputGroup(members: ["dac", "other"].map {
             OutputGroupMember(deviceUID: $0, detectedChannelCount: 8, channelsInUse: 8) }, leaderUID: "dac")
@@ -1635,6 +1639,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     }
 
     func testMovingToADeviceWithoutTheCrossoverAsksFirst() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         for playing in [false, true] {
             for confirms in [false, true] {
@@ -2145,6 +2150,7 @@ final class E39SetupChangeFlowTests: XCTestCase {
     /// With `e39.multi-dac` off Next does not touch the wiring, so nothing can be dropped: a start on the other device is
     /// refused while the crossover belongs to the first one.
     func testWithTheFlagOffAMoveToAnotherDeviceNeverDropsTheCrossover() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         flags.setEnabled(false, for: .multiDAC)
         let app = try launch()
         app.model.outputGroupsEnabled = false

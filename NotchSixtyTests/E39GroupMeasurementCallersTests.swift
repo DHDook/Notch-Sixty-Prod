@@ -15,7 +15,10 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
     private let flags = FeatureFlags()
 
     override func setUp() async throws { flags.setEnabled(true, for: .multiDAC) }
-    override func tearDown() async throws { flags.resetOverrides() }
+    override func tearDown() async throws {
+        DriverPathForTests.release()
+        flags.resetOverrides()
+    }
 
     // MARK: Fixtures
 
@@ -142,6 +145,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
     // MARK: G21, G22: the Speaker Lab
 
     func testTheLabSweepsATweeterOnTheSecondDeviceInItsBandAndNoLouderThanAgreedAtEveryRate() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         for rate in Self.rates {
             let (rig, left) = try activeGroupRig(rate: rate)
@@ -169,6 +173,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
     }
 
     func testTheLabRefusesAFullSweepOfAnActiveSpeakerAndNamesIt() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let (rig, left) = try activeGroupRig(rate: 48_000)
         defer { rig.tearDown() }
@@ -248,6 +253,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
     // MARK: G21, G22: a driver's pass in the setup, the optimizer and the Quiet Zone survey
 
     func testTheDriverPassRunsOnTheGroupAndRefusesBeforeItStopsPlayback() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         for rate in Self.rates {
             let (rig, left) = try activeGroupRig(rate: rate)
@@ -368,6 +374,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
     }
 
     func testTheQuietZoneSurveyMeasuresAGroupInStepAndArmsNothingAtEveryRate() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.clockSync)
         for rate in Self.rates {
             var starts: [Double] = []
@@ -1177,6 +1184,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
 
     /// Full setup's seats, moved or each with a microphone, the per-driver sweeps and the Quiet Zone survey.
     func testTheSetupPassesAndTheQuietZoneSurveyNameTheDeviceThatWentAway() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.clockSync)
         for perSeat in [false, true] {
             let rig = try setupRig(rate: 48_000)
@@ -1246,6 +1254,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
     /// One device, a two-way Left with nobody's word for its tweeter: the Lab refuses it by name, whole or by itself, shows
     /// the card and measures once it is named. The same with the flag off.
     func testTheLabRefusesAnUnnamedDriverOnOneDeviceAndLetsItBeNamedOnTheSpot() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for flag in [true, false] {
             flags.setEnabled(flag, for: .multiDAC)
             let rig = try OfflineSetupRig(rate: 48_000, seats: 1)
@@ -1304,6 +1313,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
     /// G143: Room Correction's two sweeps go to the first two channels, so it asks the Lab's rule about those, and shows
     /// the card where the drivers can be named. The same with the flag off.
     func testRoomCorrectionRefusesAnUnnamedDriverOnOneDeviceAndLetsItBeNamedThere() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for flag in [true, false] {
             flags.setEnabled(flag, for: .multiDAC)
             let rig = try OfflineSetupRig(rate: 48_000, seats: 1)
@@ -1420,6 +1430,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
 
     /// G153: every tool that sweeps a speaker, refused on one device before anything plays.
     func testEveryOneDeviceSweepToolRefusesAnUnnamedDriver() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         flags.setEnabled(false, for: .multiDAC)
         let rig = try OfflineSetupRig(rate: 48_000, seats: 1)
         defer { rig.tearDown() }
@@ -1473,6 +1484,7 @@ final class E39GroupMeasurementCallersTests: XCTestCase {
 
     /// G153: the headphone pass plans its own route on the selected output, so a group leader's drivers are asked there.
     func testTheBRIRHeadphonePassAsksTheDriverRuleWithAGroupToo() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let rig = try setupRig(rate: 48_000)
         defer { rig.tearDown() }

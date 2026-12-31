@@ -14,6 +14,7 @@ final class RoutedPhaseWiringTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        DriverPathForTests.release()
         ProductProcessEnvironment.preferences.removeObject(forKey: FeatureFlags.key(for: .crossoverPhaseModes))
         CrossoverPhaseLiveSplit.forget()
     }
@@ -160,6 +161,7 @@ final class RoutedPhaseWiringTests: XCTestCase {
     // MARK: Republish and MIMO
 
     func testTheEditorsChoiceReachesThePublishedGraphAndItsLatency() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.crossoverPhaseModes)
         try requireGraduated(.crossoverPhaseModes)
         let rate = 48_000.0

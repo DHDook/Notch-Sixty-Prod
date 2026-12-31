@@ -343,8 +343,9 @@ final class OutputRoutingPageModel: ObservableObject {
         commit(next)
     }
 
-    /// Changes a speaker's type and/or position. The ways restart from the type's templates and protection defaults; the
-    /// first outputs the old ways used are kept.
+    /// Changes a speaker's type and/or position. A new type restarts the ways from its templates and protection defaults,
+    /// keeping the first outputs the old ways used. A new position alone keeps the ways: the template would name the
+    /// driver a full range one and drop its filters, which the user did not ask for.
     func changeSpeaker(_ id: UUID, type: OutputSpeakerType, position: OutputSpeakerPosition) {
         if document?.arrangement != nil { return fail(OutputSpeakerBuildError.arrangementSpeaker(Self.arrangementMainsText)) }
         guard let document, canEditSpeakers, var routing = document.routing,
@@ -363,6 +364,10 @@ final class OutputRoutingPageModel: ObservableObject {
             let subIndex = old.source.kind == .sub ? old.source.index : Self.nextSubIndex(routing)
             routing.speakers[index] = try OutputSpeakerBuilder.make(
                 type: type, position: position, name: old.name, id: id, subIndex: subIndex, endpoints: endpoints)
+            if type == OutputSpeakerType.of(old), position != OutputSpeakerPosition.of(old) {
+                routing.speakers[index].ways = old.ways
+                routing.speakers[index].phaseCompensation = old.phaseCompensation
+            }
         } catch { return fail(error) }
         var next = document
         next.routing = routing

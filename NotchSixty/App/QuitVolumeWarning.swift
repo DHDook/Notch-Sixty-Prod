@@ -5,6 +5,11 @@ import AppKit
 @MainActor
 enum QuitVolumeWarning {
     static weak var engine: AudioIOEngine?
+    /// E36 S13: asked first, when Quit would leave no safe Mac output for separate drivers.
+    static weak var inputPath: AudioInputPathModel?
+    static var askUnsafeOutput: (_ message: String) -> Bool = { message in
+        DesignDialogs.confirm(title: "Quit with no safe sound output?", message: message, buttons: ["Quit", "Cancel"]) == 0
+    }
     /// Returns true to quit. Tests replace it.
     static var ask: (_ message: String) -> Bool = { message in
         DesignDialogs.confirm(
@@ -22,6 +27,7 @@ enum QuitVolumeWarning {
     }
 
     static func mayQuit() -> Bool {
+        if let warning = inputPath?.coordinator?.noSafeOutputWarning, !askUnsafeOutput(warning) { return false }
         guard let engine, let message = message(for: engine) else { return true }
         return ask(message)
     }

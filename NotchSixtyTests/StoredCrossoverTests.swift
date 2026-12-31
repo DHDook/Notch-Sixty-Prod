@@ -18,6 +18,7 @@ final class StoredCrossoverTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        DriverPathForTests.release()
         for engine in engines {
             engine.endProcessingOffHold()
             engine.stop()
@@ -146,6 +147,7 @@ final class StoredCrossoverTests: XCTestCase {
     // MARK: Relaunch
 
     func testTheCrossoverComesBackAtRelaunchAndPlaybackUsesIt() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let first = try launch()
         try setCrossover(Self.active, in: first)
 
@@ -159,6 +161,7 @@ final class StoredCrossoverTests: XCTestCase {
     }
 
     func testTheGraphAfterRelaunchIsTheGraphBeforeAtEveryRate() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for rate in Self.rates {
             let first = try launch(rate: rate)
             try setCrossover(Self.routing(crossover: 1_800), in: first)
@@ -270,6 +273,7 @@ final class StoredCrossoverTests: XCTestCase {
     }
 
     func testARebuildOrRecoveryWithoutTheCrossoverFailsInsteadOfPlaying() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for trigger in ["rate change", "device returns"] {
             let app = try launch()
             try setCrossover(Self.active, in: app)
@@ -294,6 +298,7 @@ final class StoredCrossoverTests: XCTestCase {
     }
 
     func testAHeadphoneProfileCannotPlayThroughTheCrossoversOutput() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try launch()
         try setCrossover(Self.active, in: app)
         var headphones = HeadphoneDeviceProfileConfiguration()
@@ -316,6 +321,7 @@ final class StoredCrossoverTests: XCTestCase {
     }
 
     func testBothWaysOutOfTheBlockWork() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         // Loading again once it can be loaded.
         let first = try launch()
         try setCrossover(Self.active, in: first)
@@ -409,6 +415,7 @@ final class StoredCrossoverTests: XCTestCase {
     // MARK: Switching while playing
 
     func testASwitchWhilePlayingStopsFirstAndStartsAgainWithTheNewCrossover() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try launch()
         try setCrossover(Self.active, in: app)
         let firstID = try XCTUnwrap(app.profiles.selectedSystemProfileID)
@@ -430,6 +437,7 @@ final class StoredCrossoverTests: XCTestCase {
     }
 
     func testARefusedSwitchWhilePlayingPutsTheOldCrossoverBack() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try launch()
         let badID = app.profiles.saveCurrentSystemProfile(named: "Bad")
         // Valid to store, refused by the engine: a subwoofer gain far out of range.
@@ -461,6 +469,7 @@ final class StoredCrossoverTests: XCTestCase {
     }
 
     func testTheProductStartsPlaybackAgainAfterTheChange() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try launch()
         let product = ProductController(audioEngine: app.engine, processingOffSilenceDefaults: try scratchDefaults())
         app.engine.restoreSpeakerRoutingConfiguration(Self.active)
@@ -625,6 +634,7 @@ final class StoredCrossoverTests: XCTestCase {
     }
 
     func testASnapshotRestoreStoresTheBassManagementItsRoutingReads() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try launch()
         let snapshots = ConfigurationSnapshotService(
             engine: app.engine, profiles: app.profiles,
@@ -711,6 +721,7 @@ final class StoredCrossoverTests: XCTestCase {
 
     /// A crossover snapshot restored over a system that has since been given a device profile with a subwoofer.
     func testASnapshotRestoredOverADeviceProfileSurvivesTheRelaunch() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try launch()
         // Another system first in the list: what a launch falls back to when the selected one is dropped.
         let id = app.profiles.saveCurrentSystemProfile(named: "Speakers")
@@ -804,6 +815,7 @@ final class StoredCrossoverTests: XCTestCase {
 
     /// Deleting the selected system loads the next one (S6f, G62), so nothing of the deleted one is left to be saved.
     func testSavingAfterADeleteNeverMixesTwoSystems() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try launch()
         let kept = try XCTUnwrap(app.profiles.selectedSystemProfileID)
         try setCrossover(Self.active, in: app)
@@ -846,6 +858,7 @@ final class StoredCrossoverTests: XCTestCase {
 
     /// The one write path refuses any system the next launch would drop, whichever setter it comes from.
     func testASystemTheNextLaunchWouldDropIsNeverStored() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try launch()
         try setCrossover(Self.active, in: app)
         let id = app.profiles.selectedSystemProfileID
@@ -1018,6 +1031,7 @@ final class StoredCrossoverTests: XCTestCase {
 
     /// The system names another output, which can only change while stopped. The refusal must not stop playback or load it.
     func testARestoreThatNeedsAnotherOutputIsRefusedWithoutStoppingPlayback() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try launch()
         try setCrossover(Self.active, in: app)
         app.profiles.useSelectedSystem(for: OutputKey(deviceUID: "other"))
@@ -1181,6 +1195,7 @@ extension StoredCrossoverTests {
     }
 
     func testAnOldSystemPlaysThroughItsConvertedRoutingFromTheNextLaunchOn() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let first = try launch()
         try storeOldSystem(first)
 
@@ -1271,6 +1286,7 @@ extension StoredCrossoverTests {
     }
 
     func testARefusedOldSystemIsKeptAndTheRebuildWorks() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let first = try launch()
         try storeOldSystem(first, bassOn: false)
@@ -1332,6 +1348,7 @@ extension StoredCrossoverTests {
     }
 
     func testTurningARefusedOldRoutingOffLetsTheSystemStart() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let first = try launch()
         try storeOldSystem(first, limiter: -25)
         let app = try launch()
@@ -1352,6 +1369,7 @@ extension StoredCrossoverTests {
 
     /// A system turned off before the old settings went with it: its driver limits are not silently left out.
     func testLeftoverDriverSettingsStillRefuseARoutedStart() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try launch()
         try storeOldSystem(app, limiter: -25)
         var off = try XCTUnwrap(app.engine.multiOutputRoutingConfiguration)

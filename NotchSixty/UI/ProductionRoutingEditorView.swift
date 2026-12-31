@@ -14,6 +14,8 @@ struct ProductionRoutingEditorView: View {
     /// E37 S5: one drift meter for the drift card and the clock doctor.
     @StateObject private var driftMeter = ClockDriftMeter(source: CoreAudioDeviceClockSource())
     @State private var actionError: String?
+    /// E36 S13 (G78): the refusal below offers to turn the driver on.
+    @Environment(\.audioInputPath) private var inputPath
     @State private var interchangeNotes: [String] = []
     @State private var pendingSafe: PendingSafeChange?
     /// E8 S16 (G11): the family and slope a new template is built with.
@@ -90,6 +92,7 @@ struct ProductionRoutingEditorView: View {
             if let refusal = model.failsafeRefusal {
                 Label(refusal, systemImage: "exclamationmark.shield.fill")
                     .font(DesignType.label.font).foregroundStyle(StatusLevel.attention.color).selectableText(refusal)
+                if let inputPath { DriverOfferView(model: inputPath) }
             }
             if let actionError {
                 Label(actionError, systemImage: "exclamationmark.triangle.fill")
@@ -576,9 +579,14 @@ struct ProductionRoutingEditorView: View {
                 // E38 S12 (Q21): the suggested crossover never goes below this.
                 .help("The lowest frequency from the driver's spec sheet. The suggested crossover never goes below it.")
             }
-            if way.roleInferred == true {
-                Text("Suggested from this way's position.").font(.caption).foregroundStyle(.secondary)
-                Button("Confirm") { model.confirmRole(way: way.id, speaker: speaker.id) }
+            // E36 S13: the picker already reads Full range for a way with no type, so choosing it again does nothing.
+            if way.roleInferred == true
+                || (way.role == nil && ActiveSpeakerFailsafe.onlyMainWay(of: speaker)?.id == way.id) {
+                Text(way.role == nil ? "Driver type not confirmed." : "Suggested from this way's position.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button(way.role == nil ? "Confirm full range" : "Confirm") {
+                    model.confirmRole(way: way.id, speaker: speaker.id)
+                }
                 if let inherited = way.inheritedLowestSafeHz {
                     Text("Plays the old crossover at \(Int(inherited.rounded())) Hz. To confirm, raise the crossover or "
                         + "enter the driver's own lowest safe frequency.")

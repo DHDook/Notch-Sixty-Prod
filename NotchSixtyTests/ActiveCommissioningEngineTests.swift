@@ -16,6 +16,7 @@ final class ActiveCommissioningEngineTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        DriverPathForTests.release()
         flags.resetOverrides()
     }
 
@@ -257,6 +258,7 @@ final class ActiveCommissioningEngineTests: XCTestCase {
     // MARK: G25: an accepted alignment reaches the running graph
 
     func testAcceptedAlignmentReachesTheRunningGraphAndRevertRestoresIt() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let rate = 48_000.0
         var routing = twoWay()
         routing.speakers[0].ways[0].limiter = nil
@@ -372,6 +374,7 @@ final class ActiveCommissioningEngineTests: XCTestCase {
     /// holding, all through the editor model, the controller and the engine as production wires them, with the flag at its
     /// graduated default (no override set).
     func testThreeWayEndToEndWithTheGraduatedDefault() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.activeCommissioning, because: "the flags-off matrix forces e8.active-commissioning off, and off wins over a test override; testFlagOffNeverHolds covers the off path")
         flags.resetOverrides()
         XCTAssertTrue(flags.isEnabled(.activeCommissioning), "graduated default, no override")

@@ -277,6 +277,35 @@ final class MacOutputHoldTests: XCTestCase {
         XCTAssertEqual(rig.output.current, "other")
     }
 
+    /// E36 S13: a pick from a Mac kept silent because its output feeds separate drivers never puts the Mac back there,
+    /// and neither a switch that gives up nor a Stop releases it while it still plays to them.
+    func testAPickFromAGuardedMacNeverMovesItBackOntoSeparateDrivers() async throws {
+        let rig = try rig(playing: false)
+        rig.tap.onStart = nil  // nothing is playing, so there is no order to check
+        rig.hold.separateDriverUIDs = { ["dac"] }
+        await rig.hold.guardSeparateDrivers()
+        XCTAssertTrue(rig.hold.isKeeping)
+        _ = await rig.hold.raise()
+        rig.hold.releaseNow()
+        XCTAssertTrue(rig.tap.isOpen, "a switch that gives up does not release it")
+        XCTAssertTrue(rig.hold.isKeeping)
+        rig.failStartOn = ["dac", "other"]  // the capture path refuses separate drivers
+        _ = await choose("other", rig)
+        XCTAssertFalse(rig.log.contains("mac:dac"), "\(rig.log)")
+        XCTAssertNotEqual(rig.output.current, "dac", "\(rig.log)")
+    }
+
+    /// E36 S13 (G79): the holding tap is up before the call returns, ahead of the driver path's blocking teardown.
+    func testTheGuardStartsItsTapAtOnce() async throws {
+        let rig = try rig(playing: false)
+        rig.tap.onStart = nil  // nothing is playing, so there is no order to check
+        rig.hold.separateDriverUIDs = { ["dac"] }
+        rig.hold.startGuardNow()
+        XCTAssertTrue(rig.tap.isOpen)
+        rig.hold.shutdown()
+        XCTAssertFalse(rig.tap.isOpen, "Quit releases it")
+    }
+
     func testStopDuringASwitchStartsNothingAndReleasesTheHold() async throws {
         let rig = try rig()
         rig.output.onSet = { [unowned rig] _ in rig.engine.stop() }

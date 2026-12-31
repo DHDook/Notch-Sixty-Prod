@@ -22,6 +22,7 @@ final class DashboardPickerTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        DriverPathForTests.release()
         for engine in engines {
             engine.transport.setupChangeRunning = false
             engine.stop()
@@ -154,6 +155,9 @@ final class DashboardPickerTests: XCTestCase {
 
     /// The product's own start path refuses the headphones, because the crossover's drivers are on the DAC.
     func testADeviceThatCannotPlayRollsBackWithItsNameAndTheDriversStayProtected() async throws {
+        // E36 S13: active speakers play only on the virtual driver path.
+        DriverPathForTests.engage()
+        defer { DriverPathForTests.release() }
         let app = try playing(active: true)
         let product = product(app)
         app.volume.everMuted = []

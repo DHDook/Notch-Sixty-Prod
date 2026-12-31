@@ -63,6 +63,9 @@ final class MacOutputHold: OutputSwitchProtecting {
     static let lostMessage = "Notch Sixty can no longer keep your Mac silent. Turn your amplifier down, then press Start."
     static let notMovedMessage = "Your Mac is still silent: macOS would not move its sound output to the output Notch Sixty "
         + "is using. Turn your amplifier down, then press Stop to hear your Mac, or choose another output."
+    static let separateDriversMessage = "Notch Sixty is keeping your Mac silent because its sound output feeds speakers "
+        + "that play only through the virtual audio driver. Choose another sound output, or turn the driver on. Quitting "
+        + "Notch Sixty releases the sound (turn your amplifier down first)."
     static let slowMessage = "The output is taking a long time to start. Your Mac is kept silent; quit Notch Sixty to "
         + "release the sound (turn your amplifier down first)."
 
@@ -75,6 +78,11 @@ final class MacOutputHold: OutputSwitchProtecting {
     @ObservationIgnored private var launchWatch: Task<Void, Never>?
     @ObservationIgnored private(set) var isShutDown = false
     @ObservationIgnored private var keptWhileOff = false
+    /// E36 S13: set by `ProductController`: outputs that feed separate drivers. The Mac's output is never moved onto one.
+    @ObservationIgnored var separateDriverUIDs: () -> Set<String> = { [] }
+    /// E36 S13 (note 14): the hold covers the Mac playing to separate drivers. It ends only when the Mac plays elsewhere or
+    /// at Quit, whatever the silencing switch or a Stop says.
+    @ObservationIgnored private var guardsDrivers = false
     /// G72: processing runs with a DAC group but the Mac plays elsewhere than its leader, so it is kept silent until the
     /// Mac is there. Outlives the group being left: the Mac must then be on the output in use.
     @ObservationIgnored private var isAwaitingMac = false
@@ -119,6 +127,33 @@ final class MacOutputHold: OutputSwitchProtecting {
     var blocker: String? {
         driver?.isChangingPath == true
             ? "The virtual audio driver is still being switched, so the output was not changed. Try again in a moment." : nil
+    }
+
+    // MARK: Separate drivers without the driver (E36 S13)
+
+    /// Silences the Mac while its output feeds separate drivers.
+    func guardSeparateDrivers() async {
+        guard !isShutDown, macFeedsSeparateDrivers else { return }
+        guardsDrivers = true
+        guard await ensureHolding() else {
+            message = Self.lostMessage
+            return
+        }
+        if macFeedsSeparateDrivers { keep(whileOff: false) } else { releaseNow() }
+    }
+
+    /// Starts the holding tap before returning, so it is up before the caller's blocking fade and restart (G79).
+    /// `guardSeparateDrivers` then confirms that it runs.
+    func startGuardNow() {
+        guard !isShutDown, macFeedsSeparateDrivers else { return }
+        guardsDrivers = true
+        guard tap == nil else { return }
+        let new = makeTap()
+        if new.start() { tap = new }
+    }
+
+    private var macFeedsSeparateDrivers: Bool {
+        output.defaultOutputUID().map { separateDriverUIDs().contains($0) } ?? false
     }
 
     // MARK: A switch while playing
@@ -176,7 +211,7 @@ final class MacOutputHold: OutputSwitchProtecting {
     /// a separate programme source, not for a group, and not when it is there already.
     private func follows(_ uid: String) -> Bool {
         guard let engine, !followsMacOS(), engine.activeOutputGroup == nil,
-              engine.processingOffSilenceTarget?.uid == uid else { return false }
+              engine.processingOffSilenceTarget?.uid == uid, !separateDriverUIDs().contains(uid) else { return false }
         // An output that cannot be read could not be put back, so it is not moved.
         guard let current = output.defaultOutputUID() else { return false }
         return current != uid && current != N60_VD_DEVICE_UID
@@ -190,7 +225,8 @@ final class MacOutputHold: OutputSwitchProtecting {
     }
 
     func moveBack() async -> Bool {
-        guard let before = movedFrom else { return true }
+        // E36 S13: the Mac is never put back on separate drivers; where the user picked, it stays.
+        guard let before = movedFrom, !separateDriverUIDs().contains(before) else { return true }
         // Asked even when it reads as not moved: an unconfirmed move may still be on its way, and this replaces it.
         return await set(before)
     }
@@ -215,12 +251,16 @@ final class MacOutputHold: OutputSwitchProtecting {
         // While processing is off the silent session counts too (its published state reads `idle`).
         guard let engine, whileOff ? engine.transportRunning : engine.lifecycleState == .running,
               engine.routeConfiguration.selectedOutputUID == uid,
-              expected == nil || output.defaultOutputUID() == expected else { return false }
+              expected == nil || output.defaultOutputUID() == expected,
+              !(guardsDrivers && macFeedsSeparateDrivers) else { return false }
         releaseNow()
         return true
     }
 
     func releaseNow() {
+        // E36 S13: while the Mac still feeds separate drivers, only Quit releases it.
+        if guardsDrivers, !isShutDown, macFeedsSeparateDrivers { return keep(whileOff: false) }
+        guardsDrivers = false
         expected = nil
         close()
         isKeeping = false
@@ -234,13 +274,18 @@ final class MacOutputHold: OutputSwitchProtecting {
         watchdog?.cancel()
         isKeeping = true
         isAwaitingMac = false
-        message = keptText
+        message = guardsDrivers ? Self.separateDriversMessage : keptText
         watchdog = Task { [weak self, every = timing.keptCheck] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: every)
                 guard !Task.isCancelled, let self, isKeeping else { return }
                 let holding = await ensureHolding()
                 guard !Task.isCancelled, isKeeping else { return }
+                if guardsDrivers {
+                    if holding, output.defaultOutputUID() != nil, !macFeedsSeparateDrivers { return releaseNow() }
+                    message = holding ? Self.separateDriversMessage : Self.lostMessage
+                    continue
+                }
                 noteAwaitedMac()
                 message = !holding ? Self.lostMessage
                     : engine?.lifecycleState != .running ? keptText : isAwaitingMac ? awaitingText : Self.notMovedMessage
@@ -308,12 +353,12 @@ final class MacOutputHold: OutputSwitchProtecting {
     func silencingTurnedOff() {
         // With processing running the hold is covering for an output the session does not mute: it stays. One waiting
         // for the Mac (G72) is that silence carried on after Start, so it ends too.
-        if isAwaitingMac || (isKeptWhileOff && engine?.lifecycleState == .idle) { releaseNow() }
+        if !guardsDrivers, isAwaitingMac || (isKeptWhileOff && engine?.lifecycleState == .idle) { releaseNow() }
     }
 
     /// Stop, asked for by the user while the Mac is kept silent, releases it. During a switch the switch itself answers.
     func userStopped() {
-        if isKeeping { releaseNow() }
+        if isKeeping, !guardsDrivers { releaseNow() }
     }
 
     // MARK: At launch

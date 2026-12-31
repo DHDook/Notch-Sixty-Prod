@@ -208,13 +208,13 @@ struct ProductionOutputRoutingPage: View {
     ) -> some View {
         if !model.arrangementBacked {
             Picker("Type", selection: Binding(
-                get: { type }, set: { model.changeSpeaker(row.id, type: $0, position: $0.allowedPositions.contains(position) ? position : $0.allowedPositions[0]) })
+                get: { type }, set: { if $0 != type { model.changeSpeaker(row.id, type: $0, position: $0.allowedPositions.contains(position) ? position : $0.allowedPositions[0]) } })
             ) {
                 ForEach(OutputSpeakerType.allCases) { Text($0.title).tag($0) }
             }
             .frame(maxWidth: 260)
             Picker("Position", selection: Binding(
-                get: { position }, set: { model.changeSpeaker(row.id, type: type, position: $0) })
+                get: { position }, set: { if $0 != position { model.changeSpeaker(row.id, type: type, position: $0) } })
             ) {
                 ForEach(type.allowedPositions) { Text($0.title).tag($0) }
             }

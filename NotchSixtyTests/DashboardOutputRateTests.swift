@@ -17,7 +17,10 @@ final class DashboardOutputRateTests: XCTestCase {
         try requireGraduated(.everyday)
         flags.setEnabled(true, for: .everyday)
     }
-    override func tearDown() async throws { flags.resetOverrides() }
+    override func tearDown() async throws {
+        DriverPathForTests.release()
+        flags.resetOverrides()
+    }
 
     // MARK: Fakes
 
@@ -323,6 +326,7 @@ final class DashboardOutputRateTests: XCTestCase {
     /// The change goes through the live rate-change path at every rate: silent before the one write, rebuilt once by the
     /// listener, and the new session plays.
     func testAPlayingChangeFadesWritesOnceAndRebuildsThroughTheListenerAtEveryRate() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for rate in Self.rates {
             let start = rate == 48_000 ? 96_000.0 : 48_000.0
             let rig = try makeRig(start)
@@ -349,6 +353,7 @@ final class DashboardOutputRateTests: XCTestCase {
     }
 
     func testAPlayingRefusalLeavesTheSessionPlayingAtItsRate() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let rig = try makeRig(48_000)
         rig.catalog.devices = [Self.fourChannel(48_000)]
         _ = try rig.engine.refreshOutputDevices()
@@ -365,6 +370,7 @@ final class DashboardOutputRateTests: XCTestCase {
     }
 
     func testAMissedListenerRebuildsRatherThanPlayTheOldRatesFilters() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let rig = try makeRig(48_000)
         rig.catalog.devices = [Self.fourChannel(48_000)]
         _ = try rig.engine.refreshOutputDevices()
@@ -391,6 +397,7 @@ final class DashboardOutputRateTests: XCTestCase {
     }
 
     func testStopSleepUnplugOrARebuildDuringTheFadeEndsTheChangeWithoutAWrite() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let interruptions: [(String, @MainActor (Rig) throws -> Void)] = [
             ("stop", { $0.engine.stop(cause: .stop) }),
             ("stop and start", { $0.engine.stop(cause: .stop); try $0.engine.start() }),
@@ -413,6 +420,7 @@ final class DashboardOutputRateTests: XCTestCase {
     }
 
     func testProcessingSwitchedOffDuringTheFadeStaysSilentAndOnDuringTheWriteWaitsForTheRebuild() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (rig, builds) = try playing()
         defer { rig.engine.endProcessingOffHold(); finish(rig) }
         rig.engine.transport.processingOffHoldAllowed = true
@@ -438,6 +446,7 @@ final class DashboardOutputRateTests: XCTestCase {
 
     /// A session built during the write and switched on before it ends must not stay silent.
     func testASessionReplacedOrStartedDuringARefusedWriteIsNotLeftSilent() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for startsHeld in [true, false] {
             let (rig, _) = try playing()
             let engine = rig.engine
@@ -460,6 +469,7 @@ final class DashboardOutputRateTests: XCTestCase {
     }
 
     func testASessionStartedDuringAnAcceptedWritePlaysAtTheNewRate() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (rig, _) = try playing()
         defer { finish(rig) }
         let engine = rig.engine
@@ -477,6 +487,7 @@ final class DashboardOutputRateTests: XCTestCase {
     }
 
     func testAPlayingChangeDisarmsLiveTreatmentAndLeavesItDisarmedAfterARefusal() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (rig, _) = try playing()
         defer { finish(rig) }
         // The observer is what the Quiet Zone and MIMO arm switches disarm on; the generation is what revokes their targets.
@@ -518,6 +529,7 @@ final class DashboardOutputRateTests: XCTestCase {
     }
 
     func testProcessingOffStaysSilentThroughARateChange() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let rig = try makeRig(48_000)
         rig.catalog.devices = [Self.fourChannel(48_000)]
         _ = try rig.engine.refreshOutputDevices()
@@ -535,6 +547,7 @@ final class DashboardOutputRateTests: XCTestCase {
 
     /// E30 S5: the maximum level still holds after the rebuild.
     func testTheMaximumLevelHoldsAcrossAPlayingChange() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let suite = testSuiteName("DashboardOutputRateTests.\(UUID().uuidString)")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -560,6 +573,7 @@ final class DashboardOutputRateTests: XCTestCase {
 
     /// The device moves, the write still ends in an error, and no notification comes.
     func testAnErrorAfterTheDeviceMovedRebuildsAtItsRealRateAtEveryRate() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for rate in Self.rates {
             let (rig, builds) = try playing(rate == 48_000 ? 96_000 : 48_000)
             let old = try XCTUnwrap(rig.engine.nChannelTransportSession)
@@ -576,6 +590,7 @@ final class DashboardOutputRateTests: XCTestCase {
     }
 
     func testAnErrorThatLeavesTheDeviceAtAThirdRateRebuildsThere() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (rig, builds) = try playing()
         defer { finish(rig) }
         rig.device.movesThenErrors = 44_100
@@ -586,6 +601,7 @@ final class DashboardOutputRateTests: XCTestCase {
     }
 
     func testChoosingTheDevicesOwnRateRebuildsASessionBuiltForAnotherRate() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for rate in Self.rates {
             let (rig, builds) = try playing(rate == 48_000 ? 96_000 : 48_000)
             rig.device.listenerFires = false
@@ -605,6 +621,7 @@ final class DashboardOutputRateTests: XCTestCase {
     }
 
     func testChoosingTheRateTheSessionPlaysAtChangesNothing() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (rig, builds) = try playing()
         defer { finish(rig) }
         let failure = await rig.change(48_000)
@@ -615,6 +632,7 @@ final class DashboardOutputRateTests: XCTestCase {
     }
 
     func testAnUnreportedThirdRateAfterAnAcceptedWriteRebuildsThere() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (rig, builds) = try playing()
         defer { finish(rig) }
         rig.device.listenerFires = false
@@ -626,6 +644,7 @@ final class DashboardOutputRateTests: XCTestCase {
     }
 
     func testAReportedThirdRateIsRebuiltOnce() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (rig, builds) = try playing()
         defer { finish(rig) }
         rig.device.landsOn = 88_200
@@ -638,6 +657,7 @@ final class DashboardOutputRateTests: XCTestCase {
     }
 
     func testACancelledChangeWritesNothingAndPlaysOn() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (rig, builds) = try playing()
         defer { finish(rig) }
         let change = Task { await rig.change(96_000) }
@@ -651,6 +671,7 @@ final class DashboardOutputRateTests: XCTestCase {
     }
 
     func testASessionStartedDuringAnUnreportedChangeIsSilentUntilItIsRebuilt() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for playsFirst in [true, false] {
             let (rig, _) = try playing()
             let old = rig.engine.nChannelTransportSession
@@ -690,6 +711,7 @@ final class DashboardOutputRateTests: XCTestCase {
     private static let refusedSetup = OutputSampleRateError.setupChanging.localizedDescription
 
     func testARateChangeIsRefusedWhileAMeasurementUsesTheOutputAtEveryRate() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for rate in Self.rates {
             let start = rate == 48_000 ? 96_000.0 : 48_000
             let (rig, builds) = try playing(start)
@@ -806,6 +828,7 @@ final class DashboardOutputRateTests: XCTestCase {
 
     /// The test signal is the engine's own (noise, sweep, moving-microphone take). One that starts during the fade counts too.
     func testARateChangeIsRefusedWhileTheTestSignalPlays() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (rig, builds) = try playing()
         defer { rig.engine.liveGenerator = nil; finish(rig) }
         let tone = AudioIOEngine.LiveGenerator(settings: SignalGeneratorSettings(), selection: .allProgram(includeLFE: false))
@@ -827,6 +850,7 @@ final class DashboardOutputRateTests: XCTestCase {
     }
 
     func testARateChangeIsRefusedWhileASetupChangeIsApplied() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for plays in [true, false] {
             let (rig, _) = try playing()
             defer { rig.engine.transport.setupChangeRunning = false; finish(rig) }
@@ -896,6 +920,7 @@ final class DashboardOutputRateTests: XCTestCase {
 
     /// A read that comes back late is dropped when the list was published meanwhile, playback started, or a newer read runs.
     func testAnOldReadNeverReplacesANewerListNorOneThatPlays() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let rig = try makeRig(48_000)
         rig.catalog.devices = [Self.fourChannel(48_000)]
         _ = try rig.engine.refreshOutputDevices()
@@ -986,6 +1011,7 @@ final class DashboardOutputRateTests: XCTestCase {
     }
 
     func testAnUndoWhilePlayingFadesAndRebuildsAsAChoiceDoes() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (rig, builds) = try playing()
         defer { finish(rig) }
         let (model, undo) = undoable(rig)

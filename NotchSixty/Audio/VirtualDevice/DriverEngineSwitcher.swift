@@ -126,7 +126,8 @@ final class DriverEngineSwitcher {
                 return Self.notReadyMessage
             },
             playbackFailed: { [weak self] in self?.engine?.needsTapFallbackForInputSwitch ?? false },
-            announce: { [weak self] message in self?.engine?.noteInputSwitch(message) })
+            announce: { [weak self] message in self?.engine?.noteInputSwitch(message) },
+            dropOwedRestart: { [weak self] in self?.dropOwedRestart() })
     }
 
     static let notReadyMessage = "The virtual audio driver is not ready (no app group or driver object)."
@@ -145,6 +146,12 @@ final class DriverEngineSwitcher {
     private func oweRestart(_ kind: Retry) {
         retry = kind
         userStopsAtRefusal = engine?.userStopsForInputSwitch ?? 0
+    }
+
+    /// E36 S13: a refused restart for separate drivers is not owed to a later try.
+    private func dropOwedRestart() {
+        retry = .none
+        wasRunning = false
     }
 
     private func fadeOut() {

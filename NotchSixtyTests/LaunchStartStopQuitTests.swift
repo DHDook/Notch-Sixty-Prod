@@ -53,10 +53,12 @@ final class LaunchStartStopQuitTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        DriverPathForTests.release()
         defaults.removePersistentDomain(forName: suiteName)
     }
 
     func testLaunchStartStopStartQuitAtEveryRate() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for rate in [44_100.0, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000] {
             try await launchStartStopStartQuit(rate: rate)
         }

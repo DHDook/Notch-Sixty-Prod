@@ -6,6 +6,8 @@ import XCTest
 final class SpeakerRoutingTests: XCTestCase {
     private static let rates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]
 
+    override func tearDown() async throws { DriverPathForTests.release() }
+
     private func ep(_ index: UInt32, device: String = "dev") -> PhysicalOutputEndpoint {
         PhysicalOutputEndpoint(deviceUID: device, channelIndex: index)
     }
@@ -504,6 +506,7 @@ extension SpeakerRoutingTests {
     }
 
     func testLiveCrossoverEditIsClickFreeAtEveryRate() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for rate in Self.rates {
             let engine = try engineReady(subs: false)
             func routing(_ corner: Double) -> SpeakerRoutingConfiguration {

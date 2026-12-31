@@ -20,13 +20,24 @@ final class DriverInputCoordinatorTests: XCTestCase {
         var absent: Set<String> = []
         var virtualDevicePresent = true
         func isDevicePresent(uid: String) -> Bool { !absent.contains(uid) && (uid != N60_VD_DEVICE_UID || virtualDevicePresent) }
-        func defaultOutputUID() -> String? { current }
+        /// A move macOS announces late: the old output is still read this many times (G49).
+        var readsBeforeAnnounced = 0
+        private var stale: (uid: String?, reads: Int)?
+        func announce() { stale = nil }
+        func defaultOutputUID() -> String? {
+            guard let old = stale else { return current }
+            stale = old.reads > 1 ? (old.uid, old.reads - 1) : nil
+            return old.uid
+        }
         func setDefaultOutput(uid: String) -> Bool {
             log.append("set:\(uid)")
             events?.events.append("set:\(uid)")
             onSet?(uid)
             guard !refuseSet, !absent.contains(uid), isDevicePresent(uid: uid) else { return false }
-            if !ignoreSet { current = uid }
+            if !ignoreSet {
+                if readsBeforeAnnounced > 0 { stale = (current, readsBeforeAnnounced) }
+                current = uid
+            }
             return true
         }
     }

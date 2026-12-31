@@ -19,6 +19,7 @@ final class E39SetupChangePagesTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        DriverPathForTests.release()
         for engine in engines {
             engine.transport.setupWriteObserverForTesting = nil
             engine.stop()
@@ -280,6 +281,7 @@ final class E39SetupChangePagesTests: XCTestCase {
     // MARK: Output Routing page
 
     func testEachDeviceEditOfTheOutputRoutingPageIsOneChange() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         struct Edit {
             var name: String, start: Start
@@ -312,6 +314,7 @@ final class E39SetupChangePagesTests: XCTestCase {
     }
 
     func testAnEditOfTheOutputRoutingPageWhoseStartFailsIsUndoneAndSaysWhy() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let app = try await app(.activeGroup)
         installStart(app, failing: 1)
@@ -334,6 +337,7 @@ final class E39SetupChangePagesTests: XCTestCase {
     /// its tweeters move there and play; live treatment is refused on the two clocks; unplugging the second device stops
     /// everything and waits for it; the group is left only with the crossover back on one device, nothing louder.
     func testAGroupFromOneDevicePlaysWaitsAndIsLeftNoLouderAtEveryRate() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         for rate in Self.rates {
             let label = "\(rate) Hz"
@@ -405,6 +409,7 @@ final class E39SetupChangePagesTests: XCTestCase {
     }
 
     func testTheOutputRoutingPageMovesAWayAndRefusesALostCrossover() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let app = try await app(.activeGroup)
         installStart(app)
@@ -494,6 +499,7 @@ final class E39SetupChangePagesTests: XCTestCase {
     // MARK: Speakers page
 
     func testTheSpeakersEditorKeepsTheGroupItsLevelsAndNeverLosesACrossover() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         for playing in [false, true] {
             let app = try await app(.arrangedGroup, playing: playing)
@@ -520,6 +526,7 @@ final class E39SetupChangePagesTests: XCTestCase {
     }
 
     func testUndoAndRedoOfAGroupChangeMoveTheWholeSetup() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for playing in [false, true] {
             let app = try await app(.active, playing: playing)
             installStart(app)
@@ -560,6 +567,7 @@ final class E39SetupChangePagesTests: XCTestCase {
     /// The step written without a setup change (G52): the group goes and comes with its routing, the playing session is built
     /// once for it, and writing the same setup again, as a snapshot restore does, starts nothing.
     func testAnEditStateWrittenAtOnceBringsItsGroup() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let app = try await app(.activeGroup, playing: false)
         let grouped = SpeakersPageEditState.current(engine: app.engine, profiles: app.profiles)
@@ -644,6 +652,7 @@ final class E39SetupChangePagesTests: XCTestCase {
     }
 
     func testAnUndoThatDoesNotStartAgainSaysWhy() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try await app(.activeGroup)
         installStart(app, failing: 9)
         var target = SpeakersPageEditState.current(engine: app.engine, profiles: app.profiles)
@@ -666,6 +675,7 @@ final class E39SetupChangePagesTests: XCTestCase {
     // MARK: Crossover editor
 
     func testMovingAnOutputInTheRoutingEditorOfAGroupIsOneChange() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let app = try await app(.activeGroup)
         let starts = installStart(app)
@@ -718,6 +728,7 @@ final class E39SetupChangePagesTests: XCTestCase {
 
     /// E36 S10: the protected order cannot leave a group, so while playing on the tap path the Dashboard refuses.
     func testTheDashboardRefusesToLeaveAPlayingGroupOnTheTapPath() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let app = try await app(.activeGroup, playing: true)
         app.engine.transport.macOutputHold = MacOutputHold(
@@ -733,6 +744,7 @@ final class E39SetupChangePagesTests: XCTestCase {
     }
 
     func testChoosingAnOutputDuringAGroupAsksAndTheAnswerIsOneChange() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         for start in [Start.activeGroup, .pairGroup, .arrangedGroup] {
             for playing in [false, true] {
@@ -816,6 +828,7 @@ final class E39SetupChangePagesTests: XCTestCase {
     }
 
     func testALeaveThatIsRefusedWhileKeptSilentMovesNothing() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         let app = try await app(.activeGroup)
         installStart(app)
@@ -1117,6 +1130,7 @@ final class E39SetupChangePagesTests: XCTestCase {
 
     /// Full setup's Next onto one device: the same rule as the Dashboard's question.
     func testFullSetupDoesNotLeaveAGroupWithoutItsCrossover() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try await app(.activeGroup)
         let base = app.profiles.captureSystemState()
         for uid in ["dac", "third"] {
@@ -1132,6 +1146,7 @@ final class E39SetupChangePagesTests: XCTestCase {
 
     /// The routing from before the run counts only when it is on, and has a high-pass when the group's has one.
     func testAnEarlierRoutingThatDoesNotFilterDoesNotLetAGroupGo() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try await app(.activeGroup)
         let base = app.profiles.captureSystemState()
         let wanted = SystemSetupArrangementPlanner.arrangement(
@@ -1213,6 +1228,7 @@ final class E39SetupChangePagesTests: XCTestCase {
     }
 
     func testTheClockDoctorMovesTheLeaderOfTheGroup() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         for start in [Start.activeGroup, .arrangedGroup] {
             let app = try await app(start)
@@ -1254,6 +1270,7 @@ final class E39SetupChangePagesTests: XCTestCase {
     }
 
     func testFollowKeepsACrossoverOutputMutedUntilPlaybackStartsAgain() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         var mutedMeanwhile: Set<AudioDeviceID> = []
         let (app, second) = try await followed()
         try app.engine.switchFollowedOutput(to: "other", resume: true) {
@@ -1275,6 +1292,7 @@ final class E39SetupChangePagesTests: XCTestCase {
     }
 
     func testTheStartOffsetStopSaysThatTheCrossoverIsOut() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let active = try await app(.activeGroup)
         XCTAssertEqual(
             active.engine.crossoverExposureWarning?.contains("The dac"), true, "the outputs behind a crossover are named")
@@ -1359,6 +1377,7 @@ final class E39SetupChangePagesTests: XCTestCase {
     }
 
     func testThePlaybackRowFitsWithAGroupAsTheOutput() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try await app(.activeGroup)
         for width in [1_280.0, 1_920] {
             let hosted = HostedPage(

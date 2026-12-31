@@ -27,6 +27,7 @@ final class DriverGroupTransportTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        DriverPathForTests.release()
         UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
         flags.resetOverrides()
     }
@@ -276,6 +277,7 @@ final class DriverGroupTransportTests: XCTestCase {
     }
 
     func testTheDriversProgramPlaysOnBothDACsOfAGroupAtEveryRate() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.clockSync)
         try requireGraduated(.multiDAC)
         for rate in Self.rates {
@@ -337,6 +339,7 @@ final class DriverGroupTransportTests: XCTestCase {
     /// Tolerance: 1 frame. The latencies are whole frames and both clocks are exact, so the only residue is the
     /// satellite resampler's sub-frame phase while it is locked but not yet bypassed.
     func testEveryDACOfTheGroupPlaysTheSameFrameAtTheSameInstantAtEveryRate() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.clockSync)
         try requireGraduated(.multiDAC)
         for rate in Self.rates {
@@ -386,6 +389,7 @@ final class DriverGroupTransportTests: XCTestCase {
 
     /// E36 S12 (G76): processing off with silencing off forwards on the main DAC only; with silencing on neither plays.
     func testProcessingOffForwardsOnTheMainDACOnlyAtEveryRate() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.clockSync)
         try requireGraduated(.multiDAC)
         for rate in Self.rates {
@@ -443,6 +447,7 @@ final class DriverGroupTransportTests: XCTestCase {
     // MARK: Rates, refusals and lifecycle
 
     func testTheDriverIsOfferedOnlyRatesEveryDACOfTheGroupSupports() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.clockSync)
         try requireGraduated(.multiDAC)
         let narrow = [AudioSampleRateRange(minimum: 44_100, maximum: 192_000)]
@@ -456,6 +461,7 @@ final class DriverGroupTransportTests: XCTestCase {
     }
 
     func testAnUnservableGroupIsRefusedByNameAndNothingStarts() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.multiDAC)
         flags.setEnabled(false, for: .clockSync)
         let rig = try makeRig(.active, devices: Self.pair(rate: 48_000))
@@ -472,6 +478,7 @@ final class DriverGroupTransportTests: XCTestCase {
 
     /// The attach fails after the group's tee and controller exist: nothing is left open and the next start works.
     func testADriverThatRefusesTheAttachLeavesNoDACOfTheGroupOpen() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.clockSync)
         try requireGraduated(.multiDAC)
         let rig = try makeRig(.active, devices: Self.pair(rate: 48_000))
@@ -490,6 +497,7 @@ final class DriverGroupTransportTests: XCTestCase {
     }
 
     func testLosingEitherDACStopsTheGroupAndItRestartsWhenBothReturnAtEveryRate() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.clockSync)
         try requireGraduated(.multiDAC)
         for rate in Self.rates {
@@ -516,6 +524,7 @@ final class DriverGroupTransportTests: XCTestCase {
     }
 
     func testARateChangeAndStopStartRebuildTheDriverGroupAtEveryRate() async throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         try requireGraduated(.clockSync)
         try requireGraduated(.multiDAC)
         for rate in Self.rates {

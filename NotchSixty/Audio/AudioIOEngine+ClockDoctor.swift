@@ -141,6 +141,7 @@ extension AudioIOEngine {
         satelliteUID: String, setup: DeviceOffsetLoopbackSetup, amplifierOffConfirmed: Bool = false,
         recorder injected: ClockOffsetLoopbackRecording? = nil
     ) async throws -> DeviceOffsetRecord {
+        try requireStoredCrossover()  // E36 S13: the probe plays straight to the outputs, also over a silent session
         guard FeatureFlags().isEnabled(.clockSync), let session = nChannelTransportSession,
               let output = session.satelliteOutput else { throw ClockOffsetMeasurementError.noProbe }
         // Q13 against the live path (not the stored routing, which is nil for a profile-only session).

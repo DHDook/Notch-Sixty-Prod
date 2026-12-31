@@ -6,6 +6,10 @@ import XCTest
 /// the engine's transitions with a fake device whose exclusive owner the test sets.
 @MainActor
 final class ExclusiveOutputAccessTests: XCTestCase {
+    override func tearDown() async throws {
+        DriverPathForTests.release()
+    }
+
     private final class Catalog: OutputDeviceCataloging {
         var devices: [AudioOutputDevice]
         init(_ devices: [AudioOutputDevice]) { self.devices = devices }
@@ -274,6 +278,7 @@ final class ExclusiveOutputAccessTests: XCTestCase {
     }
 
     func testCrossoverDeviceIsMutedWhileHeldAndUnmutedOnRelease() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (engine, monitor, fake) = try crossoverEngine(owner: otherPID)
         try engine.start()
         XCTAssertEqual(engine.lifecycleState, .outputHeldByAnotherApp)
@@ -290,6 +295,7 @@ final class ExclusiveOutputAccessTests: XCTestCase {
     /// Reviewer round 4, finding 1: Stop while the other app still plays to the device leaves it muted (owner: restore
     /// on release), says so, and a later device-list change after the holder has gone unmutes it.
     func testStopWhileStillHeldKeepsTheDeviceMutedUntilTheHolderGoes() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (engine, monitor, fake) = try crossoverEngine(owner: otherPID)
         try engine.start()
         XCTAssertTrue(fake.muted)
@@ -306,6 +312,7 @@ final class ExclusiveOutputAccessTests: XCTestCase {
     }
 
     func testStopAfterTheHolderLeftUnmutesTheDevice() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (engine, monitor, fake) = try crossoverEngine(owner: otherPID)
         try engine.start()
         monitor.hogOwner = -1  // gone, listener not yet delivered
@@ -315,6 +322,7 @@ final class ExclusiveOutputAccessTests: XCTestCase {
 
     /// Finding 2: the app's volume and mute controls do not write a protected device while held.
     func testVolumeControlsDoNotUnmuteAHeldCrossoverDevice() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (engine, _, fake) = try crossoverEngine(owner: otherPID)
         try engine.start()
         XCTAssertTrue(fake.muted)
@@ -328,6 +336,7 @@ final class ExclusiveOutputAccessTests: XCTestCase {
 
     /// Round 5, finding 1: a media-key press on a software-volume DAC does not clear the hold message.
     func testVolumeKeyWhileHeldKeepsTheRefusalMessage() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let software = FakeVolume()
         software.capabilities = .softwareOnly
         let (engine, _, _) = try crossoverEngine(owner: otherPID, volume: software)
@@ -340,6 +349,7 @@ final class ExclusiveOutputAccessTests: XCTestCase {
 
     /// Round 5, finding 2: Quit retries a restore left pending by Stop while held, once the holder has gone.
     func testQuitRestoresAfterTheHolderLeftAndKeepsTheMuteWhileStillHeld() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (engine, _, fake) = try crossoverEngine(owner: otherPID)
         try engine.start()
         engine.stop()
@@ -356,6 +366,7 @@ final class ExclusiveOutputAccessTests: XCTestCase {
 
     /// Finding 3: a hold on one device keeps another device's pending restore.
     func testAHoldKeepsAnotherDevicesPendingRestore() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (engine, _, _) = try crossoverEngine(owner: otherPID)
         let other = ExclusiveOutputAccess.ProtectionRestore(uid: "unplugged-dac", unmute: true, volume: nil)
         engine.recovery.setExclusiveHoldRestore(other, for: other.uid)
@@ -367,6 +378,7 @@ final class ExclusiveOutputAccessTests: XCTestCase {
     }
 
     func testRefusedMuteIsReportedInTheMessage() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let refusing = FakeVolume()
         refusing.refuseWrites = true
         let (engine, _, fake) = try crossoverEngine(owner: otherPID, volume: refusing)
@@ -380,6 +392,7 @@ final class ExclusiveOutputAccessTests: XCTestCase {
     /// Finding 3: a refused unmute is reported on release, stays pending, and is retried (and reported again) after
     /// the rebuild, whose success would otherwise clear the message.
     func testRefusedUnmuteOnReleaseIsReportedAndRetriedAfterTheRebuild() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (engine, monitor, fake) = try crossoverEngine(owner: otherPID)
         try engine.start()
         XCTAssertTrue(fake.muted)
@@ -399,6 +412,7 @@ final class ExclusiveOutputAccessTests: XCTestCase {
 
     /// Finding 4: a new hold after a refused unmute keeps the engine's own earlier mute as the engine's.
     func testNewHoldAfterARefusedUnmuteStillRestoresLater() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (engine, monitor, fake) = try crossoverEngine(owner: otherPID)
         try engine.start()
         fake.refuseWrites = true
@@ -416,6 +430,7 @@ final class ExclusiveOutputAccessTests: XCTestCase {
 
     /// Finding 2: unplugged while held and muted, the device comes back muted; the restore waits for the replug.
     func testUnplugWhileHeldRestoresTheDeviceOnReplug() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (engine, monitor, catalog, fake) = try crossoverEngineWithCatalog(owner: otherPID)
         try engine.start()
         XCTAssertTrue(fake.muted)
@@ -437,6 +452,7 @@ final class ExclusiveOutputAccessTests: XCTestCase {
 
     /// Finding 5: a device-list change while held (our own teardown posts them) neither unmutes nor clears the message.
     func testDeviceListChangeWhileHeldKeepsTheMuteAndTheMessage() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (engine, monitor, fake) = try crossoverEngine(owner: otherPID)
         try engine.start()
         let calls = fake.stopMonitoringCalls
@@ -451,6 +467,7 @@ final class ExclusiveOutputAccessTests: XCTestCase {
     }
 
     func testFailureAfterTheHolderLeftRestoresTheDevice() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (engine, monitor, fake) = try crossoverEngine(owner: otherPID)
         try engine.start()
         XCTAssertTrue(fake.muted)
@@ -462,6 +479,7 @@ final class ExclusiveOutputAccessTests: XCTestCase {
     }
 
     func testRefusedUnmuteOnStopIsReported() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (engine, monitor, fake) = try crossoverEngine(owner: otherPID)
         try engine.start()
         monitor.hogOwner = -1
@@ -601,6 +619,7 @@ final class ExclusiveOutputAccessTests: XCTestCase {
 
     /// G76: a device that re-enumerates with a new AudioDeviceID while held is watched again and muted again.
     func testReEnumeratedDeviceIsWatchedAndProtectedAgain() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (engine, monitor, catalog, fake) = try crossoverEngineWithCatalog(owner: otherPID)
         try engine.start()
         XCTAssertEqual(monitor.exclusiveWatch?.deviceID, crossoverDAC.deviceID)
@@ -660,6 +679,7 @@ final class ExclusiveOutputAccessTests: XCTestCase {
 
     /// G74: a refusal from another device of the build names that device's holder (still a counted failure).
     func testRefusalFromAnotherBuildDeviceNamesItsHolder() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let satellite = AudioOutputDevice(
             deviceID: 51, uid: "sat-dac", name: "Satellite DAC", nominalSampleRate: 96_000,
             availableSampleRateRanges: [AudioSampleRateRange(minimum: 96_000, maximum: 96_000)], outputChannelCount: 2)
@@ -688,6 +708,7 @@ final class ExclusiveOutputAccessTests: XCTestCase {
 
     /// G86: an in-app mute or level change while held goes into the pending restore and is written on release.
     func testInAppMuteWhileHeldIsKeptOnRelease() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (engine, monitor, fake) = try crossoverEngine(owner: otherPID)
         try engine.syncMasterVolumeMonitorToSelectedOutput()
         try engine.start()
@@ -700,6 +721,7 @@ final class ExclusiveOutputAccessTests: XCTestCase {
     }
 
     func testInAppLevelWhileHeldIsWrittenOnRelease() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (engine, monitor, fake) = try crossoverEngine(owner: otherPID)
         try engine.syncMasterVolumeMonitorToSelectedOutput()
         try engine.start()
@@ -715,6 +737,7 @@ final class ExclusiveOutputAccessTests: XCTestCase {
 
     /// G87: every exit from the hold restarts the volume monitor, also on the way to a recovery that may back off.
     func testReleaseRestartsTheVolumeMonitor() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (engine, monitor, fake) = try crossoverEngine(owner: otherPID)
         try engine.start()
         let calls = fake.monitorCalls
@@ -727,6 +750,7 @@ final class ExclusiveOutputAccessTests: XCTestCase {
     /// G88, G91: Stop while still held keeps the watch and the monitor off (the engine's mute is not mirrored, and an
     /// in-app change waits); the release while idle restores at once and the monitor follows the device again.
     func testReleaseAfterStopWhileHeldRestoresAtOnce() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (engine, monitor, fake) = try crossoverEngine(owner: otherPID)
         try engine.syncMasterVolumeMonitorToSelectedOutput()
         try engine.start()
@@ -766,6 +790,7 @@ final class ExclusiveOutputAccessTests: XCTestCase {
 
     /// G76, G88: stopped while held, the liveness check restores the device once the holder has exited unseen.
     func testIdleLivenessCheckRestoresAfterTheHolderExits() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (engine, monitor, fake) = try crossoverEngine(owner: otherPID)
         try engine.start()
         engine.stop()
@@ -783,6 +808,7 @@ final class ExclusiveOutputAccessTests: XCTestCase {
     /// Idle: the selected output's restore ends the watch and the message even while an unplugged device's record
     /// waits for its replug.
     func testIdleReleaseClearsTheMessageWhileAnAbsentDeviceStillWaits() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (engine, monitor, fake) = try crossoverEngine(owner: otherPID)
         try engine.start()
         engine.stop()
@@ -796,6 +822,7 @@ final class ExclusiveOutputAccessTests: XCTestCase {
 
     /// Idle: after Stop while held and a switch to another output, the old device's release still ends the watch.
     func testReleaseOfTheOldOutputAfterASwitchEndsTheWatch() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let (engine, monitor, catalog, fake) = try crossoverEngineWithCatalog(owner: otherPID)
         try engine.start()
         engine.stop()

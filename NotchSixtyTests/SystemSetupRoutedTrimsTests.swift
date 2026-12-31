@@ -11,7 +11,10 @@ final class SystemSetupRoutedTrimsTests: XCTestCase {
     private static let second = "e38-second-dac"
     private let flags = FeatureFlags()
 
-    override func tearDown() async throws { flags.resetOverrides() }
+    override func tearDown() async throws {
+        DriverPathForTests.release()
+        flags.resetOverrides()
+    }
 
     // MARK: Fixtures
 
@@ -145,6 +148,7 @@ final class SystemSetupRoutedTrimsTests: XCTestCase {
     // MARK: End to end, at every rate
 
     func testANudgeMovesBothDriversOfThatSpeakerOnlyAndKeepsItsProtectionAtEveryRate() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for rate in SignalPathFixtures.rates {
             let rig = try rig(rate: rate)
             defer { rig.engine.removeTestingNChannelSession(); rig.tearDown() }
@@ -201,6 +205,7 @@ final class SystemSetupRoutedTrimsTests: XCTestCase {
     // MARK: Cancel, Close and resume
 
     func testCancelAndClosePutTheDriversBackAndResumePlaysTheTrimsAgain() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for (playing, groups) in [(false, false), (true, false), (false, true), (true, true)] {
             flags.setEnabled(groups, for: .multiDAC)
             let rig = try rig()
@@ -362,6 +367,7 @@ final class SystemSetupRoutedTrimsTests: XCTestCase {
     /// E38 S54 (G235): the real Cancel of a crossover output wider than stereo on one device, from its own system and
     /// from another one, playing or not, puts the centre speaker's drivers back.
     func testCancelOfAWideCrossoverPutsTheCentreDriversBackFromItsOwnAndFromAnotherSystem() throws {
+        DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         for (away, playing) in [(false, false), (false, true), (true, false), (true, true)] {
             let rig = try OfflineSetupRig(rate: 48_000, seats: 1, outputChannels: 6)
             defer { rig.engine.removeTestingNChannelSession(); rig.tearDown() }
