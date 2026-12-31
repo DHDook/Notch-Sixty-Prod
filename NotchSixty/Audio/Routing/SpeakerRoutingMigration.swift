@@ -46,7 +46,7 @@ enum SpeakerRoutingMigration {
         guard !routes.isEmpty else { return Result(routing: nil, refusal: .notApplicable) }
 
         let lower = bassManagement.frequencyHz
-        let upper = bassManagement.upperFrequencyHz ?? max(lower + 1.0, lower * 2.0)
+        let upper = bassManagement.effectiveUpperFrequencyHz
         let lowerTopology = bassManagement.topology
         let upperTopology = bassManagement.upperTopology ?? bassManagement.topology
 
@@ -62,11 +62,8 @@ enum SpeakerRoutingMigration {
         ]
         for group in groups {
             var ways: [RoutedWay] = []
-            for bus in group.buses {
-                guard let route = routes.first(where: { $0.bus == bus }) else { continue }
-                guard routes.filter({ $0.bus == bus }).count == 1 else {
-                    return Result(routing: nil, refusal: .unsupported("\(bus.displayName) has more than one route"))
-                }
+            // A bus sent to several outputs is that many ways with the same settings, one per output.
+            for (bus, route) in group.buses.flatMap({ bus in routes.filter { $0.bus == bus }.map { (bus, $0) } }) {
                 var way = RoutedWay(
                     id: route.id, name: route.name.isEmpty ? bus.displayName : route.name,
                     endpoint: route.destination)
@@ -84,9 +81,13 @@ enum SpeakerRoutingMigration {
                 }
                 ways.append(way)
             }
-            guard let first = ways.first else { continue }
-            speakers.append(RoutedSpeaker(
-                id: Self.derivedID(from: first.id), name: group.name, source: .program(group.source), ways: ways))
+            // A speaker holds a limited number of ways, so many copies of one bus make several speakers.
+            for start in stride(from: 0, to: ways.count, by: RoutedSpeaker.maxWays) {
+                let part = Array(ways[start..<min(start + RoutedSpeaker.maxWays, ways.count)])
+                speakers.append(RoutedSpeaker(
+                    id: Self.derivedID(from: part[0].id), name: start == 0 ? group.name : "\(group.name) 2",
+                    source: .program(group.source), ways: part))
+            }
         }
         let migrated = SpeakerRoutingConfiguration(enabled: true, speakers: speakers, matrix: matrix)
         // Structural check only: the corners are checked against the real rate when the graph is compiled.
@@ -123,7 +124,7 @@ enum SpeakerRoutingMigration {
         }
     }
 
-    private static func applyBand(
+    static func applyBand(
         to way: inout RoutedWay, bus: SpeakerOutputBus, mode: SpeakerCrossoverMode,
         lower: Double, lowerTopology: CrossoverTopology, upper: Double, upperTopology: CrossoverTopology,
         bass: BassManagementConfiguration
@@ -249,34 +250,11 @@ extension PlaybackSystemState {
         let routes = Set(outputRouting.routes.map(\.id))
         return speakerRouting.speakers.allSatisfy { $0.ways.allSatisfy { routes.contains($0.id) } }
     }
-
-    /// The state with `speakerRouting` filled from the legacy physical crossover, when the flag is on and none is stored.
-    /// A stored routing is never replaced, so the result is idempotent. Legacy fields are left as they are.
-    func migratingSpeakerRouting(enabled: Bool) -> PlaybackSystemState {
-        guard enabled, speakerRouting == nil else { return self }
-        let result = SpeakerRoutingMigration.migrate(
-            routing: outputRouting, bassManagement: bassManagement, driverProcessing: speakerDriverProcessing)
-        guard let routing = result.routing else { return self }
-        var copy = self
-        copy.speakerRouting = routing
-        return copy
-    }
 }
 
 // MARK: - Unmigrated legacy routing (E8 A2a)
 
 extension PlaybackSystemState {
-    /// Why this profile's legacy physical routing did not migrate to the routing model, or nil when there is nothing
-    /// blocked: legacy routing is off, a routing model is stored, or the migration succeeds. The routing editor shows
-    /// this read-only, with `turningOffLegacyRouting()` as the only action.
-    var unmigratedLegacyRoutingReason: String? {
-        guard speakerRouting == nil, outputRouting?.enabled == true else { return nil }
-        let result = SpeakerRoutingMigration.migrate(
-            routing: outputRouting, bassManagement: bassManagement, driverProcessing: speakerDriverProcessing)
-        guard result.routing == nil, case .unsupported(let reason)? = result.refusal else { return nil }
-        return reason
-    }
-
     /// The state with only `outputRouting.enabled` cleared: the one legacy write kept, because it removes a blocked
     /// state. Every other legacy field is left byte-identical.
     func turningOffLegacyRouting() -> PlaybackSystemState {

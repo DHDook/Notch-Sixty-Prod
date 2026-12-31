@@ -1401,7 +1401,7 @@ final class ProductProfileController: ObservableObject {
         }
         loadArchive()
         preloadStoredMeasuredSpeaker3D()
-        migrateLoadedSpeakerRouting()
+        convertLegacyRoutings()
         loadWorkingContentState()
         loadEQComparisonState()
         eqComparison.onStateChange = { [weak self] in self?.persistEQComparisonState() }
@@ -1971,6 +1971,38 @@ final class ProductProfileController: ObservableObject {
     var systemProfileIDsNeedingMapping: Set<UUID> { Set(hardwareMappingRequirements.map(\.systemProfileID)) }
 
     func systemProfileName(for id: UUID) -> String? { systemProfiles.first { $0.id == id }?.name }
+
+    /// E36 S12: the confirmed "Turn off old routing". The old crossover mode and driver settings go with it, as the
+    /// confirmation says, so that what the user sets up next is not refused for them. All or nothing.
+    func turnOffOldRoutingOfSelectedSystem() throws {
+        guard var legacy = engine.multiOutputRoutingConfiguration, legacy.enabled,
+              let id = selectedSystemProfileID, let index = systemProfiles.firstIndex(where: { $0.id == id }) else { return }
+        let previousState = systemProfiles[index].state
+        let previousLegacy = legacy
+        let previousBass = engine.bassManagementConfiguration
+        let previousDriver = engine.speakerDriverProcessingConfiguration
+        let previousRouting = engine.speakerRoutingConfiguration
+        legacy.enabled = false
+        var bass = previousBass
+        bass.releaseOldPhysicalRouting()
+        do {
+            try replaceSelectedSystemOutputRouting(legacy)
+            try engine.replaceBassManagementConfiguration(bass)
+            try engine.replaceSpeakerDriverProcessingConfiguration(SpeakerDriverProcessingConfiguration())
+            systemProfiles[index].state.bassManagement = bass
+            systemProfiles[index].state.speakerDriverProcessing = nil
+            try persistThrowing()
+        } catch {
+            systemProfiles[index].state = previousState
+            try? engine.replaceSpeakerDriverProcessingConfiguration(previousDriver)
+            try? engine.replaceBassManagementConfiguration(previousBass)
+            try? engine.replaceMultiOutputRoutingConfiguration(previousLegacy)
+            try? engine.replaceSpeakerRoutingConfiguration(previousRouting)
+            try? persistThrowing()
+            lastErrorDescription = error.localizedDescription
+            throw error
+        }
+    }
 
     func replaceSelectedSystemOutputRouting(
         _ configuration: MultiOutputRoutingConfiguration?, removingMissingCrossover: Bool = false
@@ -2586,6 +2618,61 @@ final class ProductProfileController: ObservableObject {
         )
     }
 
+    /// E36 S12 (G77): the Output Routing page's rebuild of a system whose old routing was not converted. Turns the old
+    /// routing off and stores the rebuilt speakers as one change; a refusal puts both back. Only while stopped.
+    func rebuildSelectedSystemFromLegacyRouting(_ document: OutputSetupDocument, groupsEnabled: Bool? = nil) throws {
+        guard var legacy = engine.multiOutputRoutingConfiguration, legacy.enabled,
+              let id = selectedSystemProfileID, let index = systemProfiles.firstIndex(where: { $0.id == id }) else {
+            return try replaceSelectedOutputSetupDocument(document, groupsEnabled: groupsEnabled)
+        }
+        guard engine.lifecycleState == .idle else { throw MultiOutputRoutingError.routingChangeRequiresIdle }
+        try engine.requireNoSetupChange()
+        try requireHighOutputsFiltered(
+            by: document.routing, from: legacy, mainsSub: engine.bassManagementConfiguration.physicalOutputMode == .mainsSub)
+        let previousState = systemProfiles[index].state
+        let previousLegacy = legacy
+        let previousBass = engine.bassManagementConfiguration
+        let previousDriver = engine.speakerDriverProcessingConfiguration
+        legacy.enabled = false
+        var bass = previousBass
+        bass.releaseOldPhysicalRouting()
+        do {
+            // Stored first: with the old routing still stored, its crossover would read as not loaded and refuse the write.
+            systemProfiles[index].state.outputRouting = legacy
+            systemProfiles[index].state.speakerRouting = nil
+            systemProfiles[index].state.bassManagement = bass
+            systemProfiles[index].state.speakerDriverProcessing = nil  // carried into the rebuilt ways
+            try engine.replaceMultiOutputRoutingConfiguration(legacy)
+            try engine.replaceBassManagementConfiguration(bass)
+            try engine.replaceSpeakerDriverProcessingConfiguration(SpeakerDriverProcessingConfiguration())
+            // Last, so nothing can fail after the new speakers are in place; it stores the fields above with them.
+            try replaceSelectedOutputSetupDocument(document, groupsEnabled: groupsEnabled)
+        } catch {
+            systemProfiles[index].state = previousState
+            try? engine.replaceSpeakerDriverProcessingConfiguration(previousDriver)
+            try? engine.replaceBassManagementConfiguration(previousBass)
+            try? engine.replaceMultiOutputRoutingConfiguration(previousLegacy)
+            try? persistThrowing()
+            lastErrorDescription = error.localizedDescription
+            throw error
+        }
+    }
+
+    /// An old mid or high output may drive a tweeter. Without an old crossover to copy, a rebuild can make it a full-range
+    /// speaker, which is refused.
+    private func requireHighOutputsFiltered(
+        by routing: SpeakerRoutingConfiguration?, from legacy: MultiOutputRoutingConfiguration, mainsSub: Bool
+    ) throws {
+        let ways = routing?.speakers.flatMap(\.ways) ?? []
+        // Only an old mains-and-sub split leaves the mains to bass management.
+        let bassSplits = mainsSub && routing?.speakers.contains { $0.source.kind == .sub } == true
+        for route in legacy.enabledRoutes {
+            guard [.leftMid, .rightMid, .leftHigh, .rightHigh].contains(route.bus), !bassSplits,
+                  let way = ways.first(where: { $0.endpoint == route.destination }), way.highPass == nil else { continue }
+            throw SpeakerSetupRefusal.crossoverLost(speaker: route.name.isEmpty ? route.bus.displayName : route.name)
+        }
+    }
+
     func captureSystemState() -> PlaybackSystemState {
         let gain = engine.gainConfiguration
         return PlaybackSystemState(
@@ -3037,6 +3124,7 @@ final class ProductProfileController: ObservableObject {
             userContentPresets = snapshot.contentPresets
             systemProfiles = snapshot.systemProfiles.map(\.numberingLanesWithLFE)
             let notSaved = snapshot.storesCrossovers == true ? [] : dropLeftoverSpeakerRouting()
+            convertLegacyRoutings()
             // Told either way: the speakers may still be wired for a crossover nothing here applies (E39 S6f, G78).
             let hadCrossover = previousSystems.filter { !$0.state.crossoverDeviceUIDs.isEmpty }.map(\.name)
             let crossoverNotice = ProfileStoreRecovery.restoredWithoutCrossoverNotice(
@@ -3235,12 +3323,13 @@ final class ProductProfileController: ObservableObject {
     }
 
 
-    /// E8 S5: fill each loaded profile's `speakerRouting` from its legacy physical crossover.
-    /// Pure and idempotent; the legacy fields stay as stored, so the frozen legacy kernel keeps reading them.
-    private func migrateLoadedSpeakerRouting() {
+    /// E36 S12 part 2 (G77): a system on the old physical routing is converted before anything plays it. One that
+    /// cannot be carried exactly keeps its stored settings. Pure and idempotent.
+    private func convertLegacyRoutings() {
         for index in systemProfiles.indices {
-            systemProfiles[index].state =
-                systemProfiles[index].state.migratingSpeakerRouting(enabled: true)
+            if case .converted(let state) = LegacyRoutingConversion.convert(systemProfiles[index].state) {
+                systemProfiles[index].state = state
+            }
         }
     }
 

@@ -475,32 +475,27 @@ final class StoredCrossoverTests: XCTestCase {
 
     // MARK: Legacy crossovers
 
-    func testALegacyCrossoverWinsAndItsMigratedRoutingIsNotAppliedBesideIt() throws {
+    /// An old crossover that cannot be converted still wins over everything else, as before E36 S12.
+    func testAnUnconvertedOldCrossoverIsKeptAndBlocksAsBefore() throws {
         let app = try launch()
         let plain = try XCTUnwrap(app.profiles.selectedSystemProfileID)
         let legacyID = app.profiles.saveCurrentSystemProfile(named: "Legacy")
         var bass = BassManagementConfiguration()
-        bass.enabled = true
+        bass.enabled = false  // refused: the old routing needs bass management
         bass.physicalOutputMode = .biAmp
         bass.frequencyHz = 400
         try app.profiles.replaceSelectedSystemBassManagement(bass)
-        let buses: [SpeakerOutputBus] = [.leftLow, .rightLow, .leftHigh, .rightHigh]
-        let legacy = MultiOutputRoutingConfiguration(enabled: true, routes: buses.enumerated().map { index, bus in
-            SpeakerOutputRoute(
-                name: bus.displayName, bus: bus,
-                destination: PhysicalOutputEndpoint(deviceUID: "dac", channelIndex: UInt32(index)))
-        })
+        let (_, legacy) = legacyTwoWay()
         try app.profiles.replaceSelectedSystemOutputRouting(legacy)
 
         let second = try launch()
         XCTAssertNil(second.profiles.lastErrorDescription)
         XCTAssertEqual(second.engine.multiOutputRoutingConfiguration, legacy)
         XCTAssertNil(second.engine.speakerRoutingConfiguration)
-        XCTAssertNotNil(second.profiles.selectedSystemProfile?.state.speakerRouting, "migrated beside it, as before")
         XCTAssertFalse(second.profiles.selectedSystemProfileIsDirty)
         XCTAssertNil(second.profiles.storedCrossoverBlock)
 
-        // A system with a crossover, then the legacy one, then back: each leaves nothing of the other.
+        // A system with a crossover, then the old one, then back: each leaves nothing of the other.
         XCTAssertEqual(second.profiles.selectSystemProfile(plain), .applied)
         try setCrossover(Self.active, in: second)
         XCTAssertEqual(second.profiles.selectSystemProfile(legacyID), .applied)
@@ -508,20 +503,6 @@ final class StoredCrossoverTests: XCTestCase {
         XCTAssertEqual(second.profiles.selectSystemProfile(plain), .applied)
         XCTAssertNotEqual(second.engine.multiOutputRoutingConfiguration?.enabled, true)
         XCTAssertEqual(second.engine.speakerRoutingConfiguration, Self.active)
-
-        // Not loaded: refused, and a Save keeps it.
-        XCTAssertEqual(second.profiles.selectSystemProfile(legacyID), .applied)
-        let blocked = try launch(restore: false)
-        XCTAssertThrowsError(try blocked.engine.start()) { assertBlocked($0) }
-        blocked.profiles.overwriteSelectedSystemProfile()
-        XCTAssertEqual(blocked.profiles.selectedSystemProfile?.state.outputRouting, legacy)
-        XCTAssertThrowsError(try blocked.profiles.replaceSelectedSystemSpeakerRouting(Self.active)) { assertBlocked($0) }
-        XCTAssertThrowsError(
-            try blocked.profiles.replaceSelectedSystemBassManagement(BassManagementConfiguration())) { assertBlocked($0) }
-        XCTAssertEqual(blocked.profiles.selectedSystemProfile?.state.bassManagement, bass, "its settings are kept")
-        try blocked.profiles.removeStoredCrossover(defaults: try scratchDefaults())
-        XCTAssertNil(blocked.profiles.storedCrossoverBlock)
-        XCTAssertNil(blocked.profiles.selectedSystemProfile?.state.activeSpeakerRouting, "the migrated copy goes with it")
     }
 
     // MARK: Snapshots and backup
@@ -612,7 +593,8 @@ final class StoredCrossoverTests: XCTestCase {
         XCTAssertNotEqual(try launch().engine.multiOutputRoutingConfiguration?.enabled, true)
         try snapshots.restore(twoWay.id)
         XCTAssertNil(app.profiles.storedCrossoverBlock)
-        XCTAssertEqual(try launch().engine.multiOutputRoutingConfiguration, legacy)
+        try assertConverted(app.engine, from: bass, legacy)
+        try assertConverted(try launch().engine, from: bass, legacy)
     }
 
     /// A legacy routing without a crossover (full-range mains) stored under the restored active one would win at launch.
@@ -665,6 +647,22 @@ final class StoredCrossoverTests: XCTestCase {
     }
 
     // MARK: What is saved can always be loaded again (G66, G67)
+
+    /// The engine holds the converted form of an old system, and nothing of the old one.
+    private func assertConverted(
+        _ engine: AudioIOEngine, from bass: BassManagementConfiguration, _ legacy: MultiOutputRoutingConfiguration,
+        file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        var old = PlaybackSystemState()
+        old.bassManagement = bass
+        old.outputRouting = legacy
+        guard case .converted(let expected) = LegacyRoutingConversion.convert(old) else {
+            return XCTFail("\(LegacyRoutingConversion.convert(old))", file: file, line: line)
+        }
+        XCTAssertEqual(engine.speakerRoutingConfiguration, expected.speakerRouting, file: file, line: line)
+        XCTAssertNotEqual(engine.multiOutputRoutingConfiguration?.enabled, true, file: file, line: line)
+        XCTAssertEqual(engine.bassManagementConfiguration, expected.bassManagement, file: file, line: line)
+    }
 
     private func snapshotService(_ app: App) -> ConfigurationSnapshotService {
         ConfigurationSnapshotService(
@@ -759,8 +757,7 @@ final class StoredCrossoverTests: XCTestCase {
             try snapshots.restore(twoWay.id)
             let next = try launch()
             XCTAssertEqual(next.profiles.selectedSystemProfileID, id, "\(kind): dropped at launch")
-            XCTAssertEqual(next.engine.multiOutputRoutingConfiguration, legacy, kind)
-            XCTAssertEqual(next.engine.bassManagementConfiguration, bass, kind)
+            try assertConverted(next.engine, from: bass, legacy)
             XCTAssertNil(next.profiles.storedCrossoverBlock, kind)
         }
     }
@@ -1138,5 +1135,192 @@ final class StoredCrossoverTests: XCTestCase {
         try app.profiles.removeStoredCrossover(defaults: try scratchDefaults())
         page.settle()
         XCTAssertTrue(page.selectableTexts.isEmpty, "the card goes away")
+    }
+}
+
+// MARK: - E36 S12 part 2 (G77): old physical routing
+
+extension StoredCrossoverTests {
+    /// Stores an old bi-amp system as the old app left it: nothing beside the old routing, driver settings per bus.
+    /// With bass management off the conversion refuses the system, while the page's rebuild can still take it.
+    private func storeOldSystem(_ app: App, limiter: Double? = -6, bassOn: Bool = true) throws {
+        var (bass, legacy) = legacyTwoWay()
+        bass.enabled = bassOn
+        try app.engine.replaceSpeakerDriverProcessingConfiguration(SpeakerDriverProcessingConfiguration(
+            buses: legacy.routes.map {
+                SpeakerDriverBusProcessingConfiguration(
+                    bus: $0.bus, enabled: true, trimDB: -3, delayMilliseconds: 1,
+                    limiterEnabled: limiter != nil, limiterThresholdDBFS: limiter ?? -3)
+            }))
+        try app.engine.replaceBassManagementConfiguration(bass)
+        try app.engine.replaceMultiOutputRoutingConfiguration(legacy)
+        app.profiles.overwriteSelectedSystemProfile()
+        XCTAssertEqual(app.profiles.selectedSystemProfile?.state.outputRouting, legacy)
+    }
+
+    private func switchBassOff(_ app: App) throws {
+        var bass = app.engine.bassManagementConfiguration
+        bass.enabled = false
+        try app.profiles.replaceSelectedSystemBassManagement(bass)
+    }
+
+    private func pageModel(_ app: App) -> OutputRoutingPageModel {
+        let engine = app.engine, profiles = app.profiles
+        let model = OutputRoutingPageModel(
+            load: { profiles.selectedOutputSetupDocument() },
+            store: { try profiles.replaceSelectedOutputSetupDocument($0) },
+            legacy: {
+                LegacyRoutingNotice.make(
+                    routing: engine.multiOutputRoutingConfiguration, bassManagement: engine.bassManagementConfiguration,
+                    driverProcessing: engine.speakerDriverProcessingConfiguration,
+                    reason: (profiles.selectedSystemProfile?.state).flatMap(LegacyRoutingConversion.refusal(of:)))
+            },
+            rebuildStore: { try profiles.rebuildSelectedSystemFromLegacyRouting($0) })
+        model.reload(devices: engine.outputDevices)
+        return model
+    }
+
+    func testAnOldSystemPlaysThroughItsConvertedRoutingFromTheNextLaunchOn() throws {
+        let first = try launch()
+        try storeOldSystem(first)
+
+        let second = try launch()
+        let routing = try XCTUnwrap(second.engine.speakerRoutingConfiguration)
+        XCTAssertTrue(routing.enabled)
+        XCTAssertNotEqual(second.engine.multiOutputRoutingConfiguration?.enabled, true)
+        XCTAssertNil(second.engine.bassManagementConfiguration.physicalOutputMode)
+        XCTAssertFalse(second.profiles.selectedSystemProfileIsDirty)
+        try second.engine.start()
+        XCTAssertEqual(second.builds.routings, [routing])
+        second.engine.stop()
+
+        let third = try launch()
+        XCTAssertEqual(third.profiles.selectedSystemProfile?.state, second.profiles.selectedSystemProfile?.state)
+        XCTAssertEqual(third.engine.speakerRoutingConfiguration, routing)
+
+        // Edited and saved like any other crossover.
+        var edited = routing
+        edited.speakers[0].ways[0].trimDB -= 2
+        try setCrossover(edited, in: third)
+        XCTAssertEqual(try launch().engine.speakerRoutingConfiguration, edited)
+    }
+
+    func testARestoredBackupOfAnOldSystemConvertsAsALaunchDoes() throws {
+        let first = try launch()
+        try storeOldSystem(first)
+        let backup = first.profiles.makeBackupSnapshot()
+        let relaunched = try launch()
+        let expected = try XCTUnwrap(relaunched.profiles.selectedSystemProfile?.state)
+
+        try? FileManager.default.removeItem(at: root.appendingPathComponent("profiles.json"))
+        let empty = try launch()
+        _ = try empty.profiles.restoreBackupSnapshot(backup)
+        let restored = empty.profiles.systemProfiles.first { $0.id == relaunched.profiles.selectedSystemProfileID }
+        XCTAssertEqual(restored?.state, expected)
+    }
+
+    func testARefusedOldSystemIsKeptAndTheRebuildWorks() throws {
+        try requireGraduated(.multiDAC)
+        let first = try launch()
+        try storeOldSystem(first, bassOn: false)
+        let stored = try XCTUnwrap(first.profiles.selectedSystemProfile?.state)
+
+        let second = try launch()
+        XCTAssertEqual(second.profiles.selectedSystemProfile?.state, stored, "kept as it was")
+        XCTAssertNotNil(LegacyRoutingConversion.refusal(of: stored))
+        let model = pageModel(second)
+        XCTAssertNotNil(model.legacyNotice?.reason)
+        XCTAssertNil(model.legacyNotice?.rebuildRefusal)
+        model.rebuildFromLegacyRouting()
+        XCTAssertNil(model.errorText)
+        XCTAssertTrue(model.rebuildNotes.contains { $0.contains("old crossover was off") }, "\(model.rebuildNotes)")
+        let routing = try XCTUnwrap(second.engine.speakerRoutingConfiguration)
+        XCTAssertNotEqual(second.engine.multiOutputRoutingConfiguration?.enabled, true)
+        for way in routing.speakers.flatMap(\.ways) {
+            XCTAssertTrue(way.highPass != nil || way.lowPass != nil, "\(way.name) would play full range")
+            XCTAssertEqual(way.trimDB, -3, way.name)
+            XCTAssertEqual(way.delayMilliseconds, 1, way.name)
+            XCTAssertEqual(way.limiter?.ceilingDB ?? 0, -6, accuracy: 6, way.name)
+            XCTAssertLessThanOrEqual(way.limiter?.ceilingDB ?? 0, -6, way.name)
+        }
+        try second.engine.start()
+        second.engine.stop()
+        let third = try launch()
+        XCTAssertEqual(third.engine.speakerRoutingConfiguration, routing)
+        XCTAssertNil(LegacyRoutingConversion.refusal(of: try XCTUnwrap(third.profiles.selectedSystemProfile?.state)))
+    }
+
+    func testARebuildThatCannotKeepALimiterSaysSoAndChangesNothing() throws {
+        try requireGraduated(.multiDAC)
+        let first = try launch()
+        try storeOldSystem(first, limiter: -25)
+        let app = try launch()
+        let before = app.profiles.selectedSystemProfile?.state
+        let model = pageModel(app)
+        XCTAssertTrue(model.legacyNotice?.rebuildRefusal?.contains("limiter") == true)
+        model.rebuildFromLegacyRouting()
+        XCTAssertTrue(model.errorText?.contains("limiter") == true, model.errorText ?? "")
+        XCTAssertEqual(app.profiles.selectedSystemProfile?.state, before)
+        XCTAssertNil(app.engine.speakerRoutingConfiguration)
+    }
+
+    func testAFailedRebuildChangesNothing() throws {
+        try requireGraduated(.multiDAC)
+        let first = try launch()
+        try storeOldSystem(first, bassOn: false)
+        let app = try launch()
+        let engineBefore = app.profiles.captureSystemState()
+        let storedBefore = app.profiles.selectedSystemProfile?.state
+        let model = pageModel(app)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path) }
+        model.rebuildFromLegacyRouting()
+        XCTAssertNotNil(model.errorText)
+        XCTAssertEqual(app.profiles.captureSystemState(), engineBefore)
+        XCTAssertEqual(app.profiles.selectedSystemProfile?.state, storedBefore)
+    }
+
+    func testTurningARefusedOldRoutingOffLetsTheSystemStart() throws {
+        let first = try launch()
+        try storeOldSystem(first, limiter: -25)
+        let app = try launch()
+        try app.profiles.turnOffOldRoutingOfSelectedSystem()
+        XCTAssertNotEqual(app.engine.multiOutputRoutingConfiguration?.enabled, true)
+        XCTAssertNil(app.engine.bassManagementConfiguration.physicalOutputMode)
+        XCTAssertTrue(app.engine.speakerDriverProcessingConfiguration.isNeutral)
+        // It reaches the transport build (the fake refuses every unrouted one): nothing about the old setup stops it.
+        XCTAssertThrowsError(try app.engine.start()) { XCTAssertTrue($0 is UnroutedBuild, "\($0)") }
+        // And speakers set up afterwards play.
+        try switchBassOff(app)  // the routing pages switch it with the speakers; `setCrossover` does not
+        try setCrossover(Self.active, in: app)
+        let third = try launch()
+        XCTAssertNil(third.engine.bassManagementConfiguration.physicalOutputMode)
+        try third.engine.start()
+        XCTAssertEqual(third.engine.lifecycleState, .running)
+    }
+
+    /// A system turned off before the old settings went with it: its driver limits are not silently left out.
+    func testLeftoverDriverSettingsStillRefuseARoutedStart() throws {
+        let app = try launch()
+        try storeOldSystem(app, limiter: -25)
+        var off = try XCTUnwrap(app.engine.multiOutputRoutingConfiguration)
+        off.enabled = false
+        try app.profiles.replaceSelectedSystemOutputRouting(off)
+        try switchBassOff(app)
+        try setCrossover(Self.active, in: app)
+        XCTAssertThrowsError(try app.engine.start()) { XCTAssertTrue($0 is LiveNChannelTransportError, "\($0)") }
+    }
+
+    func testAFailedTurnOffChangesNothing() throws {
+        let first = try launch()
+        try storeOldSystem(first, limiter: -25)
+        let app = try launch()
+        let engineBefore = app.profiles.captureSystemState()
+        let storedBefore = app.profiles.selectedSystemProfile?.state
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path) }
+        XCTAssertThrowsError(try app.profiles.turnOffOldRoutingOfSelectedSystem())
+        XCTAssertEqual(app.profiles.captureSystemState(), engineBefore)
+        XCTAssertEqual(app.profiles.selectedSystemProfile?.state, storedBefore)
     }
 }

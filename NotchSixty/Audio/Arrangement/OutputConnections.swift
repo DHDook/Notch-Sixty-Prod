@@ -56,28 +56,44 @@ struct LegacyRoutingNotice: Equatable, Sendable {
         var speakers: [RoutedSpeaker]
         var notes: [String]
     }
+    struct RebuildRefused: Error, LocalizedError {
+        var boost: SpeakerRoutingError
+        var errorDescription: String? {
+            "The old routing was not rebuilt. " + MainActor.assumeIsolated { SpeakerRoutingEditorModel.describe(boost) }
+        }
+    }
     var routes: [Route]
+    /// Why the routing was not converted (E36 S12). With a reason, nothing on the page is what plays.
+    var reason: String?
+    /// The old crossover settings, so a rebuild keeps their corners.
+    var crossover: BassManagementConfiguration?
+    /// Why a rebuild would be refused (a driver setting it cannot keep), or nil when it can run.
+    var rebuildRefusal: String? {
+        do { _ = try rebuiltSpeakers() } catch { return error.localizedDescription }
+        return nil
+    }
 
     /// The notice for a legacy routing that is on but that E8's migration left unmigrated (no physical crossover mode, or
     /// a refused configuration). nil when it is off, empty, or imported.
     static func make(
         routing: MultiOutputRoutingConfiguration?, bassManagement: BassManagementConfiguration,
-        driverProcessing: SpeakerDriverProcessingConfiguration?
+        driverProcessing: SpeakerDriverProcessingConfiguration?, reason: String? = nil
     ) -> LegacyRoutingNotice? {
         guard let routing, routing.enabled, !routing.enabledRoutes.isEmpty else { return nil }
         let migrated = SpeakerRoutingMigration.migrate(
             routing: routing, bassManagement: bassManagement, driverProcessing: driverProcessing)
-        guard migrated.routing == nil else { return nil }
+        guard reason != nil || migrated.routing == nil else { return nil }
         return LegacyRoutingNotice(routes: routing.enabledRoutes.map {
             Route(name: $0.name.isEmpty ? $0.bus.displayName : $0.name, bus: $0.bus, endpoint: $0.destination,
                   driver: driverProcessing?.configuration(for: $0.bus))
-        })
+        }, reason: reason, crossover: bassManagement)
     }
 
     /// The notice with the routes the document's wiring already covers removed; nil when none are left.
     func uncovered(by wired: [PhysicalOutputEndpoint]) -> LegacyRoutingNotice? {
+        if reason != nil { return self }
         let rest = routes.filter { !wired.contains($0.endpoint) }
-        return rest.isEmpty ? nil : LegacyRoutingNotice(routes: rest)
+        return rest.isEmpty ? nil : LegacyRoutingNotice(routes: rest, crossover: crossover)
     }
 
     /// Speakers rebuilt from the old routes: the left buses make one Left speaker, the right buses a Right speaker and the
@@ -89,6 +105,7 @@ struct LegacyRoutingNotice: Equatable, Sendable {
         var used: [Route] = []
         func carrying(_ speaker: RoutedSpeaker, _ ways: [Route]) throws -> RoutedSpeaker {
             var speaker = speaker
+            notes += keepOldCorners(&speaker, ways)
             for (index, route) in ways.enumerated() where speaker.ways.indices.contains(index) {
                 notes += try SpeakerRoutingMigration.carryDriver(
                     into: &speaker.ways[index], configuration: route.driver, bus: route.bus)
@@ -118,8 +135,42 @@ struct LegacyRoutingNotice: Equatable, Sendable {
             speakers.append(try carrying(OutputSpeakerBuilder.make(
                 type: .subwoofer, position: .sub, name: nil, subIndex: index, endpoints: [route.endpoint]), [route]))
         }
+        // Start refuses a driver EQ that boosts below what its type allows, so a rebuild never writes one.
+        let built = SpeakerRoutingConfiguration(enabled: true, speakers: speakers)
+        if let boost = built.boostErrors(sampleRate: 384_000).first { throw RebuildRefused(boost: boost) }
         notes += routes.filter { !used.contains($0) }.map { "\($0.name) was not rebuilt: its speaker already has that way." }
         return Rebuilt(speakers: speakers, notes: notes)
+    }
+
+    /// E36 S12: gives each rebuilt way the old crossover's corners in place of the type's defaults. With mains and a sub
+    /// output, bass management does the splitting. A speaker whose driver type does not allow the old corner keeps the
+    /// defaults, which filter it higher, and the note says so.
+    private func keepOldCorners(_ speaker: inout RoutedSpeaker, _ ways: [Route]) -> [String] {
+        guard let crossover, let mode = crossover.physicalOutputMode,
+              !(mode == .mainsSub && routes.contains { $0.bus == .subMono }) else { return [] }
+        guard crossover.enabled else {
+            guard ways.count > 1 else { return [] }
+            return ["\(speaker.name): the old crossover was off, so each driver gets the default crossover."]
+        }
+        let upper = crossover.effectiveUpperFrequencyHz
+        var kept = speaker
+        for (index, route) in ways.enumerated() where kept.ways.indices.contains(index) && mode.supports(bus: route.bus) {
+            switch route.bus {
+            case .leftFullRange, .rightFullRange, .subMono: continue
+            case .leftLow, .rightLow, .leftMid, .rightMid, .leftHigh, .rightHigh: break
+            }
+            kept.ways[index].highPass = nil
+            kept.ways[index].lowPass = nil
+            SpeakerRoutingMigration.applyBand(
+                to: &kept.ways[index], bus: route.bus, mode: mode, lower: crossover.frequencyHz,
+                lowerTopology: crossover.topology, upper: upper,
+                upperTopology: crossover.upperTopology ?? crossover.topology, bass: crossover)
+        }
+        guard SpeakerRoutingConfiguration.driverRoleErrors(kept.ways, label: { $0.name }).isEmpty else {
+            return ["\(speaker.name): the old crossover is too low for this driver type, so the default crossover is used."]
+        }
+        speaker = kept
+        return []
     }
 }
 

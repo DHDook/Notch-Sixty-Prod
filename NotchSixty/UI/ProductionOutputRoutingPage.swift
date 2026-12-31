@@ -328,16 +328,21 @@ struct ProductionOutputRoutingPage: View {
         VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
             Label("Old routing, not imported", systemImage: "info.circle")
                 .font(DesignType.body.font)
-            Text("Your old output routing has no crossover mode, so its \(notice.routes.count) outputs are not wired here: "
+            Text("Your old output routing is not converted: \(notice.reason ?? "it has no crossover mode"). "
+                + "Its \(notice.routes.count) outputs are not wired here: "
                 + notice.routes.map { "\($0.name) → \(OutputConnections.deviceName($0.endpoint.deviceUID, devices)) · \($0.endpoint.channelIndex + 1)" }
                     .joined(separator: ", ") + ".")
                 .font(DesignType.caption.font)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if model.canEditSpeakers {
+            if let refusal = notice.rebuildRefusal {
+                Text("\(refusal) Turn the old routing off on System > Speakers, then set the speakers up again.")
+                    .font(DesignType.caption.font)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if model.canEditSpeakers {
                 Button("Rebuild as speakers") { model.rebuildFromLegacyRouting() }
                     .accessibilityLabel("Rebuild the old routing as speakers")
-                Text("Rebuilding replaces the speakers listed above with ones made from the old outputs. The old routing is not changed.")
+                Text("Rebuilding replaces the speakers listed above with ones made from the old outputs. It also turns the old routing off. Check every crossover before you play.")
                     .font(DesignType.caption.font)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -458,8 +463,11 @@ struct ProductionOutputRoutingHost: View {
             legacy: {
                 LegacyRoutingNotice.make(
                     routing: engine.multiOutputRoutingConfiguration, bassManagement: engine.bassManagementConfiguration,
-                    driverProcessing: engine.speakerDriverProcessingConfiguration)
-            }, resetNote: { profiles.setupResetNote },
+                    driverProcessing: engine.speakerDriverProcessingConfiguration,
+                    reason: (profiles.selectedSystemProfile?.state).flatMap(LegacyRoutingConversion.refusal(of:)))
+            },
+            rebuildStore: { try profiles.rebuildSelectedSystemFromLegacyRouting($0) },
+            resetNote: { profiles.setupResetNote },
             behindHold: { _ = Self.behindHold($0, engine: engine, change: $1, finished: $2) }))
     }
 
