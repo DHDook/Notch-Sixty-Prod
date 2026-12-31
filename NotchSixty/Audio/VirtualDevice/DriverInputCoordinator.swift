@@ -147,7 +147,7 @@ final class DriverInputCoordinator {
         // A tap session still owed keeps the output where it is: giving it back now would play unmuted.
         guard !tapStartPending else { return }
         let now = separateDrivers.uids().isEmpty ? "Notch Sixty is on the normal capture path."
-            : "processing is stopped: separate speaker drivers play only through the driver."
+            : "processing is stopped: this speaker setup plays only through the driver."
         turnOff("The virtual audio driver is not in use, so \(now) \(reason) Your choice is kept for the next launch.")
     }
 
@@ -518,7 +518,7 @@ final class DriverInputCoordinator {
 
     private var untilThen: String {
         separateDrivers.uids().isEmpty ? "Until then audio keeps using the default capture path."
-            : "Until then processing stays stopped: separate speaker drivers play only through the driver."
+            : "Until then processing stays stopped: this speaker setup plays only through the driver."
     }
 
     /// Beside a running tap session the path waits; with the engine already off the tap it turns off instead.

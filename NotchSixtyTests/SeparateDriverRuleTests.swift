@@ -257,6 +257,134 @@ final class SeparateDriverRuleTests: XCTestCase {
         }
     }
 
+    // MARK: Unconfirmed drivers
+
+    /// An ordinary pair of mains nobody typed, high-passed at 80 Hz for a subwoofer.
+    private static func unnamedMainsAndSub(role: DriverRole? = nil) -> SpeakerRoutingConfiguration {
+        let main = { (name: String, channel: UInt32) in
+            RoutedSpeaker(name: name, source: .program(channel == 0 ? 0 : 1), ways: [
+                way(channel, role: role, inferred: role != nil, high: 80)])
+        }
+        return SpeakerRoutingConfiguration(speakers: [
+            main("Left", 0), main("Right", 1),
+            RoutedSpeaker(name: "Sub", source: .sub(0), ways: [way(2, role: .subwoofer, low: 80)])])
+    }
+
+    func testAnUnconfirmedDriverIsToldApartFromAKnownSeparateOne() throws {
+        let unnamed = Self.unnamedMainsAndSub()
+        XCTAssertEqual(ActiveSpeakerFailsafe.separateDriverKinds(unnamed), ["dac": .unconfirmed])
+        XCTAssertEqual(ActiveSpeakerFailsafe.separateDriverUIDs(unnamed), ["dac"], "what is refused is unchanged")
+        XCTAssertEqual(
+            ActiveSpeakerFailsafe.separateDriverKinds(
+                Self.routing([Self.way(0, role: .fullRange, inferred: true, high: 80)])), ["dac": .unconfirmed])
+        XCTAssertEqual(
+            ActiveSpeakerFailsafe.separateDriverKinds(Self.routing([Self.way(0, role: .tweeter)])), ["dac": .separate])
+        for ways in [[Self.way(0, role: nil, high: 80), Self.way(1, role: .tweeter)],
+                     [Self.way(0, role: .tweeter), Self.way(1, role: nil, high: 80)]] {
+            XCTAssertEqual(
+                ActiveSpeakerFailsafe.separateDriverKinds(Self.routing(ways)), ["dac": .separate], "known wins")
+        }
+
+        let app = try launch()
+        // Across outputs the known separate one is named, whatever the order of their names.
+        let across = app.engine.separateDriversError(
+            ["a": .unconfirmed, "b": .separate], driverInstalled: false)
+        XCTAssertEqual(across, .init(outputName: "b", driverInstalled: false))
+        for installed in [true, false] {
+            let text = try XCTUnwrap(app.engine.separateDriversError(
+                ["dac": .unconfirmed], driverInstalled: installed)?.errorDescription)
+            XCTAssertTrue(text.hasPrefix("Notch Sixty doesn't know what kind of driver dac feeds"), text)
+            XCTAssertFalse(text.contains("separate speaker drivers"), text)
+            XCTAssertTrue(text.contains("If it is a full-range speaker"), text)
+            XCTAssertTrue(text.contains("System > Speakers"), text)
+            XCTAssertTrue(text.contains("Never do that for a tweeter, midrange or woofer."), text)
+            XCTAssertFalse(text.contains("http"), text)
+        }
+        try app.engine.replaceSpeakerRoutingConfiguration(Self.twoWay())
+        XCTAssertThrowsError(try app.engine.start()) {
+            XCTAssertTrue($0.localizedDescription.hasPrefix("dac feeds separate speaker drivers"), "\($0)")
+        }
+    }
+
+    func testConfirmingFullRangeInTheEditorLetsTheSpeakersPlayOnCapture() throws {
+        for role in [DriverRole?.none, .fullRange] {
+            let app = try launch()
+            // Inferred full range is only refused without a subwoofer to hand over to.
+            var routing = Self.unnamedMainsAndSub(role: role)
+            if role != nil {
+                routing.speakers.removeLast()
+            } else {
+                var bass = app.engine.bassManagementConfiguration
+                bass.enabled = true
+                try app.engine.replaceBassManagementConfiguration(bass)
+            }
+            try app.engine.replaceSpeakerRoutingConfiguration(routing)
+            app.profiles.overwriteSelectedSystemProfile()
+            XCTAssertThrowsError(try app.engine.start()) {
+                XCTAssertEqual(($0 as? SeparateDriversNeedDriverError)?.unconfirmed, true, "\($0)")
+            }
+            XCTAssertTrue((app.engine.lastErrorDescription ?? "").contains("doesn't know what kind of driver"))
+
+            let model = SpeakerRoutingEditorModel(
+                configuration: try XCTUnwrap(app.engine.speakerRoutingConfiguration),
+                context: SpeakerRoutingContext(
+                    programLanes: 2, subwoofers: role == nil ? 1 : 0, sampleRate: 48_000, enforceDriverRoles: true))
+            // On capture the DAC is the Mac's output, which holds every other edit back.
+            model.failsafe = (defaultOutputUID: { "dac" }, devices: { app.engine.outputDevices })
+            model.onCommit = {
+                do { try app.profiles.replaceSelectedSystemSpeakerRouting($0, lowerHighPass: .ask) }
+                catch { XCTFail("\(error)") }
+            }
+            let first = model.configuration.speakers[0]
+            model.setFilter(nil, edge: .highPass, way: first.ways[0].id, speaker: first.id)
+            model.setFilter(
+                CrossoverCore.FilterSpec(family: .linkwitzRiley, order: 4, cornerHz: 100), edge: .highPass,
+                way: first.ways[0].id, speaker: first.id)
+            XCTAssertNotNil(model.failsafeRefusal, "a filter change is still held")
+            XCTAssertEqual(model.configuration.speakers[0].ways[0].highPass, first.ways[0].highPass)
+
+            for speaker in model.configuration.speakers where speaker.source.kind == .program {
+                XCTAssertThrowsError(try app.engine.start(), "nothing is confirmed until the user confirms it")
+                model.confirmRole(way: speaker.ways[0].id, speaker: speaker.id)
+                XCTAssertNil(model.failsafeRefusal)
+                XCTAssertNil(model.roleRefusal)
+            }
+            for speaker in model.configuration.speakers where speaker.source.kind == .program {
+                XCTAssertEqual(speaker.ways[0].role, .fullRange)
+                XCTAssertNil(speaker.ways[0].roleInferred)
+            }
+            try app.engine.start()
+            XCTAssertEqual(app.engine.lifecycleState, .running, "\(String(describing: role))")
+            app.engine.stop()
+        }
+    }
+
+    func testTheFailsafeStillHoldsATweeterAndASplitSpeakerNamedFullRange() throws {
+        let app = try launch()
+        for role in [DriverRole?.none, .tweeter] {
+            let split = Self.routing([
+                Self.way(0, role: role, inferred: role != nil, high: 2_000),
+                Self.way(1, role: role, inferred: role != nil, low: 2_000)])
+            let single = Self.routing([Self.way(0, role: .tweeter, inferred: true, high: 2_000)])
+            for routing in [split, single] {
+                let model = SpeakerRoutingEditorModel(
+                    configuration: routing, context: SpeakerRoutingContext(programLanes: 2, subwoofers: 0, sampleRate: 48_000))
+                model.failsafe = (defaultOutputUID: { "dac" }, devices: { app.engine.outputDevices })
+                let speaker = model.configuration.speakers[0]
+                model.setRole(.fullRange, way: speaker.ways[0].id, speaker: speaker.id)
+                XCTAssertNotNil(model.failsafeRefusal)
+                XCTAssertEqual(model.configuration, routing)
+            }
+        }
+        // A split speaker's untyped way has no one-press confirmation at all.
+        let model = SpeakerRoutingEditorModel(
+            configuration: Self.routing([Self.way(0, role: nil), Self.way(1, role: nil)]),
+            context: SpeakerRoutingContext(programLanes: 2, subwoofers: 0, sampleRate: 48_000))
+        let speaker = model.configuration.speakers[0]
+        model.confirmRole(way: speaker.ways[0].id, speaker: speaker.id)
+        XCTAssertNil(model.configuration.speakers[0].ways[0].role)
+    }
+
     // MARK: Refusals
 
     private func assertRefused(_ app: App, _ what: String, file: StaticString = #filePath, line: UInt = #line) {

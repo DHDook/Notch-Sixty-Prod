@@ -38,11 +38,9 @@ struct SeparateDriversBanner: View {
 
     /// Nil hides the banner. The stored-crossover banner comes first; its crossover is not in the engine yet.
     static func text(engine: AudioIOEngine, model: AudioInputPathModel) -> String? {
-        guard model.selectedPath != .virtualDriver || model.waitingMessage != nil,
-              let uid = engine.separateDriverOutputUIDs.sorted().first else { return nil }
-        return SeparateDriversNeedDriverError(
-            outputName: engine.outputDevices.first { $0.uid == uid }?.name ?? uid,
-            driverInstalled: model.status.isUsable).errorDescription
+        guard model.selectedPath != .virtualDriver || model.waitingMessage != nil else { return nil }
+        return engine.separateDriversError(
+            engine.separateDriverOutputKinds, driverInstalled: model.status.isUsable)?.errorDescription
     }
 
     var body: some View {

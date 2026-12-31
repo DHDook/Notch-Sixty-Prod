@@ -23,13 +23,32 @@ final class SpeakerRoutingEditorModel: ObservableObject {
     @Published private(set) var failsafeRefusal: String?
 
     private func failsafeBlocks(_ next: SpeakerRoutingConfiguration) -> Bool {
-        guard let failsafe else { failsafeRefusal = nil; return false }
+        guard let failsafe, !onlyNamesFullRange(next) else { failsafeRefusal = nil; return false }
         let verdict = ActiveSpeakerFailsafe.verdict(
             next, defaultOutputUID: failsafe.defaultOutputUID(), devices: failsafe.devices())
         // E36 S13 (G78): separate drivers are offered the driver, never another Mac output.
         failsafeRefusal = ActiveSpeakerFailsafe.message(
             verdict, launch: false, separateDrivers: !ActiveSpeakerFailsafe.separateDriverUIDs(next).isEmpty)
         return !verdict.isSafe
+    }
+
+    /// E36 S13: confirming that a speaker's one driver, untyped or guessed full range, is full range changes nothing
+    /// that plays, and normal capture needs it on the default output, so the default-output failsafe does not hold it
+    /// back. A tweeter, midrange or woofer, a split speaker and any other difference are still held.
+    private func onlyNamesFullRange(_ next: SpeakerRoutingConfiguration) -> Bool {
+        let named = Set(next.speakers.flatMap(\.ways)
+            .filter { $0.role == .fullRange && $0.roleInferred != true }.map(\.id))
+        var expected = configuration
+        var changed = false
+        for s in expected.speakers.indices {
+            guard let way = ActiveSpeakerFailsafe.onlyMainWay(of: expected.speakers[s]), named.contains(way.id),
+                  way.role == nil || (way.role == .fullRange && way.roleInferred == true),
+                  let w = expected.speakers[s].ways.firstIndex(where: { $0.id == way.id }) else { continue }
+            expected.speakers[s].ways[w].confirmDriverType(as: .fullRange)
+            changed = true
+        }
+        if context.enforceDriverRoles { expected = expected.applyingProtectionDefaults() }
+        return changed && expected == next
     }
 
     /// E8 S12: why the last edit was refused by the driver-role rule, nil when it was not. Nothing was published.
@@ -1041,7 +1060,10 @@ extension SpeakerRoutingEditorModel {
     }
 
     func confirmRole(way: UUID, speaker: UUID) {
-        guard let role = self.way(way, speaker: speaker)?.role else { return }
+        // E36 S13: the one way of a speaker, with no type yet, is confirmed as what the picker shows for it, full range.
+        guard let owner = configuration.speakers.first(where: { $0.id == speaker }),
+              let role = self.way(way, speaker: speaker)?.role
+                ?? (ActiveSpeakerFailsafe.onlyMainWay(of: owner)?.id == way ? .fullRange : nil) else { return }
         setRole(role, way: way, speaker: speaker)
     }
 
