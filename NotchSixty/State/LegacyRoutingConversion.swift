@@ -76,7 +76,7 @@ enum LegacyRoutingConversion: Equatable, Sendable {
     /// becomes this way's lowest safe frequency, so it cannot go lower still. The type's limiter is unaffected.
     private static func settleDriverType(of way: inout RoutedWay, stored: RoutedWay?, mode: SpeakerCrossoverMode) {
         if mode == .mainsSub, way.role == .tweeter { way.role = .fullRange }
-        if let stored, stored.roleInferred != true {
+        if let stored, stored.role != nil, stored.roleInferred != true {
             (way.role, way.roleInferred, way.lowestSafeHz) = (stored.role, stored.roleInferred, stored.lowestSafeHz)
             way.inheritedLowestSafeHz = stored.inheritedLowestSafeHz
             return

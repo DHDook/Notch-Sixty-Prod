@@ -163,10 +163,11 @@ struct RoutedWay: Identifiable, Codable, Equatable, Sendable {
         role != nil && roleInferred == true ? inheritedLowestSafeHz ?? declaredLowestSafeHz : declaredLowestSafeHz
     }
 
-    /// Names the driver's type. A new type drops the old one's safe frequency, except where the way still plays an old
-    /// crossover's corner: a limit entered there is the driver's own. That inherited corner never outlives this.
+    /// Names the driver's type. A new type drops the old one's safe frequency; where the way still plays an old
+    /// crossover's corner, one at least as strict as the new type's is kept. That inherited corner never outlives this.
     mutating func confirmDriverType(as role: DriverRole) {
-        if self.role != role && inheritedLowestSafeHz == nil { lowestSafeHz = nil }
+        let stricter = (lowestSafeHz ?? 0) >= (role.defaultLowestSafeHz ?? 0)
+        if self.role != role && !(inheritedLowestSafeHz != nil && stricter) { lowestSafeHz = nil }
         self.role = role
         roleInferred = nil
         inheritedLowestSafeHz = nil

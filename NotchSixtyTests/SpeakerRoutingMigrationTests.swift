@@ -768,6 +768,30 @@ extension SpeakerRoutingMigrationTests {
         XCTAssertEqual(way.effectiveLowestSafeHz, 200)
     }
 
+    func testANewTypeKeepsAStoredFigureOnlyWhenItIsNoLooser() throws {
+        var way = try XCTUnwrap(try convertedLowTweeter().routing.speakers[0].ways.last)
+        way.role = .midrange
+        way.lowestSafeHz = 500
+        var tweeter = way
+        tweeter.confirmDriverType(as: .tweeter)
+        XCTAssertNil(tweeter.lowestSafeHz)
+        XCTAssertEqual(tweeter.effectiveLowestSafeHz, 1_500)
+        var woofer = way
+        woofer.confirmDriverType(as: .woofer)
+        XCTAssertEqual(woofer.effectiveLowestSafeHz, 500)
+    }
+
+    func testAStoredCopyWithNoTypeKeepsTheInferredOne() throws {
+        var state = oldState(.biAmp, .linkwitzRiley24, rate: 48_000, limiter: nil, severalDACs: false)
+            .migratingSpeakerRouting(enabled: true)
+        let last = try XCTUnwrap(state.speakerRouting?.speakers[0].ways.indices.last)
+        state.speakerRouting?.speakers[0].ways[last].role = nil
+        state.speakerRouting?.speakers[0].ways[last].roleInferred = nil
+        let way = try XCTUnwrap(try converted(state).speakerRouting?.speakers[0].ways.last)
+        XCTAssertEqual(way.role, .tweeter)
+        XCTAssertEqual(way.roleInferred, true)
+    }
+
     func testTheInheritedCornerSurvivesSavingAndOldFilesStillDecode() throws {
         let (routing, _, _) = try convertedLowTweeter()
         let data = try JSONEncoder().encode(routing)
