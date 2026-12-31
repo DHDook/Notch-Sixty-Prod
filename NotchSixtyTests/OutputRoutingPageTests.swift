@@ -124,6 +124,25 @@ final class OutputRoutingPageTests: XCTestCase {
         XCTAssertNotNil(store.document?.group.member("D1"))
     }
 
+    /// Moving a speaker is not naming its driver: the virtual-driver rule must give the same answer afterwards.
+    func testMovingASpeakerKeepsItsDriverTypeAndFilters() throws {
+        var document = routingOnlyDocument()
+        let highPass = CrossoverCore.FilterSpec(family: .linkwitzRiley, order: 4, cornerHz: 3_000)
+        document.routing = SpeakerRoutingConfiguration(speakers: [RoutedSpeaker(
+            name: "Left", source: .program(0),
+            ways: [RoutedWay(name: "Left", endpoint: PhysicalOutputEndpoint(deviceUID: "A", channelIndex: 0), highPass: highPass)])])
+        let store = Store(document)
+        let model = makeModel(store, devices: [device("A", channels: 2)])
+        let before = try XCTUnwrap(store.document?.routing)
+        XCTAssertEqual(ActiveSpeakerFailsafe.separateDriverKinds(before), ["A": .unconfirmed])
+        model.changeSpeaker(before.speakers[0].id, type: .fullRange, position: .center)
+        XCTAssertNil(model.errorText)
+        let after = try XCTUnwrap(store.document?.routing)
+        XCTAssertEqual(after.speakers[0].source, .program(2))
+        XCTAssertEqual(after.speakers[0].ways, before.speakers[0].ways)
+        XCTAssertEqual(ActiveSpeakerFailsafe.separateDriverKinds(after), ["A": .unconfirmed])
+    }
+
     func testSpeakerAddChangeRenameRemoveAndRules() {
         let store = Store(routingOnlyDocument())
         let model = makeModel(store, devices: [device("A", channels: 8)])

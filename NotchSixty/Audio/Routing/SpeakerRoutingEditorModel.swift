@@ -939,7 +939,10 @@ extension SpeakerRoutingEditorModel {
         var next = configuration
         for s in next.speakers.indices {
             for w in next.speakers[s].ways.indices where next.speakers[s].ways[w].role == nil {
-                next.speakers[s].ways[w].role = roles[next.speakers[s].ways[w].id]
+                // A full range guess is the only one the virtual-driver rule (`separateDriverKinds`) can take for
+                // leave to play without the driver, now or after a later filter edit. Only the user gives that.
+                guard let role = roles[next.speakers[s].ways[w].id], role != .fullRange else { continue }
+                next.speakers[s].ways[w].role = role
                 next.speakers[s].ways[w].roleInferred = true
             }
         }

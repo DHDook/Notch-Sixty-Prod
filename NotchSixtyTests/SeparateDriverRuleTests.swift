@@ -385,6 +385,67 @@ final class SeparateDriverRuleTests: XCTestCase {
         XCTAssertNil(model.configuration.speakers[0].ways[0].role)
     }
 
+    /// What the Speakers page does when it opens (`fillMissingRolesAndProtection`).
+    private func openedOnTheSpeakersPage(_ routing: SpeakerRoutingConfiguration) -> SpeakerRoutingEditorModel {
+        let model = SpeakerRoutingEditorModel(
+            configuration: routing,
+            context: SpeakerRoutingContext(programLanes: 2, subwoofers: 1, sampleRate: 48_000, enforceDriverRoles: true))
+        model.onCommit = { _ in }
+        model.inferMissingRoles()
+        model.applyProtectionDefaults()
+        return model
+    }
+
+    func testOpeningTheSpeakersPageNeverNamesAnUnnamedDriverFullRange() throws {
+        for corner in [80.0, 400] {
+            var routing = Self.unnamedMainsAndSub()
+            for index in 0..<2 { routing.speakers[index].ways[0].highPass = Self.highPass(corner) }
+            XCTAssertEqual(ActiveSpeakerFailsafe.separateDriverKinds(routing), ["dac": .unconfirmed], "\(corner)")
+
+            let model = openedOnTheSpeakersPage(routing)
+            for speaker in model.configuration.speakers.prefix(2) {
+                XCTAssertNil(speaker.ways[0].role)
+                XCTAssertNotNil(speaker.ways[0].limiter, "the limiter default does not need a stored guess")
+            }
+            XCTAssertEqual(ActiveSpeakerFailsafe.separateDriverKinds(model.configuration), ["dac": .unconfirmed])
+            let first = model.configuration.speakers[0]
+            model.editWay(first.ways[0].id, speaker: first.id) { $0.trimDB = -1 }
+            XCTAssertEqual(ActiveSpeakerFailsafe.separateDriverKinds(model.configuration), ["dac": .unconfirmed])
+
+            for speaker in model.configuration.speakers.prefix(2) {
+                model.confirmRole(way: speaker.ways[0].id, speaker: speaker.id)
+            }
+            XCTAssertEqual(ActiveSpeakerFailsafe.separateDriverKinds(model.configuration), [:], "\(corner)")
+        }
+    }
+
+    func testAFilterAddedAfterThePageOpenedStillNeedsTheDriverTypeNamed() throws {
+        var routing = Self.unnamedMainsAndSub()
+        for index in 0..<2 { routing.speakers[index].ways[0].highPass = nil }
+        let model = openedOnTheSpeakersPage(routing)
+        XCTAssertEqual(ActiveSpeakerFailsafe.separateDriverKinds(model.configuration), [:], "unfiltered drivers play")
+        var filtered = model.configuration
+        filtered.speakers[0].ways[0].highPass = Self.highPass(80)
+        XCTAssertEqual(ActiveSpeakerFailsafe.separateDriverKinds(filtered), ["dac": .unconfirmed])
+    }
+
+    func testOpeningTheSpeakersPageKeepsConvertedMainsAndSubPlaying() throws {
+        let routing = Self.unnamedMainsAndSub(role: .fullRange)
+        let model = openedOnTheSpeakersPage(routing)
+        XCTAssertEqual(ActiveSpeakerFailsafe.separateDriverKinds(model.configuration), [:])
+    }
+
+    func testAnUnnamedSplitSpeakerIsNotToldToConfirm() throws {
+        let app = try launch()
+        let copies = Self.routing([Self.way(0, role: nil), Self.way(1, role: nil)])
+        XCTAssertEqual(ActiveSpeakerFailsafe.separateDriverKinds(copies), ["dac": .unconfirmedSplit])
+        let text = try XCTUnwrap(app.engine.separateDriversError(
+            ActiveSpeakerFailsafe.separateDriverKinds(copies), driverInstalled: false)?.errorDescription)
+        XCTAssertTrue(text.contains("doesn't know what kind of driver"), text)
+        XCTAssertFalse(text.contains("Confirm"), text)
+        XCTAssertFalse(text.contains("Full range"), text)
+    }
+
     // MARK: Refusals
 
     private func assertRefused(_ app: App, _ what: String, file: StaticString = #filePath, line: UInt = #line) {

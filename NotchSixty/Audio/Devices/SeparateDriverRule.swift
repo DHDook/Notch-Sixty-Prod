@@ -11,6 +11,8 @@ import Foundation
 enum SeparateDriverKind: Int, Comparable {
     /// Only drivers with no type, or a full range one only guessed, that the app cannot tell are full range.
     case unconfirmed
+    /// The same, on a way of a split or copied speaker: it cannot be confirmed where it is.
+    case unconfirmedSplit
     /// A driver named tweeter, midrange or woofer, or a Bi-Amp or Tri-Amp band.
     case separate
 
@@ -51,7 +53,8 @@ extension ActiveSpeakerFailsafe {
                     fullRange = false
                 }
                 guard !fullRange else { continue }
-                let kind: SeparateDriverKind = way.role == nil || way.role == .fullRange ? .unconfirmed : .separate
+                let unnamed: SeparateDriverKind = others.count == 1 ? .unconfirmed : .unconfirmedSplit
+                let kind = way.role == nil || way.role == .fullRange ? unnamed : .separate
                 kinds[way.endpoint.deviceUID] = max(kind, kinds[way.endpoint.deviceUID] ?? kind)
             }
         }
@@ -121,13 +124,15 @@ struct SeparateDriversNeedDriverError: LocalizedError, CrossoverStartRefusal, Eq
     var driverInstalled: Bool
     /// Nothing on the output is a known separate driver: say so, and how to confirm a full-range speaker.
     var unconfirmed = false
+    /// Every such driver is a speaker's only way, so naming it full range on the Speakers page is possible.
+    var canConfirm = true
 
     var errorDescription: String? {
         (unconfirmed
             ? "Notch Sixty doesn't know what kind of driver \(outputName) feeds, so it plays only through the Notch Sixty"
-                + " virtual audio driver. If it is a full-range speaker, set Driver to Full range, or press Confirm, in"
+                + " virtual audio driver. " + (canConfirm ? "If it is a full-range speaker, set Driver to Full range, or press Confirm, in"
                 + " the routing editor on System > Speakers to play without it. Never do that for a tweeter, midrange or"
-                + " woofer. "
+                + " woofer. " : "")
             : "\(outputName) feeds separate speaker drivers, so it plays only through the Notch Sixty virtual audio"
                 + " driver. Without it, macOS can play full-range audio straight to a tweeter when Notch Sixty is not"
                 + " running. ")
@@ -158,7 +163,7 @@ extension AudioIOEngine {
         guard let (uid, kind) = first else { return nil }
         return SeparateDriversNeedDriverError(
             outputName: outputDevices.first { $0.uid == uid }?.name ?? uid, driverInstalled: driverInstalled,
-            unconfirmed: kind == .unconfirmed)
+            unconfirmed: kind != .separate, canConfirm: kind != .unconfirmedSplit)
     }
 
     /// Nil on the driver path, where the Mac's output is the virtual device and macOS cannot reach the drivers.
