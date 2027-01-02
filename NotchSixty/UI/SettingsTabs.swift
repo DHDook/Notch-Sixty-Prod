@@ -60,10 +60,14 @@ enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
 /// E12 S23 (G40): the text and links on the About tab.
 enum SettingsAboutContent {
     static let privacyStatement =
-        "Notch Sixty processes your audio on this Mac. It does not send your audio, measurements, "
-        + "settings or usage to anyone, and it has no network access. It asks for the microphone only when you "
-        + "start a measurement, and for the camera only when you turn on head tracking. Backups are files "
-        + "you save yourself."
+        "Notch Sixty processes your audio on this Mac. It does not send your audio, measurements, settings or usage "
+        + "to us, and it makes no outgoing network connections. The Local API is off until you turn it on in "
+        + "Settings. Apps on this Mac that hold a token you created can then read the status, including the output "
+        + "device, Playback System and preset names, and use basic controls. If you also allow devices on this "
+        + "network, devices that hold a token can do the same over an encrypted connection, and Notch Sixty "
+        + "announces itself on your local network. Audio and measurements are never sent through the Local API. "
+        + "The microphone is used only by features that listen, such as measurement, and the camera only for head "
+        + "tracking. Backups are files on this Mac: the ones you save and the automatic copies the app keeps."
 
     /// Opens the in-app Help window. The website address for support and the privacy policy is set by E18 (G136).
     static let supportURL: URL? = nil

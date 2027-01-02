@@ -846,6 +846,9 @@ graduated in its last slice, and is added to this section by its first slice PR.
   - Volume popup on macOS 27.3.1 (owner report, 26 Dec 2026)
     - [x] S55 `e38/volume-popup-level` (low-risk): the covering popup sits above the system popup's new level and frame
     - [x] S56 `e38/dashboard-eq-polish` (needs-owner): menu status colour, still Equalizer pickers, one Dashboard health card, one-line Playback card; nightly skips an unchanged `main` (E1).
+  - I17 In-app help (owner approved 30 Dec 2026; no flag: text only; `docs/epics/E38.md` I17)
+    - [x] S57 `e38/help-corrections` (needs-owner: Privacy Statement wording): corrections to existing help and the Privacy Statement
+    - [ ] S58 `e38/help-articles`: new articles (Upmixer, 3D sound, Signal path, DAC groups, Simple and Full setup, keyboard shortcuts, the optional driver) and each page's Help button opening its own article; G244 to G246
 
 ### E39 Multi-DAC output groups and output routing page (owner, 13 Dec 2026)
 
