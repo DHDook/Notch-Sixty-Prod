@@ -66,8 +66,8 @@ enum SettingsAboutContent {
         + "device, Playback System and preset names, and use basic controls. If you also allow devices on this "
         + "network, devices that hold a token can do the same over an encrypted connection, and Notch Sixty "
         + "announces itself on your local network. Audio and measurements are never sent through the Local API. "
-        + "The microphone is used only by features that listen, such as measurement, and the camera only for head "
-        + "tracking. Backups are files on this Mac: the ones you save and the automatic copies the app keeps."
+        + "The microphone is used only by features that listen, such as measurement, and the camera only when you "
+        + "turn on following your head with the camera; its pictures are never stored or sent. Backups are files on this Mac: the ones you save and the automatic copies the app keeps."
 
     /// Opens the in-app Help window. The website address for support and the privacy policy is set by E18 (G136).
     static let supportURL: URL? = nil
