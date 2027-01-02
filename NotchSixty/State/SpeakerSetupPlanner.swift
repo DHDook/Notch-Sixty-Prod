@@ -128,6 +128,12 @@ enum SpeakerSetupPlanner {
         if facts.changeRunning { throw SpeakerSetupRefusal.changeRunning }
         var target = to.overlaid(on: from)
         try fillFollowOnParts(&target, from: from, to: to)
+        // E36 S14 (G84): a new speaker setup removes what a turned-off old routing left, which would refuse its start.
+        if intent == .change, !facts.legacyRoutingOn, savesSpeakerSetup(from: from, target: target),
+           var bass = target.bass.value, bass.physicalOutputMode != nil {
+            bass.releaseOldPhysicalRouting()
+            target.bass = .captured(bass)
+        }
 
         if let group = target.group.value ?? nil {
             do { try group.validate() } catch let issue as OutputGroupIssue { throw SpeakerSetupRefusal.group(issue) }
@@ -158,6 +164,13 @@ enum SpeakerSetupPlanner {
         return SpeakerSetupPlan(
             target: target, playback: stops ? .stopFirst : .keepPlaying, stopReasons: reasons,
             dropsLiveTreatment: stops && (facts.liveANC || facts.liveMIMO), unavailableDevices: unavailable)
+    }
+
+    /// True when the change puts a different routing or output-device profile in use.
+    static func savesSpeakerSetup(from: SpeakerSetupState, target: SpeakerSetupState) -> Bool {
+        (target.routing != from.routing && enabledRouting(target) != nil)
+            || (target.outputDeviceProfile != from.outputDeviceProfile
+                && (target.outputDeviceProfile.value ?? nil)?.enabled == true)
     }
 
     /// G84: the engine's rule decides whether the target's routing can run. It is asked only when the change touches the

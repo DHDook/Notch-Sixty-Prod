@@ -148,7 +148,14 @@ struct LegacyRoutingNotice: Equatable, Sendable {
             // One lone Low, Mid or High route is not known to be a full-range driver; it stays a guess until confirmed.
             if ways.count == 1, ways[0].bus != buses[0], speaker.ways.indices.contains(0) {
                 speaker.ways[0].roleInferred = true
-                notes.append("\(speaker.name) has only its \(ways[0].bus.displayName) route, so its driver type is a guess. Check it before measuring.")
+                // E36 S14 (G92): the highs beside a subwoofer output are whole mains; any other lone band may be a
+                // bare driver, so it stays unnamed to the separate-driver rule until the user names it.
+                let isMains = crossover?.physicalOutputMode == .mainsSub && [.leftHigh, .rightHigh].contains(ways[0].bus)
+                    && routes.contains { $0.bus == .subMono }
+                if !isMains { speaker.ways[0].rebuiltFromOutput = ways[0].bus }
+                notes.append("\(speaker.name) has only its \(ways[0].bus.displayName) route, so its driver type is a guess. "
+                    + (isMains ? "Check it before measuring."
+                        : "Name its driver on System > Speakers & Room, Speakers tab, before you play."))
             }
             speakers.append(speaker)
         }

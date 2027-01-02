@@ -41,7 +41,7 @@ extension ActiveSpeakerFailsafe {
             // One old bus sent to two outputs converts to identical ways: copies of one band, not a split speaker.
             let oneBand = others.dropFirst().allSatisfy { hasSameBand($0, others[0]) }
             for way in others {
-                let fullRange: Bool
+                var fullRange: Bool
                 switch way.role {
                 case .fullRange where way.roleInferred != true:
                     fullRange = true
@@ -52,6 +52,8 @@ extension ActiveSpeakerFailsafe {
                 case .tweeter, .midrange, .woofer, .subwoofer:
                     fullRange = false
                 }
+                // E36 S14 (G92): a lone old Low, Mid or High output rebuilt as a speaker is not full range until named.
+                if way.rebuiltFromOutput != nil, way.roleInferred == true { fullRange = false }
                 guard !fullRange else { continue }
                 let unnamed: SeparateDriverKind = others.count == 1 ? .unconfirmed : .unconfirmedSplit
                 let kind = way.role == nil || way.role == .fullRange ? unnamed : .separate
@@ -107,13 +109,46 @@ extension ActiveSpeakerFailsafe {
 }
 
 extension ActiveSpeakerFailsafe {
-    /// `found` plus every aggregate or virtual output: its members are not known here, so while separate drivers exist
-    /// it is never given the Mac's sound and is kept silent like their own DAC. The driver's device is not one of them.
-    static func includingOpaqueOutputs(_ found: Set<String>, outputs: [AudioOutputDevice]) -> Set<String> {
+    /// `found` plus each aggregate or virtual output that may feed them: while separate drivers exist it is never given
+    /// the Mac's sound and is kept silent like their own DAC. The driver's device is not one of them. An aggregate
+    /// whose members can all be read and include neither such a DAC nor another virtual output is left out (E36 G89).
+    static func includingOpaqueOutputs(
+        _ found: Set<String>, outputs: [AudioOutputDevice], members: (String) -> [String] = { _ in [] }
+    ) -> Set<String> {
         guard !found.isEmpty else { return found }
-        return found.union(outputs.filter {
+        let opaque = Set(outputs.filter {
             ($0.transport == .aggregate || $0.transport == .virtual) && $0.uid != N60_VD_DEVICE_UID
         }.map(\.uid))
+        return found.union(outputs.filter { output in
+            guard opaque.contains(output.uid) else { return false }
+            guard output.transport == .aggregate else { return true }
+            let inside = members(output.uid)
+            return inside.isEmpty || inside.contains { found.contains($0) || opaque.contains($0) }
+        }.map(\.uid))
+    }
+}
+
+/// E36 S14 (G89): reads what each aggregate output consists of, and reports when one is edited, so an aggregate that
+/// gains a separate driver's DAC while it is the Mac's output is silenced. Control plane only.
+@MainActor
+final class SeparateDriverAggregates {
+    var read: @Sendable (String) -> [String] = AggregateOutputMembers.uids(ofOutput:)
+    var changed: () -> Void = {}
+    private let watcher: AggregateMembersWatcher
+    private var known: [String: [String]] = [:]
+
+    init(watcher: AggregateMembersWatcher = AggregateMembersWatcher()) { self.watcher = watcher }
+
+    func adding(to found: Set<String>, outputs: [AudioOutputDevice]) -> Set<String> {
+        guard !found.isEmpty else { return found }
+        let aggregates = Set(outputs.filter { $0.transport == .aggregate }.map(\.uid))
+        // Followed again each time: one deleted and made again under the same UID needs a new listener.
+        watcher.follow(aggregates, read: read) { [weak self] members in
+            guard let self, members != known else { return }
+            known = members
+            changed()
+        }
+        return ActiveSpeakerFailsafe.includingOpaqueOutputs(found, outputs: outputs, members: read)
     }
 }
 

@@ -136,6 +136,34 @@ extension SpeakerRoutingConfiguration {
         return out
     }
 
+    /// E36 S14 (G86): while a converted driver's type is unconfirmed, validation holds it only to the old crossover's
+    /// corner. An edit may not add a boost below the type's normal limit; one the way already had keeps playing.
+    func newBoostsBelowNormalLimit(over old: SpeakerRoutingConfiguration, sampleRate: Double) -> [SpeakerRoutingError] {
+        let before = Dictionary(old.speakers.flatMap(\.ways).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return speakers.flatMap(\.ways).compactMap { way in
+            guard way.roleInferred == true, way.inheritedLowestSafeHz != nil, let safe = way.declaredLowestSafeHz,
+                  let earlier = before[way.id],
+                  way.eq != earlier.eq || way.linkwitz != earlier.linkwitz || way.importedFIR != earlier.importedFIR
+            else { return nil }
+            func boost(_ way: RoutedWay) -> (gainDB: Double, hz: Double)? {
+                RoutingBoostGuard.boostBelowSafe(way, safeHz: safe, sampleRate: sampleRate).map { ($0.gainDB, $0.hz) }
+            }
+            // Each added band alone, so a second boost cannot hide under a larger one the way already has.
+            let added = way.eq.filter { !earlier.eq.contains($0) }.compactMap { section -> (gainDB: Double, hz: Double)? in
+                var alone = way
+                (alone.eq, alone.linkwitz) = ([section], nil)
+                var replaced = alone
+                replaced.eq = earlier.eq.filter { $0.type == section.type && $0.frequencyHz == section.frequencyHz }
+                guard let now = boost(alone), now.gainDB > (boost(replaced)?.gainDB ?? 0) else { return nil }
+                return now
+            }.first
+            let whole = boost(way).flatMap { now in now.gainDB > (boost(earlier)?.gainDB ?? 0) + 0.01 ? now : nil }
+            guard let found = added ?? whole else { return nil }
+            return .boostBelowSafe(
+                way: way.name.isEmpty ? way.id.uuidString : way.name, gainDB: found.gainDB, atHz: found.hz, safeHz: safe)
+        }
+    }
+
     /// E8 S13: boost warnings (above +12 dB in the passband, not yet an error).
     func boostWarnings(sampleRate: Double) -> [SpeakerRoutingWarning] {
         var out: [SpeakerRoutingWarning] = []

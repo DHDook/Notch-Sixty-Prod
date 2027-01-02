@@ -31,6 +31,35 @@ final class E39SetupFlowGroupTests: XCTestCase {
 
     // MARK: Outputs step
 
+    /// E36 S14 (G81): picking one DAC of a system whose speakers are split over two names what is left out.
+    func testChoosingPartOfASpeakerNamesTheDriversLeftOut() throws {
+        let rig = try rig()
+        defer { rig.tearDown() }
+        let first = OfflineSetupRig.outputUID
+        func ep(_ uid: String, _ channel: UInt32) -> PhysicalOutputEndpoint {
+            PhysicalOutputEndpoint(deviceUID: uid, channelIndex: channel)
+        }
+        var routing = try XCTUnwrap(SpeakerRoutingTemplate.twoWay.build(
+            mains: [.init(lane: 0, name: "Left", endpoints: [ep(first, 0), ep(Self.second, 0)]),
+                    .init(lane: 1, name: "Right", endpoints: [ep(first, 1), ep(Self.second, 1)])], crossoverHz: [2_000]))
+        try rig.engine.replaceSpeakerRoutingConfiguration(routing)
+        beginFull(rig)
+        let warning = try XCTUnwrap(rig.model.driverCoverageWarning)
+        for side in routing.speakers {
+            let tweeter = try XCTUnwrap(side.ways.first { $0.endpoint.deviceUID == Self.second })
+            XCTAssertTrue(warning.contains("The \(SpeakerSetupPlanner.driverName(side, tweeter)) is on Second DAC, "
+                + "which is not selected."), warning)
+        }
+        XCTAssertFalse(warning.contains(DriverCoverage.unnamedNote), warning)
+
+        routing.speakers[0].ways[0].role = nil
+        try rig.engine.replaceSpeakerRoutingConfiguration(routing)
+        XCTAssertTrue(rig.model.driverCoverageWarning?.hasSuffix(DriverCoverage.unnamedNote) == true)
+
+        rig.model.addOutputDevice(uid: Self.second)
+        XCTAssertNil(rig.model.driverCoverageWarning, "both DACs chosen")
+    }
+
     func testOneTwoAndEightDevicesAndANinthRefused() throws {
         let extras = (1..<9).map { (uid: "dac-\($0)", name: "DAC \($0)", channels: 2, rates: nil as [Double]?) }
         let rig = try rig(extras: extras)

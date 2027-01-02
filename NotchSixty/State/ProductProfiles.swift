@@ -2068,7 +2068,20 @@ final class ProductProfileController: ObservableObject {
         let previousEngineConfiguration = engine.speakerRoutingConfiguration
         let previousState = systemProfiles[index].state
         let previousReferences = notedHighPasses
+        let previousBass = engine.bassManagementConfiguration
+        let previousDriver = engine.speakerDriverProcessingConfiguration
+        // E36 S14 (G84): a new speaker setup removes what a turned-off old routing left, which would refuse its start.
+        let dropsOldRouting = configuration?.enabled == true && engine.multiOutputRoutingConfiguration?.enabled != true
+            && (previousBass.physicalOutputMode != nil || !previousDriver.isNeutral)
         do {
+            if dropsOldRouting {
+                var bass = previousBass
+                bass.releaseOldPhysicalRouting()
+                try engine.replaceBassManagementConfiguration(bass)
+                try engine.replaceSpeakerDriverProcessingConfiguration(SpeakerDriverProcessingConfiguration())
+                systemProfiles[index].state.bassManagement = bass
+                systemProfiles[index].state.speakerDriverProcessing = nil
+            }
             try engine.replaceSpeakerRoutingConfiguration(configuration)
             if engine.speakerRoutingConfiguration == configuration {
                 noteHighPasses(from: previousEngineConfiguration, to: configuration, references: selectedHighPassReferences,
@@ -2076,7 +2089,9 @@ final class ProductProfileController: ObservableObject {
             }
             // An enabled legacy routing owns the outputs; the routing migrated from it stays stored beside it.
             guard engine.multiOutputRoutingConfiguration?.enabled != true,
-                  previousState.speakerRouting != configuration else { return saveNotedHighPasses(since: previousReferences) }
+                  previousState.speakerRouting != configuration || dropsOldRouting else {
+                return saveNotedHighPasses(since: previousReferences)
+            }
             systemProfiles[index].state.speakerRouting = configuration
             try persistThrowing()
             lastErrorDescription = nil
@@ -2089,6 +2104,10 @@ final class ProductProfileController: ObservableObject {
         } catch {
             systemProfiles[index].state = previousState
             putBack(previousReferences)
+            if dropsOldRouting {
+                try? engine.replaceBassManagementConfiguration(previousBass)
+                try? engine.replaceSpeakerDriverProcessingConfiguration(previousDriver)
+            }
             try? engine.replaceSpeakerRoutingConfiguration(previousEngineConfiguration)
             lastErrorDescription = error.localizedDescription
             throw error

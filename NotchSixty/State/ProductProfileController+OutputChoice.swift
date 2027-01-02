@@ -48,6 +48,13 @@ extension ProductProfileController {
             losesSubwoofer: SpeakerSetupState.subLaneCount(engine.speakerRoutingConfiguration) > 0)
     }
 
+    /// E36 S14 (G81): what `chosen` leaves out of the playing speakers.
+    func driverCoverageWarning(chosen: Set<String>) -> String? {
+        DriverCoverage.warning(routing: engine.speakerRoutingConfiguration, chosen: chosen) { uid in
+            engine.outputDevices.first { $0.uid == uid }?.name ?? uid
+        }
+    }
+
     /// The confirmed choice: the same speakers on one device, with the levels they play with now. Refused when a speaker plays
     /// through a crossover or a high-pass: the pair on the new device has none, whatever is connected there (Q15).
     /// Returns the note about speakers that lose their delay and polarity on the new device, when one does.

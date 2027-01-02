@@ -1,3 +1,5 @@
+import os
+import CoreAudio
 import XCTest
 @testable import NotchSixty
 
@@ -184,6 +186,42 @@ final class SeparateDriverOutputTests: XCTestCase {
         XCTAssertTrue(safe.coordinator.remembersDriver)
     }
 
+    /// E36 S14 (G89): an aggregate that is edited to take in the driver's DAC is reported, so it is silenced.
+    func testAnEditedAggregateIsReportedAndThenCounted() async throws {
+        let inside = OSAllocatedUnfairLock(initialState: ["usb.uid"])
+        let aggregates = SeparateDriverAggregates()
+        aggregates.read = { _ in inside.withLock { $0 } }
+        var reports = 0
+        aggregates.changed = { reports += 1 }
+        let connected = [Self.dac, Self.device("multi.uid", .aggregate), Self.usb]
+        XCTAssertEqual(aggregates.adding(to: ["dac.uid"], outputs: connected), ["dac.uid"])
+        for _ in 0..<200 where reports == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(reports, 1)
+        inside.withLock { $0 = ["usb.uid", "dac.uid"] }
+        XCTAssertEqual(aggregates.adding(to: ["dac.uid"], outputs: connected), ["dac.uid", "multi.uid"])
+    }
+
+    func testAnAggregateMadeAgainUnderTheSameUIDIsListenedToAgain() async throws {
+        let device = OSAllocatedUnfairLock(initialState: AudioDeviceID(10))
+        let added = OSAllocatedUnfairLock(initialState: [AudioObjectID]())
+        let listeners = AudioPropertyListeners(
+            add: { object, _, _, _ in
+                added.withLock { $0.append(object) }
+                return noErr
+            },
+            remove: { _, _, _, _ in })
+        let aggregates = SeparateDriverAggregates(watcher: AggregateMembersWatcher(
+            listeners: listeners, aggregateID: { _ in device.withLock { $0 } }))
+        aggregates.read = { _ in ["usb.uid"] }
+        let connected = [Self.dac, Self.device("multi.uid", .aggregate), Self.usb]
+        _ = aggregates.adding(to: ["dac.uid"], outputs: connected)
+        for _ in 0..<200 where added.withLock({ $0.isEmpty }) { try await Task.sleep(for: .milliseconds(10)) }
+        device.withLock { $0 = 11 }
+        _ = aggregates.adding(to: ["dac.uid"], outputs: connected)
+        for _ in 0..<200 where added.withLock({ $0.count }) < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(added.withLock { $0 }, [10, 11])
+    }
+
     func testAggregateAndVirtualOutputsAreNeverPickedWithSeparateDrivers() {
         let multi = Self.device("multi.uid", .aggregate), loop = Self.device("loop.uid", .virtual)
         let driver = Self.device(virtual, .virtual)
@@ -191,6 +229,12 @@ final class SeparateDriverOutputTests: XCTestCase {
         let found = ActiveSpeakerFailsafe.includingOpaqueOutputs(["dac.uid"], outputs: connected)
         XCTAssertEqual(found, ["dac.uid", "multi.uid", "loop.uid"])
         XCTAssertEqual(ActiveSpeakerFailsafe.includingOpaqueOutputs([], outputs: connected), [], "full range")
+        // E36 S14 (G89): an aggregate whose members are read and hold no driver DAC is an ordinary output again.
+        for (members, listed) in [(["usb.uid"], false), (["usb.uid", "dac.uid"], true), (["loop.uid"], true), ([], true)] {
+            let now = ActiveSpeakerFailsafe.includingOpaqueOutputs(["dac.uid"], outputs: connected) { _ in members }
+            XCTAssertEqual(now.contains("multi.uid"), listed, "\(members)")
+            XCTAssertTrue(now.contains("loop.uid"), "a virtual output is never read")
+        }
 
         let rig = Rig()
         rig.connected = connected

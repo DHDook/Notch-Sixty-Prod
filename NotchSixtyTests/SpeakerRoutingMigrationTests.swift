@@ -781,6 +781,116 @@ extension SpeakerRoutingMigrationTests {
         XCTAssertEqual(woofer.effectiveLowestSafeHz, 500)
     }
 
+    /// E36 S14 (G88): the figure the user read off the data sheet stays with the driver, whatever type is named next.
+    func testAFigureEnteredOnAConvertedDriverIsKeptAcrossTheTypePick() throws {
+        let (routing, speaker, id) = try convertedLowTweeter()
+        for (figure, role) in [(400.0, DriverRole.tweeter), (400, .midrange), (300, .woofer), (400, .fullRange)] {
+            let model = editor(routing, enforce: true)
+            XCTAssertEqual(model.setLowestSafeHz(figure, way: id, speaker: speaker, confirmed: true), .applied)
+            model.setRole(role, way: id, speaker: speaker)
+            XCTAssertNil(model.roleRefusal, "\(role)")
+            let way = try XCTUnwrap(model.configuration.speakers[0].ways.last)
+            XCTAssertEqual(way.effectiveLowestSafeHz, figure, "\(role)")
+            XCTAssertNil(way.ownsLowestSafeHz, "a confirmed driver's next type starts afresh")
+        }
+        // A figure stricter than the new type's limit is kept too.
+        let strict = editor(routing, enforce: false)
+        _ = strict.setLowestSafeHz(3_000, way: id, speaker: speaker, confirmed: true)
+        strict.confirmRole(way: id, speaker: speaker)
+        XCTAssertEqual(strict.configuration.speakers[0].ways.last?.effectiveLowestSafeHz, 3_000)
+    }
+
+    /// E36 S14 (G88): a stored copy that has a figure and no type keeps the figure, even one below the inferred type's.
+    func testAStoredFigureWithNoTypeAppliesUnderTheInferredType() throws {
+        var state = oldState(.biAmp, .linkwitzRiley24, rate: 48_000, limiter: nil, severalDACs: false)
+            .migratingSpeakerRouting(enabled: true)
+        let last = try XCTUnwrap(state.speakerRouting?.speakers[0].ways.indices.last)
+        state.speakerRouting?.speakers[0].ways[last].role = nil
+        state.speakerRouting?.speakers[0].ways[last].roleInferred = nil
+        state.speakerRouting?.speakers[0].ways[last].lowestSafeHz = 300
+        let way = try XCTUnwrap(try converted(state).speakerRouting?.speakers[0].ways.last)
+        XCTAssertEqual(way.role, .tweeter)
+        XCTAssertEqual(way.effectiveLowestSafeHz, 300)
+    }
+
+    /// E36 S14 (G86): while the type is unconfirmed an edit may not add a boost below the type's limit; the stored EQ
+    /// keeps playing, and cuts and other edits go through.
+    func testANewBoostBelowAnUnconfirmedDriversNormalLimitIsRefused() throws {
+        let (routing, speaker, id) = try convertedLowTweeter()
+        let boost = RoutingEQSection(type: 0, frequencyHz: 900, gainDB: 4, q: 6)
+        for enforce in [true, false] {
+            let model = editor(routing, enforce: enforce)
+            model.addEQ(boost, way: id, speaker: speaker)
+            if enforce {
+                XCTAssertNotNil(model.roleRefusal)
+                XCTAssertEqual(model.configuration, routing)
+            } else {
+                XCTAssertNil(model.roleRefusal, "no driver-type rules, no refusal")
+            }
+        }
+        var stored = routing
+        stored.speakers[0].ways[stored.speakers[0].ways.count - 1].eq.append(boost)
+        XCTAssertTrue(stored.boostErrors(sampleRate: 48_000).isEmpty, "a stored boost still starts")
+        let model = editor(stored, enforce: true)
+        let index = stored.speakers[0].ways.last!.eq.count - 1
+        model.editWay(id, speaker: speaker) { $0.trimDB -= 1 }
+        XCTAssertNil(model.roleRefusal)
+        model.editWay(id, speaker: speaker) { $0.eq[index].gainDB = 2 }
+        XCTAssertNil(model.roleRefusal, "a smaller boost is no new boost")
+        model.editWay(id, speaker: speaker) { $0.eq[index].gainDB = 6 }
+        XCTAssertNotNil(model.roleRefusal, "a larger one is")
+        model.editWay(id, speaker: speaker) { $0.eq.append(RoutingEQSection(type: 0, frequencyHz: 1_100, gainDB: 3, q: 6)) }
+        XCTAssertNotNil(model.roleRefusal, "a second boost under a larger one is")
+        model.editWay(id, speaker: speaker) { $0.eq.append(RoutingEQSection(type: 0, frequencyHz: 1_100, gainDB: -3, q: 6)) }
+        XCTAssertNil(model.roleRefusal, "a cut")
+        // An imported FIR boosting between the old corner and the normal limit counts too.
+        let bump = RoutingBoostGuard.grid(sampleRate: 48_000).map { (700...1_200).contains($0) ? Float(4) : 0 }
+        let filtered = editor(routing, enforce: true)
+        filtered.editWay(id, speaker: speaker) {
+            $0.importedFIR = RoutingImportedFIR(name: "bump", sampleRate: 48_000, taps: [1], gridDB: bump)
+        }
+        XCTAssertNotNil(filtered.roleRefusal, "a boosting FIR")
+        XCTAssertEqual(filtered.configuration, routing)
+    }
+
+    /// E36 S14 (G85): program EQ and a program FIR (what room correction and a speaker IR are) run in front of a
+    /// converted routing: its outputs equal those of the converted routing fed the already processed program.
+    func testProgramProcessingRunsInFrontOfAConvertedRouting() throws {
+        for rate in Self.rates {
+            let state = oldState(.biAmp, .linkwitzRiley24, rate: rate, limiter: -6, severalDACs: false)
+            let routing = try XCTUnwrap(try converted(state).speakerRouting)
+            var base = UnifiedGraphConfiguration(sampleRate: rate, lanes: [UnifiedGraphLane(), UnifiedGraphLane()])
+            for lane in base.lanes.indices {
+                base.lanes[lane].eq = [UnifiedGraphPEQSection(type: 0, frequencyHz: 1_000, gainDB: -4, q: 1)]
+            }
+            base.stereoStages.programFIR = UnifiedGraphFIRProgram(
+                generation: 1, left: [0.5, 0.25, -0.1], right: nil, declaredLatencyFrames: 0)
+            let (l, r) = twoSidedProgramme(rate: rate, scale: 0.3)
+            func run(_ config: UnifiedGraphConfiguration, _ left: [Float], _ right: [Float]) throws -> [[Float]] {
+                let host = try UnifiedGraphHost(spec: try config.makeSpec())
+                defer { host.release() }
+                var outputs = [[Float]](repeating: [], count: Int(host.outputChannels))
+                var position = 0
+                while position < left.count {
+                    let end = min(position + 512, left.count)
+                    var planar = [Array(left[position..<end]), Array(right[position..<end])]
+                    while planar.count < Int(host.inputChannels) { planar.append([Float](repeating: 0, count: end - position)) }
+                    let result = try host.processOffline(input: planar, frames: end - position)
+                    for channel in outputs.indices { outputs[channel] += result[channel][0..<(end - position)] }
+                    position = end
+                }
+                return outputs
+            }
+            let program = try run(base, l, r)
+            XCTAssertGreaterThan(peak(program[0], l), 0.01, "the processing does something")
+            let whole = try run(try SpeakerRoutingCompiler.compile(routing, onto: base, enforceDriverRoles: true), l, r)
+            let split = try renderConverted(routing, rate: rate, left: program[0], right: program[1])
+            for (index, endpoint) in routing.outputEndpoints.enumerated() {
+                XCTAssertLessThan(dbfs(peak(whole[2 + index], try XCTUnwrap(split[endpoint]))), -100, "\(rate) \(index)")
+            }
+        }
+    }
+
     func testAStoredCopyWithNoTypeKeepsTheInferredOne() throws {
         var state = oldState(.biAmp, .linkwitzRiley24, rate: 48_000, limiter: nil, severalDACs: false)
             .migratingSpeakerRouting(enabled: true)

@@ -49,6 +49,8 @@ struct SpeakerSetupState: Codable, Equatable, Sendable {
     var arrangement: SetupPart<SystemArrangement?> = .notCaptured
     var routing: SetupPart<SpeakerRoutingConfiguration?> = .notCaptured
     var bass: SetupPart<BassManagementConfiguration> = .notCaptured
+    /// E36 S14 (G84): the old routing's driver settings, so going back over a new speaker setup brings them back.
+    var driverProcessing: SetupPart<SpeakerDriverProcessingConfiguration?> = .notCaptured
     var outputDeviceProfile: SetupPart<OutputDeviceProfileConfiguration?> = .notCaptured
     /// The stereo alignment the arrangement compiles to (mono bass filter and speaker feed trims).
     var stereoAlignment: SetupPart<StereoBassAlignment?> = .notCaptured
@@ -75,6 +77,7 @@ struct SpeakerSetupState: Codable, Equatable, Sendable {
         arrangement = try part(.arrangement)
         routing = try part(.routing)
         bass = try part(.bass)
+        driverProcessing = try part(.driverProcessing)
         outputDeviceProfile = try part(.outputDeviceProfile)
         stereoAlignment = try part(.stereoAlignment)
         roomCorrection = try part(.roomCorrection)
@@ -119,6 +122,7 @@ struct SpeakerSetupState: Codable, Equatable, Sendable {
         if arrangement.isCaptured { result.arrangement = arrangement }
         if routing.isCaptured { result.routing = routing }
         if bass.isCaptured { result.bass = bass }
+        if driverProcessing.isCaptured { result.driverProcessing = driverProcessing }
         if outputDeviceProfile.isCaptured { result.outputDeviceProfile = outputDeviceProfile }
         if stereoAlignment.isCaptured { result.stereoAlignment = stereoAlignment }
         if roomCorrection.isCaptured { result.roomCorrection = roomCorrection }
@@ -151,6 +155,8 @@ extension SpeakerSetupState {
         state.routing = .captured(routing)
         state.bass = .captured(engine.bassManagementConfiguration)
         state.outputDeviceProfile = .captured(engine.outputDeviceProfileConfiguration)
+        let drivers = engine.speakerDriverProcessingConfiguration
+        state.driverProcessing = .captured(drivers.isNeutral ? nil : drivers)
         var alignment: StereoBassAlignment?
         if let arrangement, case .success(let compiled) = SystemArrangementCompiler.compile(
             arrangement, preserving: engine.outputDeviceProfileConfiguration, allowsOutputGroups: true) {
@@ -173,6 +179,7 @@ extension SpeakerSetupState {
         arrangement = .captured(state.systemArrangement)
         routing = .captured(state.speakerRouting)
         bass = .captured(state.bassManagement)
+        driverProcessing = .captured(state.speakerDriverProcessing)
         outputDeviceProfile = .captured(state.outputDeviceProfile)
         roomCorrection = .captured(state.roomCorrection)
         roomCorrectionCalibration = .captured(state.roomCorrectionCalibration)
@@ -198,6 +205,8 @@ extension PlaybackSystemState {
         if case .captured(let value) = setup.arrangement { systemArrangement = value }
         if case .captured(let value) = setup.routing { speakerRouting = value }
         if case .captured(let value) = setup.bass { bassManagement = value }
+        // Only ever puts them back; removing them is the writer's decision (E36 G84).
+        if case .captured(let value?) = setup.driverProcessing { speakerDriverProcessing = value }
         if case .captured(let value) = setup.outputDeviceProfile { outputDeviceProfile = value }
         if case .captured(let value) = setup.roomCorrection { roomCorrection = value }
         if case .captured(let value) = setup.roomCorrectionCalibration { roomCorrectionCalibration = value }

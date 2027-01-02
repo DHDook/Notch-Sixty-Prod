@@ -147,6 +147,12 @@ struct RoutedWay: Identifiable, Codable, Equatable, Sendable {
     /// type is unconfirmed, so a converted system keeps playing as before; it is never a limit the user chose.
     /// Additive: a profile saved without it decodes unchanged.
     var inheritedLowestSafeHz: Double?
+    /// E36 S14 (G92): the old routing's Low, Mid or High output this lone way was rebuilt from. Its driver type is a
+    /// guess the way cannot carry, so it is not taken for full range until the user names it. Additive.
+    var rebuiltFromOutput: SpeakerOutputBus?
+    /// E36 S14 (G88): the user entered the lowest safe frequency of a converted driver before naming its type, so it is
+    /// this driver's figure and a type pick keeps it. Additive.
+    var ownsLowestSafeHz: Bool?
     /// E8 S13: the long-term power limit; nil means none.
     var powerLimit: RoutingPowerLimit?
     /// E8 S16: the optional Linkwitz transform; nil means none. Additive, no schema bump.
@@ -164,13 +170,17 @@ struct RoutedWay: Identifiable, Codable, Equatable, Sendable {
     }
 
     /// Names the driver's type. A new type drops the old one's safe frequency; where the way still plays an old
-    /// crossover's corner, one at least as strict as the new type's is kept. That inherited corner never outlives this.
+    /// crossover's corner, one at least as strict as the new type's is kept, and so is a figure the user entered for a
+    /// converted driver. That inherited corner never outlives this.
     mutating func confirmDriverType(as role: DriverRole) {
         let stricter = (lowestSafeHz ?? 0) >= (role.defaultLowestSafeHz ?? 0)
-        if self.role != role && !(inheritedLowestSafeHz != nil && stricter) { lowestSafeHz = nil }
+        let keeps = ownsLowestSafeHz == true || (inheritedLowestSafeHz != nil && stricter)
+        if self.role != role && !keeps { lowestSafeHz = nil }
         self.role = role
         roleInferred = nil
         inheritedLowestSafeHz = nil
+        rebuiltFromOutput = nil
+        ownsLowestSafeHz = nil
     }
 
     /// Why a way still playing an old crossover's corner cannot be confirmed as `role`; nil when it can.

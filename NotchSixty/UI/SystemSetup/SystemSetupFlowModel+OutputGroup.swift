@@ -20,6 +20,12 @@ extension SystemSetupFlowModel {
 
     var outputGroup: OutputGroup? { arrangement?.outputs.group }
 
+    /// E36 S14 (G81): the drivers the chosen devices leave out.
+    var driverCoverageWarning: String? {
+        guard let chosen = outputGroup?.deviceUIDs ?? chosenOutputDevice.map({ [$0.uid] }) else { return nil }
+        return profiles.driverCoverageWarning(chosen: Set(chosen))
+    }
+
     /// True when the flag is on and the output has more than one device.
     var outputGroupIsMulti: Bool { outputGroupsEnabled && outputGroup?.isSingleDevice == false }
 

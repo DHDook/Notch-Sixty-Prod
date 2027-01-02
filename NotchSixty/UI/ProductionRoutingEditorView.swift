@@ -562,10 +562,14 @@ struct ProductionRoutingEditorView: View {
     @ViewBuilder
     private func roleControls(speaker: RoutedSpeaker, way: RoutedWay) -> some View {
         EQControlFlowLayout(spacing: 12, lineSpacing: 6) {
-            Picker("Driver", selection: Binding(
-                get: { way.role ?? .fullRange },
-                set: { model.setRole($0, way: way.id, speaker: speaker.id) })) {
-                ForEach(DriverRole.allCases, id: \.self) { Text($0.displayName).tag($0) }
+            // E36 S14 (G91): an untyped way of a split or copied speaker shows no type, so Full range can be picked.
+            Picker("Driver", selection: Binding<DriverRole?>(
+                get: { way.role ?? (ActiveSpeakerFailsafe.onlyMainWay(of: speaker)?.id == way.id ? .fullRange : nil) },
+                set: { if let role = $0 { model.setRole(role, way: way.id, speaker: speaker.id) } })) {
+                if way.role == nil, ActiveSpeakerFailsafe.onlyMainWay(of: speaker)?.id != way.id {
+                    Text("Not set").tag(DriverRole?.none)
+                }
+                ForEach(DriverRole.allCases, id: \.self) { Text($0.displayName).tag(Optional($0)) }
             }
             .frame(width: 220)
             if way.role != nil {
@@ -582,9 +586,10 @@ struct ProductionRoutingEditorView: View {
             // E36 S13: the picker already reads Full range for a way with no type, so choosing it again does nothing.
             if way.roleInferred == true
                 || (way.role == nil && ActiveSpeakerFailsafe.onlyMainWay(of: speaker)?.id == way.id) {
-                Text(way.role == nil ? "Driver type not confirmed." : "Suggested from this way's position.")
+                Text(Self.unconfirmedCaption(way))
                     .font(.caption).foregroundStyle(.secondary)
-                Button(way.role == nil ? "Confirm full range" : "Confirm") {
+                    .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 420, alignment: .leading)
+                Button(way.role == nil || way.rebuiltFromOutput != nil ? "Confirm full range" : "Confirm") {
                     model.confirmRole(way: way.id, speaker: speaker.id)
                 }
                 if let inherited = way.inheritedLowestSafeHz {
@@ -593,8 +598,18 @@ struct ProductionRoutingEditorView: View {
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 420, alignment: .leading)
                 }
+            } else if way.role == nil {
+                Text("Driver type not set.").font(.caption).foregroundStyle(.secondary)
             }
         }
+    }
+
+    static func unconfirmedCaption(_ way: RoutedWay) -> String {
+        if let old = way.rebuiltFromOutput {
+            return "This was the old \(old.displayName) output, so it may be a bare driver. Confirm full range only if "
+                + "it is a full-range speaker."
+        }
+        return way.role == nil ? "Driver type not confirmed." : "Suggested from this way's position."
     }
 
     /// E8 S16: the way's optional Linkwitz transform (f0, Q0 of the driver; fp, Qp of the target). Reflows like the

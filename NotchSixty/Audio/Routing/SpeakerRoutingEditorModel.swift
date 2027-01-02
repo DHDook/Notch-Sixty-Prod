@@ -63,6 +63,7 @@ final class SpeakerRoutingEditorModel: ObservableObject {
         let rate = context.sampleRate
         let existing = configuration.driverRoleErrors + configuration.boostErrors(sampleRate: rate)
         let added = (next.driverRoleErrors + next.boostErrors(sampleRate: rate)).filter { !existing.contains($0) }
+            + next.newBoostsBelowNormalLimit(over: configuration, sampleRate: rate)
         roleRefusal = added.first.map { "Not applied. " + Self.describe($0) }
         return !added.isEmpty
     }
@@ -1100,6 +1101,7 @@ extension SpeakerRoutingEditorModel {
                 "Removing the limit lets any bass reach this driver, and a tweeter or midrange can be destroyed by it.")
         }
         editWay(way, speaker: speaker) {
+            $0.ownsLowestSafeHz = hz != nil && ($0.inheritedLowestSafeHz != nil || $0.ownsLowestSafeHz == true) ? true : nil
             $0.lowestSafeHz = hz
             $0.inheritedLowestSafeHz = nil
         }

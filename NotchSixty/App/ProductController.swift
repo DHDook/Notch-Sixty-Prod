@@ -546,6 +546,7 @@ final class ProductController: @MainActor ObservableObject {
 
     /// E36 S13: what the engine, the driver switch and the holding tap know about separate drivers (note 14).
     private func installSeparateDriverRules() {
+        let aggregates = SeparateDriverAggregates()  // E36 S14 (G89)
         let uids: () -> Set<String> = { [weak self] in
             guard let self else { return [] }
             var found = audioEngine.separateDriverOutputUIDs.union(
@@ -555,9 +556,14 @@ final class ProductController: @MainActor ObservableObject {
                 found.formUnion(ActiveSpeakerFailsafe.separateDriverUIDs(
                     legacy: legacy, mode: state.bassManagement.physicalOutputMode))
             }
-            return ActiveSpeakerFailsafe.includingOpaqueOutputs(found, outputs: audioEngine.outputDevices)
+            return aggregates.adding(to: found, outputs: audioEngine.outputDevices)
         }
         audioEngine.transport.macOutputHold?.separateDriverUIDs = uids
+        aggregates.changed = { [weak self] in
+            guard let hold = self?.audioEngine.transport.macOutputHold else { return }
+            hold.startGuardNow()
+            Task { @MainActor in await hold.guardSeparateDrivers() }
+        }
         audioInputPath.coordinator?.separateDrivers = SeparateDriverHooks(
             uids: uids,
             crossoverUIDs: { [weak self] in
