@@ -169,7 +169,7 @@ enum ProductionUserGuideCatalog {
                     "first-sound",
                     "3. Make first sound deliberately",
                     [
-                        "Switch Processing on only after routing and system state look correct. Processing never starts merely because Notch Sixty launches or because Launch at Login is enabled.",
+                        "Switch Processing on only after routing and system state look correct. By default Notch Sixty opens with processing off. If you turn on Resume processing when Notch Sixty opens (Settings → General), it starts again at launch when it was running at your last quit and the same output device is connected, but not after a crash or force-quit. Launch at Login only opens the app.",
                         "Use familiar program material at a conservative level. Confirm that the expected device is producing sound and that Dashboard or Meters activity follows the program. Global Bypass provides a fast processed-versus-unprocessed check without discarding configuration.",
                         "After basic playback is stable, Meters → Dynamics can show true-peak and gain-structure evidence. Measured headroom (on that page) is optional: use a representative loud passage, not a quiet excerpt, and treat its result as an advisory reserve recommendation rather than a guarantee about every possible recording. The Equalizer page's EQ headroom counts only the EQ; Output headroom on the Dynamics page (Limiter) is the fullest estimate, per output, crossover outputs included. Measured headroom reads both outputs of a stereo session; it does not cover multichannel, crossover or headphone sessions. With Dynamic Gain Rider on, it counts the level ahead of the rider, so the advice is about the same with it on or off."
                     ]
@@ -186,7 +186,7 @@ enum ProductionUserGuideCatalog {
                     "optional-calibration",
                     "5. Add measurement and calibration only when useful",
                     [
-                        "The quickest route is Set up my system on the Dashboard: it walks through the output, speakers, microphone, levels, seats, measurement, bass, correction and a verified, saved profile. Speaker Calibration, Measurement Lab and Room Correction, now tabs of the System area, are optional next steps after ordinary playback works correctly. Use the measurement microphone and its calibration data when accuracy matters, and keep the documented microphone placement, routing and provenance with the evidence.",
+                        "The quickest route is Set up my system on the Dashboard: it walks through the output, speakers, microphone, levels, seats, measurement, bass, correction and a verified, saved profile. The Measure and Calibrate tabs under Speakers & Room are optional next steps after ordinary playback works correctly: Measure holds Measurement Lab, and Calibrate holds Speaker Calibration (Alignment) and Room Correction (Bass and correction). Use the measurement microphone and its calibration data when accuracy matters, and keep the documented microphone placement, routing and provenance with the evidence.",
                         "Preview measurement-derived changes before Apply, verify after Apply, and retain rollback where the workflow provides it. Software plausibility, confidence and CI results do not replace an acoustic verification or the separate physical hardware-acceptance process."
                     ]
                 ),
@@ -194,7 +194,7 @@ enum ProductionUserGuideCatalog {
                     "recovery-backup",
                     "6. Protect a good setup",
                     [
-                        "Settings → Backup & Restore can save a .n60backup before major system changes. Restored hardware identities that are unavailable on a different Mac remain Needs Mapping rather than being silently rebound.",
+                        "Settings → Data → Backup & Restore can save a .n60backup before major system changes. Restored hardware identities that are unavailable on a different Mac remain Needs Mapping rather than being silently rebound.",
                         "If a prior launch ended unexpectedly or repeated audio / plug-in starts fail, Safe Launch keeps audio idle and offers Open Normally, a temporary Plug-ins Bypassed launch, Restore Last Known Good and Copy Diagnostics. Recovery does not overwrite physical-acceptance authority.",
                         "Copy Diagnostics when troubleshooting or asking for support. Diagnostics are evidence about software/runtime state, not permission to deploy an unverified physical configuration."
                     ]
@@ -221,7 +221,7 @@ enum ProductionUserGuideCatalog {
                     "daily-controls",
                     "Daily controls",
                     [
-                        "Use the Dashboard for input and output selection, processing start/stop, software master volume, mute and Global Bypass. The Output picker chooses where you hear sound, and your Mac's own sound output moves with it (not while Follow macOS output is on, while the virtual driver is on, or with a separate programme source device). It works while audio plays: other apps are silenced, it fades out, moves and starts again on the new output, and goes back to the previous one, saying why, if the new one cannot start. If it cannot get back either, your Mac is kept silent until you press Start, choose No Output or quit. Picked while stopped, the Mac's output moves at the next Start. Correction stays with the Playback System, so check it after moving between speakers and headphones, and turn the volume down first. With the optional virtual audio driver installed, the Input picker switches between System capture and Virtual driver. The summary cards report the current state of the major processing families without requiring you to open each editor.",
+                        "Use the Dashboard for input and output selection, processing start/stop, software master volume, mute and Global Bypass. The Output picker chooses where you hear sound, and your Mac's own sound output moves with it (not while Follow macOS output is on, while the virtual driver is on, or with a separate program source device). It works while audio plays: other apps are silenced, it fades out, moves and starts again on the new output, and goes back to the previous one, saying why, if the new one cannot start. If it cannot get back either, your Mac is kept silent until you press Start, choose No Output or quit. Picked while stopped, the Mac's output moves at the next Start. Correction stays with the Playback System, so check it after moving between speakers and headphones, and turn the volume down first. With the optional virtual audio driver installed, the Input picker switches between System capture and Virtual driver. The summary cards report the current state of the major processing families without requiring you to open each editor.",
                         "The signature VU meters use RMS level referenced so that 0 VU corresponds to −18 dBFS. They are a monitoring aid, not a loudness standard or a substitute for true-peak protection."
                     ]
                 )
@@ -306,7 +306,7 @@ enum ProductionUserGuideCatalog {
                     [
                         "Dynamics processors react to signal level over time. Small changes in threshold, ratio and time constants can be more transparent than aggressive settings.",
                         "For the Pause Gate, Attack is the fade-out time and Release is the fade-in time. The interface keeps the conventional names while presenting fade-out before fade-in so the audible behavior is clear.",
-                        "Transients & Contrast is a transient shaper. Attacks raises (Punch) or turns down (Soften) the start of each note, and Contrast brings back the swell between loud and quiet passages; Punch and Contrast restore over-compressed masters. It is off until you turn it on, adds about 1 ms of latency, and works less well while the Compressor, Multiband Compressor, Dialogue Leveler or Gain Rider is on.",
+                        "Transients & Contrast is a transient shaper. Attacks raises (Punch) or turns down (Soften) the start of each note, and Contrast brings back the swell between loud and quiet passages; Punch and Contrast restore over-compressed masters. It is off until you turn it on. While on it adds about 120 ms of latency, included in the lip-sync delay. It is for music only, so it is off in Video mode and with the low-latency profile. It works less well while the Compressor, Multiband Compressor, Dialogue Leveler or Gain Rider is on.",
                         "Downward expander and noise gate: the Expander lowers what falls below its threshold, and its Preset menu offers Noise Gate (a hard gate with a short hold), Gentle Expansion (a subtle 1.5:1 lowering of quiet passages) and Hiss Reduction (a slow, shallow close that lowers hiss between notes). A preset writes the threshold, ratio, range, times, hold, knee, detector and sidechain filter; editing any of them marks the preset Custom.",
                         "The Compressor has a Downward and an Upward mode. Downward reduces what is above the threshold. Upward lifts what is below it toward the threshold at the ratio, up to Max Boost, and fades the lift out below the Floor so silence and noise are not raised. Each mode keeps its own settings. Mix blends the compressed signal with the untouched, latency-matched signal: parallel compression, sometimes called New York compression.",
                         "The true-peak limiter is the final protection stage for preventing peaks above its ceiling. Oversampling improves detection and non-linear processing around inter-sample peaks, but it should not create a material level change by itself."
@@ -569,7 +569,7 @@ enum ProductionUserGuideCatalog {
             title: "Room Correction",
             summary: "Multi-position measurement, target design, bounded correction and FIR deployment.",
             systemImage: "waveform.badge.magnifyingglass",
-            keywords: ["room correction", "target curve", "multi-seat", "FIR", "measurement", "averaging", "smoothing"],
+            keywords: ["room correction", "target curve", "multi-seat", "FIR", "measurement", "averaging", "smoothing", "level and timing", "timing only", "moving-mic average"],
             sections: [
                 section(
                     "workflow",
@@ -577,6 +577,22 @@ enum ProductionUserGuideCatalog {
                     [
                         "Measure named listening positions with a calibrated microphone, review measurement quality, select or import a target, choose the correction range and correction limits, then generate the correction filter.",
                         "Multi-position correction is intended to improve a listening region rather than over-fit one microphone point. Correction limits protect headroom and prevent the filter from trying to fill deep geometry-driven nulls."
+                    ]
+                ),
+                section(
+                    "correct",
+                    "What to correct",
+                    [
+                        "Level only corrects the tonal balance with a minimum-phase filter.",
+                        "Level and timing also corrects arrival over frequency, which adds delay. If the measurements or the speaker setup cannot support it, the design corrects level only and says why.",
+                        "Timing only keeps the tone of your own EQ and corrects only the arrival of each frequency. It needs at least three measured seats and an enabled speaker profile on the output. If it cannot be done, no design is made and the previous correction stays."
+                    ]
+                ),
+                section(
+                    "moving-mic",
+                    "Moving-mic average",
+                    [
+                        "Measure a Moving-Mic Average records Left and Right while you move the microphone around the listening area. Under Correction source, choose the saved pair to use it for level. Above the subwoofer crossover the design follows the average and below it the sweep positions; timing still comes from the sweeps. With no sweep positions and no subwoofer, the average covers the whole band and only Level only is possible."
                     ]
                 )
             ],
@@ -592,7 +608,7 @@ enum ProductionUserGuideCatalog {
                     "minimum-phase-fir",
                     "Minimum-phase FIR synthesis",
                     "L[k] = C_dB[k] · ln(10)/20;  c = IFFT{L};  c_min[n>0] = 2c[n] for n<N/2;  h = IFFT{exp(FFT{c_min})}",
-                    "Room Correction converts the desired dB correction to a log-magnitude spectrum, transforms it to the real cepstrum, keeps the causal minimum-phase cepstrum by doubling positive-time coefficients, exponentiates the resulting complex log spectrum, and transforms back to FIR taps. This is a causal minimum-phase design, not a symmetric linear-phase FIR; total playback latency is reported separately by the complete DSP path.",
+                    "A Level only design converts the desired dB correction to a log-magnitude spectrum, transforms it to the real cepstrum, keeps the causal minimum-phase cepstrum by doubling positive-time coefficients, exponentiates the resulting complex log spectrum, and transforms back to FIR taps. This is a causal minimum-phase design, not a symmetric linear-phase FIR; total playback latency is reported separately by the complete DSP path.",
                     .implementationRelationship
                 )
             ]
@@ -761,7 +777,7 @@ enum ProductionUserGuideCatalog {
                     "Application preferences",
                     [
                         "Volume-key step size changes Notch Sixty's software master-volume increment; it does not redefine the physical output device's hardware volume step.",
-                        "Launch at Login is optional and does not automatically start audio processing. System-audio and microphone permissions are requested only when the relevant workflows need them.",
+                        "Launch at Login is optional and only opens the app. Processing starts at launch only if Resume processing when Notch Sixty opens is also on. System-audio and microphone permissions are requested only when the relevant workflows need them.",
                         "Copy Diagnostics includes application/build identity, macOS, selected audio device/rate, preset/system state and DSP latency. It intentionally excludes captured audio and room-measurement samples."
                     ]
                 )

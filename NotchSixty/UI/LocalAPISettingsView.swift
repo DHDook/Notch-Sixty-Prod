@@ -45,7 +45,7 @@ struct LocalAPISettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
             Label(LocalAPISettingsContent.cardTitle, systemImage: "network").font(DesignType.sectionTitle.font)
-            Text("Lets scripts and other apps on this Mac read the status and use the same controls as Shortcuts. It needs a token, never reaches the network, and cannot turn on Quiet Zone or Room Treatment.")
+            Text("Lets scripts and other apps on this Mac read the status and use the same controls as Shortcuts. It needs a token, stays on this Mac unless you allow devices on this network below, and cannot turn on Quiet Zone or Room Treatment.")
                 .font(DesignType.caption.font)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
