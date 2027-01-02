@@ -589,7 +589,7 @@ struct ProductionRoutingEditorView: View {
                 Text(Self.unconfirmedCaption(way))
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 420, alignment: .leading)
-                Button(way.role == nil || way.rebuiltFromOutput != nil ? "Confirm full range" : "Confirm") {
+                Button(way.role == nil || (way.role == .fullRange && way.rebuiltFromOutput != nil) ? "Confirm full range" : "Confirm") {
                     model.confirmRole(way: way.id, speaker: speaker.id)
                 }
                 if let inherited = way.inheritedLowestSafeHz {
@@ -606,8 +606,8 @@ struct ProductionRoutingEditorView: View {
 
     static func unconfirmedCaption(_ way: RoutedWay) -> String {
         if let old = way.rebuiltFromOutput {
-            return "This was the old \(old.displayName) output, so it may be a bare driver. Confirm full range only if "
-                + "it is a full-range speaker."
+            return "This was the old \(old.displayName) output, so it may be a bare driver. Audio stays off until you "
+                + "name it: never pick Full range for a tweeter, midrange or woofer."
         }
         return way.role == nil ? "Driver type not confirmed." : "Suggested from this way's position."
     }

@@ -156,7 +156,8 @@ extension SpeakerSetupState {
         state.bass = .captured(engine.bassManagementConfiguration)
         state.outputDeviceProfile = .captured(engine.outputDeviceProfileConfiguration)
         let drivers = engine.speakerDriverProcessingConfiguration
-        state.driverProcessing = .captured(drivers.isNeutral ? nil : drivers)
+        // Left out when there is none, so a setup without old driver settings records as it did before.
+        if !drivers.isNeutral { state.driverProcessing = .captured(drivers) }
         var alignment: StereoBassAlignment?
         if let arrangement, case .success(let compiled) = SystemArrangementCompiler.compile(
             arrangement, preserving: engine.outputDeviceProfileConfiguration, allowsOutputGroups: true) {
@@ -179,7 +180,7 @@ extension SpeakerSetupState {
         arrangement = .captured(state.systemArrangement)
         routing = .captured(state.speakerRouting)
         bass = .captured(state.bassManagement)
-        driverProcessing = .captured(state.speakerDriverProcessing)
+        if let drivers = state.speakerDriverProcessing { driverProcessing = .captured(drivers) }
         outputDeviceProfile = .captured(state.outputDeviceProfile)
         roomCorrection = .captured(state.roomCorrection)
         roomCorrectionCalibration = .captured(state.roomCorrectionCalibration)

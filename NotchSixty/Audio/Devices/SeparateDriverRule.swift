@@ -177,6 +177,28 @@ struct SeparateDriversNeedDriverError: LocalizedError, CrossoverStartRefusal, Eq
     }
 }
 
+/// E36 S14 (G92): playback is refused, on every path, while a way rebuilt from an old Low, Mid or High output has no
+/// confirmed driver type. Until then it would play as a guessed full-range speaker.
+struct UnnamedRebuiltDriverError: LocalizedError, CrossoverStartRefusal, Equatable {
+    var driver: String
+    var errorDescription: String? {
+        "\(driver) was rebuilt from an old output and may be a bare driver. Name its driver on System > Speakers & Room,"
+            + " Speakers tab, before you play."
+    }
+}
+
+extension ActiveSpeakerFailsafe {
+    static func unnamedRebuiltDriver(in configuration: SpeakerRoutingConfiguration?) -> UnnamedRebuiltDriverError? {
+        guard let configuration, configuration.enabled else { return nil }
+        for speaker in configuration.speakers {
+            if let way = speaker.ways.first(where: { $0.rebuiltFromOutput != nil && $0.roleInferred == true }) {
+                return UnnamedRebuiltDriverError(driver: SpeakerSetupPlanner.driverName(speaker, way))
+            }
+        }
+        return nil
+    }
+}
+
 extension AudioIOEngine {
     /// The outputs that feed separate drivers in the current settings, each with why.
     var separateDriverOutputKinds: [String: SeparateDriverKind] {

@@ -319,6 +319,65 @@ enum SpeakerSetupPlanner {
 
     // MARK: Crossover kept
 
+    /// The outputs `target` would play without any way's filters.
+    private static func plainOutputs(_ target: SpeakerSetupState) -> Set<PhysicalOutputEndpoint> {
+        var plain = Set<PhysicalOutputEndpoint>()
+        if let new = enabledRouting(target) {
+            let newOwners = owners(new)
+            for entry in new.matrix where newOwners[entry.output] == nil { plain.insert(entry.output) }
+        } else if let profile = target.outputDeviceProfile.value ?? nil, profile.enabled {
+            profile.speakerAssignments.forEach { plain.insert($0.destination) }
+            profile.subwooferAssignments.forEach { plain.insert($0.destination) }
+        } else if let selected = target.selectedOutputUID.value ?? nil {
+            plain.insert(PhysicalOutputEndpoint(deviceUID: selected, channelIndex: 0))
+            plain.insert(PhysicalOutputEndpoint(deviceUID: selected, channelIndex: 1))
+        }
+        return plain
+    }
+
+    /// E36 S14: applying a Playback System may not leave a separately wired driver of what plays now without its filter.
+    /// Only speakers with separate drivers (`separateDriverKinds`) are judged, so a system with full-range speakers, with
+    /// or without subwoofers, can always be swapped for another. `legacy` is the old routing playing now, if any.
+    static func checkSeparateDriversKept(
+        from live: SpeakerRoutingConfiguration?, legacy: MultiOutputRoutingConfiguration?, mode: SpeakerCrossoverMode?,
+        target: SpeakerSetupState, targetLegacy: MultiOutputRoutingConfiguration?
+    ) throws {
+        let oldRoutes = targetLegacy?.enabled == true ? targetLegacy?.enabledRoutes ?? [] : []
+        if var wired = live, wired.enabled {
+            let subs = wired.speakers.filter { $0.source.kind != .program }
+            wired.speakers = wired.speakers.filter { speaker in
+                var alone = wired
+                alone.speakers = [speaker] + subs
+                let fed = ActiveSpeakerFailsafe.separateDriverUIDs(alone)
+                return speaker.source.kind == .program && speaker.ways.contains { fed.contains($0.endpoint.deviceUID) }
+            }
+            var from = SpeakerSetupState()
+            from.routing = .captured(wired)
+            if oldRoutes.isEmpty {
+                try checkCrossoverKept(from: from, target: target)
+            } else if let (speaker, way) = owners(wired).values.first(where: { _, way in
+                isFiltered(way) && oldRoutes.contains {
+                    $0.destination == way.endpoint && [.leftFullRange, .rightFullRange].contains($0.bus)
+                }
+            }) {
+                throw SpeakerSetupRefusal.crossoverLost(speaker: driverName(speaker, way))
+            }
+        }
+        guard let legacy, legacy.enabled else { return }
+        let separate = ActiveSpeakerFailsafe.separateDriverUIDs(legacy: legacy, mode: mode)
+        let plain = oldRoutes.isEmpty ? plainOutputs(target) : []
+        let newOwners = enabledRouting(target).map(owners) ?? [:]
+        for route in legacy.enabledRoutes where separate.contains(route.destination.deviceUID)
+            && ![.leftFullRange, .rightFullRange, .subMono].contains(route.bus) {
+            let opened = oldRoutes.isEmpty
+                ? plain.contains(route.destination) || newOwners[route.destination].map { !isFiltered($0.1) } == true
+                : oldRoutes.contains { $0.destination == route.destination && $0.bus != route.bus }
+            if opened {
+                throw SpeakerSetupRefusal.crossoverLost(speaker: route.name.isEmpty ? route.bus.displayName : route.name)
+            }
+        }
+    }
+
     /// A way is filtered when it has a high-pass (its own or an EQ high-pass section, as `effectiveHighPassHz` counts it)
     /// or a low-pass.
     private static func isFiltered(_ way: RoutedWay) -> Bool { way.effectiveHighPassHz != nil || way.lowPass != nil }
@@ -366,18 +425,7 @@ enum SpeakerSetupPlanner {
         guard let old = enabledRouting(from) else { return }
         let new = enabledRouting(target)
         let newOwners = new.map(owners) ?? [:]
-        var plain = Set<PhysicalOutputEndpoint>()
-        if let new {
-            for entry in new.matrix where newOwners[entry.output] == nil { plain.insert(entry.output) }
-        } else {
-            if let profile = target.outputDeviceProfile.value ?? nil, profile.enabled {
-                profile.speakerAssignments.forEach { plain.insert($0.destination) }
-                profile.subwooferAssignments.forEach { plain.insert($0.destination) }
-            } else if let selected = target.selectedOutputUID.value ?? nil {
-                plain.insert(PhysicalOutputEndpoint(deviceUID: selected, channelIndex: 0))
-                plain.insert(PhysicalOutputEndpoint(deviceUID: selected, channelIndex: 1))
-            }
-        }
+        let plain = plainOutputs(target)
         func lost(_ way: RoutedWay, needsHighPass: Bool) -> Bool {
             if plain.contains(way.endpoint) { return true }
             guard let kept = newOwners[way.endpoint]?.1 else { return false }

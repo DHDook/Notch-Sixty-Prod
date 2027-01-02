@@ -1812,6 +1812,7 @@ final class ProductProfileController: ObservableObject {
         rememberSystemVolume()  // E30 S5
         let previousID = selectedSystemProfileID
         do {
+            try requireSeparateDriversKept(by: profile.state)
             try applySystemState(profile.state, profileName: profile.name)
             selectedSystemProfileID = profile.id
             lastErrorDescription = nil
@@ -1959,6 +1960,7 @@ final class ProductProfileController: ObservableObject {
         state.associatedOutputUID = nil
         // E30 S5: Follow stored the outgoing volume before it moved the engine to this output.
         let previousID = selectedSystemProfileID
+        try requireSeparateDriversKept(by: state)
         try applySystemState(state, profileName: profile.name)
         selectedSystemProfileID = id
         lastErrorDescription = nil

@@ -147,6 +147,8 @@ final class SingleDeviceSetupFixtureTests: XCTestCase {
         let copy = app.profiles.saveCurrentSystemProfile(named: "Copy")
         steps.append(try record("saveAs", app, normalise))
 
+        // E36 S14: the switch is refused while the crossover plays on this DAC, so the engine lets go of it first.
+        app.engine.restoreSpeakerRoutingConfiguration(nil)
         XCTAssertEqual(app.profiles.selectSystemProfile(plain), .applied)
         steps.append(try record("switchToPlainSystem", app, normalise))
 
