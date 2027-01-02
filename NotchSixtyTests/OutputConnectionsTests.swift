@@ -205,6 +205,32 @@ final class OutputConnectionsTests: XCTestCase {
         XCTAssertTrue(model.connectionIssues.isEmpty)
     }
 
+    /// E36 S14 (G92): a lone old Low, Mid or High output is not taken for a full-range speaker until the user says so;
+    /// the highs beside an old subwoofer output still are.
+    func testARebuiltLoneBandIsUnconfirmedUntilNamedAndAMainsAndSubSplitIsNot() throws {
+        for bus: SpeakerOutputBus in [.leftLow, .leftMid, .leftHigh] {
+            for mainsSub in [false, true] {
+                var (routing, bass) = legacyRouting(mode: mainsSub)
+                bass.enabled = false
+                routing.routes[0].bus = bus
+                routing.routes[1].bus = .rightFullRange
+                let notice = try XCTUnwrap(LegacyRoutingNotice.make(
+                    routing: routing, bassManagement: bass, driverProcessing: nil, reason: "kept"))
+                let rebuilt = try notice.rebuiltSpeakers()
+                var configuration = SpeakerRoutingConfiguration(enabled: true, speakers: rebuilt.speakers)
+                let left = try XCTUnwrap(configuration.speakers.firstIndex { $0.ways[0].endpoint == ep("A", 0) })
+                let isMains = mainsSub && bus == .leftHigh
+                let kinds = ActiveSpeakerFailsafe.separateDriverKinds(configuration)
+                XCTAssertEqual(kinds["A"], isMains ? nil : .unconfirmed, "\(bus) \(mainsSub)")
+                XCTAssertEqual(configuration.speakers[left].ways[0].rebuiltFromOutput, isMains ? nil : bus)
+                XCTAssertEqual(rebuilt.notes.contains { $0.contains("Name its driver") }, !isMains, "\(rebuilt.notes)")
+
+                configuration.speakers[left].ways[0].confirmDriverType(as: .fullRange)
+                XCTAssertNil(ActiveSpeakerFailsafe.separateDriverKinds(configuration)["A"], "\(bus) \(mainsSub)")
+            }
+        }
+    }
+
     // MARK: G11
 
     func testRebuildCarriesEachWaysDriverSettingsAndNamesWhatItCannot() throws {

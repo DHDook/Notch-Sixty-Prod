@@ -95,6 +95,23 @@ extension ProductProfileController {
         return state.activeSpeakerRouting
     }
 
+    /// E36 S14: refuses a Playback System that would leave a separately wired driver of what plays now without its
+    /// filter. Asked before a switch the user or Follow starts, never before a rollback or the launch restore.
+    func requireSeparateDriversKept(by state: PlaybackSystemState) throws {
+        var target = SpeakerSetupState()
+        target.routing = .captured(state.activeSpeakerRouting)
+        target.outputDeviceProfile = .captured(state.outputDeviceProfile)
+        let associated = ignoresAssociatedOutput() ? nil : outputToSelect(state)
+        target.selectedOutputUID = .captured(associated ?? engine.routeConfiguration.selectedOutputUID)
+        // While the stored crossover is missing from the engine, the drivers are still wired for it.
+        let liveLegacy = engine.multiOutputRoutingConfiguration
+        let storedLegacy = storedCrossoverBlock == nil ? nil : selectedSystemProfile?.state.legacyCrossover
+        try SpeakerSetupPlanner.checkSeparateDriversKept(
+            from: speakerRoutingForEditing, legacy: liveLegacy?.enabled == true ? liveLegacy : storedLegacy,
+            mode: engine.bassManagementConfiguration.physicalOutputMode, target: target,
+            targetLegacy: state.outputRouting)
+    }
+
     /// The state to store on a Save As. While the stored crossover is missing, the engine holds neutral settings or
     /// another system's, so the copy is of what the selected system stores, whole: mixing the two could make a system the
     /// next launch drops (G67).

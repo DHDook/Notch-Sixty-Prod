@@ -69,7 +69,8 @@ extension AudioIOEngine {
     /// speakers. Resuming it checks again.
     func requireStoredCrossoverForStart() throws {
         let block: (any LocalizedError)? = transport.storedCrossoverBlock?()
-        guard let error = block ?? separateDriversRefusal(separateDriverOutputKinds) else { return }
+        guard let error = block ?? separateDriversRefusal(separateDriverOutputKinds)
+                ?? ActiveSpeakerFailsafe.unnamedRebuiltDriver(in: speakerRoutingConfiguration) else { return }
         setLastError(error.localizedDescription)
         throw error
     }

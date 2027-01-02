@@ -75,6 +75,9 @@
           "topology" : "linkwitzRiley24"
         }
       },
+      "driverProcessing" : {
+        "captured" : false
+      },
       "group" : {
         "captured" : true,
         "value" : null
@@ -299,6 +302,9 @@
           "subPolarityInverted" : false,
           "topology" : "linkwitzRiley24"
         }
+      },
+      "driverProcessing" : {
+        "captured" : false
       },
       "group" : {
         "captured" : true,
@@ -657,6 +663,9 @@
           "subPolarityInverted" : false,
           "topology" : "linkwitzRiley24"
         }
+      },
+      "driverProcessing" : {
+        "captured" : false
       },
       "group" : {
         "captured" : true,
@@ -1186,6 +1195,9 @@
           "topology" : "linkwitzRiley24"
         }
       },
+      "driverProcessing" : {
+        "captured" : false
+      },
       "group" : {
         "captured" : true,
         "value" : null
@@ -1713,6 +1725,9 @@
           "subPolarityInverted" : false,
           "topology" : "linkwitzRiley24"
         }
+      },
+      "driverProcessing" : {
+        "captured" : false
       },
       "group" : {
         "captured" : true,
@@ -2242,6 +2257,9 @@
           "topology" : "linkwitzRiley24"
         }
       },
+      "driverProcessing" : {
+        "captured" : false
+      },
       "group" : {
         "captured" : true,
         "value" : null
@@ -2770,6 +2788,9 @@
           "topology" : "linkwitzRiley24"
         }
       },
+      "driverProcessing" : {
+        "captured" : false
+      },
       "group" : {
         "captured" : true,
         "value" : null
@@ -3194,6 +3215,9 @@
           "topology" : "linkwitzRiley24"
         }
       },
+      "driverProcessing" : {
+        "captured" : false
+      },
       "group" : {
         "captured" : true,
         "value" : null
@@ -3502,6 +3526,9 @@
           "subPolarityInverted" : false,
           "topology" : "linkwitzRiley24"
         }
+      },
+      "driverProcessing" : {
+        "captured" : false
       },
       "group" : {
         "captured" : true,

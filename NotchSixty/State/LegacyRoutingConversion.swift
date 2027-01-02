@@ -81,7 +81,7 @@ enum LegacyRoutingConversion: Equatable, Sendable {
             way.inheritedLowestSafeHz = stored.inheritedLowestSafeHz
             return
         }
-        if let limit = stored?.lowestSafeHz { way.lowestSafeHz = limit }
+        if let limit = stored?.lowestSafeHz { (way.lowestSafeHz, way.ownsLowestSafeHz) = (limit, stored?.ownsLowestSafeHz) }
         guard let safe = way.effectiveLowestSafeHz, let highPass = way.highPass else { return }
         // Type 4 is a high-pass section: a tri-amped tweeter's upper corner.
         let corner = max(highPass.cornerHz, way.eq.filter { $0.type == 4 }.map(\.frequencyHz).max() ?? 0)

@@ -52,6 +52,10 @@ struct SystemSetupOutputStep: View {
                     }
                 }
                 if model.outputGroupsEnabled { groupSection }
+                if let warning = model.driverCoverageWarning {
+                    Label(warning, systemImage: "exclamationmark.triangle")
+                        .font(DesignType.label.font).fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }

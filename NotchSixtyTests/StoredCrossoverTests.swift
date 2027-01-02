@@ -184,13 +184,90 @@ final class StoredCrossoverTests: XCTestCase {
     func testASwitchAwayClearsTheCrossoverAndASwitchBackRestoresIt() throws {
         let app = try launch()
         let plain = try XCTUnwrap(app.profiles.selectedSystemProfileID)
+        try app.engine.selectOutput(uid: "other")  // E36 S14: the plain system plays on another device.
+        app.profiles.overwriteSelectedSystemProfile()
+        app.profiles.associateSelectedSystemWithCurrentOutput()
+        try app.engine.selectOutput(uid: "dac")
         let active = app.profiles.saveCurrentSystemProfile(named: "Active")
+        app.profiles.associateSelectedSystemWithCurrentOutput()
         try setCrossover(Self.active, in: app)
 
         XCTAssertEqual(app.profiles.selectSystemProfile(plain), .applied)
         XCTAssertNotEqual(app.engine.speakerRoutingConfiguration?.enabled, true, "the other system's crossover must go")
         XCTAssertEqual(app.profiles.selectSystemProfile(active), .applied)
         XCTAssertEqual(app.engine.speakerRoutingConfiguration, Self.active)
+    }
+
+    /// E36 S14: a system that would play full range on the outputs the crossover feeds now is refused whole, and so is
+    /// Follow's switch to it; nothing changes.
+    func testASystemThatWouldPlayASeparateDriverUnfilteredIsRefused() throws {
+        let app = try launch()
+        let plain = try XCTUnwrap(app.profiles.selectedSystemProfileID)
+        let active = app.profiles.saveCurrentSystemProfile(named: "Active")
+        try setCrossover(Self.active, in: app)
+
+        guard case .refused(let reason) = app.profiles.selectSystemProfile(plain) else { return XCTFail("must be refused") }
+        XCTAssertTrue(reason.contains("would play without its crossover"), reason)
+        XCTAssertThrowsError(try app.profiles.applyBoundSystem(plain)) { XCTAssertTrue($0 is SpeakerSetupRefusal, "\($0)") }
+        XCTAssertEqual(app.profiles.selectedSystemProfileID, active)
+        XCTAssertEqual(app.engine.speakerRoutingConfiguration, Self.active)
+    }
+
+    /// E36 S14: only separately wired drivers are judged. Full-range mains high-passed for a subwoofer can be swapped
+    /// for a plain system on the same device.
+    func testFullRangeSpeakersWithASubwooferDoNotBlockASystemSwitch() throws {
+        var target = SpeakerSetupState()
+        target.selectedOutputUID = .captured("dac")
+        var routing = Self.active
+        for index in routing.speakers.indices {
+            var way = routing.speakers[index].ways[routing.speakers[index].ways.count - 1]
+            (way.role, way.roleInferred) = (.fullRange, nil)
+            routing.speakers[index].ways = [way]
+        }
+        XCTAssertNoThrow(try SpeakerSetupPlanner.checkSeparateDriversKept(
+            from: routing, legacy: nil, mode: nil, target: target, targetLegacy: nil))
+        XCTAssertThrowsError(try SpeakerSetupPlanner.checkSeparateDriversKept(
+            from: Self.active, legacy: nil, mode: nil, target: target, targetLegacy: nil))
+    }
+
+    /// E36 S14: a switch asks nothing about a lower corner, a driver's own safe frequency is the floor; an old Mid or
+    /// High output needs a high-pass, and a rebuilt driver nobody named may not turn into a plain output.
+    func testASwitchMayNotWeakenAWiredDriversFilter() throws {
+        func kept(
+            _ live: SpeakerRoutingConfiguration?, legacy: MultiOutputRoutingConfiguration? = nil,
+            to routing: SpeakerRoutingConfiguration?
+        ) throws {
+            var target = SpeakerSetupState()
+            target.selectedOutputUID = .captured("dac")
+            target.routing = .captured(routing)
+            try SpeakerSetupPlanner.checkSeparateDriversKept(
+                from: live, legacy: legacy, mode: .biAmp, target: target, targetLegacy: nil)
+        }
+        func eachTweeter(_ change: (inout RoutedWay) -> Void) -> SpeakerRoutingConfiguration {
+            var routing = Self.active
+            for index in routing.speakers.indices {
+                change(&routing.speakers[index].ways[routing.speakers[index].ways.count - 1])
+            }
+            return routing
+        }
+        XCTAssertNoThrow(try kept(Self.active, to: eachTweeter { $0.highPass?.cornerHz = 1_800 }))
+        XCTAssertThrowsError(try kept(Self.active, to: eachTweeter {
+            $0.role = .fullRange
+            $0.highPass?.cornerHz = 80
+        }), "mains high-passed for a subwoofer on a tweeter's output")
+
+        let (_, legacy) = legacyTwoWay()
+        let lowPassed = eachTweeter { ($0.highPass, $0.lowPass) = (nil, Self.active.speakers[0].ways[0].lowPass) }
+        XCTAssertThrowsError(try kept(nil, legacy: legacy, to: lowPassed), "a low-pass sends a tweeter the bass")
+
+        var rebuilt = Self.active
+        for index in rebuilt.speakers.indices {
+            var way = rebuilt.speakers[index].ways[0]
+            (way.highPass, way.lowPass) = (nil, nil)
+            (way.role, way.roleInferred, way.rebuiltFromOutput) = (.woofer, true, .leftLow)
+            rebuilt.speakers[index].ways = [way]
+        }
+        XCTAssertThrowsError(try kept(rebuilt, to: nil))
     }
 
     func testSaveAndSaveAsKeepTheCrossoverAndTheEditedMarkComparesIt() throws {
@@ -439,6 +516,7 @@ final class StoredCrossoverTests: XCTestCase {
     func testARefusedSwitchWhilePlayingPutsTheOldCrossoverBack() throws {
         DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try launch()
+        try setCrossover(Self.routing(crossover: 3_000), in: app)  // E36 S14: the target keeps a crossover.
         let badID = app.profiles.saveCurrentSystemProfile(named: "Bad")
         // Valid to store, refused by the engine: a subwoofer gain far out of range.
         var archive = try JSONSerialization.jsonObject(
@@ -488,6 +566,16 @@ final class StoredCrossoverTests: XCTestCase {
     func testAnUnconvertedOldCrossoverIsKeptAndBlocksAsBefore() throws {
         let app = try launch()
         let plain = try XCTUnwrap(app.profiles.selectedSystemProfileID)
+        // E36 S14: the other system holds a crossover, as one without would not be applied over the old drivers.
+        // Its channels follow the old outputs (lows on 1 and 2, highs on 3 and 4).
+        func ep(_ channel: UInt32) -> PhysicalOutputEndpoint {
+            PhysicalOutputEndpoint(deviceUID: "dac", channelIndex: channel)
+        }
+        let matching = try XCTUnwrap(SpeakerRoutingTemplate.twoWay.build(
+            mains: [.init(lane: 0, name: "Left", endpoints: [ep(0), ep(2)]),
+                    .init(lane: 1, name: "Right", endpoints: [ep(1), ep(3)])],
+            crossoverHz: [2_000]))
+        try setCrossover(matching, in: app)
         let legacyID = app.profiles.saveCurrentSystemProfile(named: "Legacy")
         var bass = BassManagementConfiguration()
         bass.enabled = false  // refused: the old routing needs bass management
@@ -506,12 +594,11 @@ final class StoredCrossoverTests: XCTestCase {
 
         // A system with a crossover, then the old one, then back: each leaves nothing of the other.
         XCTAssertEqual(second.profiles.selectSystemProfile(plain), .applied)
-        try setCrossover(Self.active, in: second)
         XCTAssertEqual(second.profiles.selectSystemProfile(legacyID), .applied)
         XCTAssertNil(second.engine.speakerRoutingConfiguration)
         XCTAssertEqual(second.profiles.selectSystemProfile(plain), .applied)
         XCTAssertNotEqual(second.engine.multiOutputRoutingConfiguration?.enabled, true)
-        XCTAssertEqual(second.engine.speakerRoutingConfiguration, Self.active)
+        XCTAssertEqual(second.engine.speakerRoutingConfiguration, matching)
     }
 
     // MARK: Snapshots and backup
@@ -1317,6 +1404,84 @@ extension StoredCrossoverTests {
         XCTAssertNil(LegacyRoutingConversion.refusal(of: try XCTUnwrap(third.profiles.selectedSystemProfile?.state)))
     }
 
+    /// E36 S14 (G92): the production rebuild of lone old Low outputs, with the old crossover gone, is refused on
+    /// normal capture, also after a relaunch, until the editor's Confirm names each driver full range.
+    func testARebuiltLoneLowOutputIsRefusedOnCaptureUntilConfirmed() throws {
+        try requireGraduated(.multiDAC)
+        let first = try launch()
+        var (bass, legacy) = legacyTwoWay()
+        bass.physicalOutputMode = nil
+        legacy.routes.removeAll { $0.bus == .leftHigh || $0.bus == .rightHigh }
+        try first.engine.replaceBassManagementConfiguration(bass)
+        try first.engine.replaceMultiOutputRoutingConfiguration(legacy)
+        first.profiles.overwriteSelectedSystemProfile()
+
+        let second = try launch()
+        let page = pageModel(second)
+        page.rebuildFromLegacyRouting()
+        XCTAssertNil(page.errorText)
+        XCTAssertThrowsError(try second.engine.start()) { XCTAssertTrue($0 is SeparateDriversNeedDriverError, "\($0)") }
+
+        let third = try launch()
+        XCTAssertThrowsError(try third.engine.start()) { XCTAssertTrue($0 is SeparateDriversNeedDriverError, "\($0)") }
+        DriverPathForTests.engage()  // The driver path does not make a guess into a full-range speaker.
+        XCTAssertThrowsError(try third.engine.start()) { XCTAssertTrue($0 is UnnamedRebuiltDriverError, "\($0)") }
+        DriverPathForTests.release()
+        let editor = SpeakerRoutingEditorModel(
+            configuration: try XCTUnwrap(third.engine.speakerRoutingConfiguration),
+            context: SpeakerRoutingContext(programLanes: 2, subwoofers: 0, sampleRate: 48_000, enforceDriverRoles: true))
+        for speaker in editor.configuration.speakers {
+            editor.confirmRole(way: speaker.ways[0].id, speaker: speaker.id)
+            XCTAssertNil(editor.roleRefusal)
+        }
+        try third.profiles.replaceSelectedSystemSpeakerRouting(editor.configuration)
+        try third.engine.start()
+        third.engine.stop()
+        try launch().engine.start()
+    }
+
+    /// E36 S14 (G84): an old routing turned off before it could convert leaves its crossover mode and driver settings,
+    /// which refuse a routed start. Saving a new speaker setup removes them, from either place that saves one.
+    func testANewSpeakerSetupRemovesWhatATurnedOffOldRoutingLeft() throws {
+        DriverPathForTests.engage()
+        try requireGraduated(.multiDAC)
+        for fromEditor in [true, false] {
+            try? FileManager.default.removeItem(at: root.appendingPathComponent("profiles.json"))
+            let first = try launch()
+            try storeOldSystem(first, bassOn: false)
+            var off = try XCTUnwrap(first.engine.multiOutputRoutingConfiguration)
+            off.enabled = false
+            try first.profiles.replaceSelectedSystemOutputRouting(off)
+
+            let second = try launch()
+            XCTAssertNotNil(second.engine.bassManagementConfiguration.physicalOutputMode)
+            XCTAssertFalse(second.engine.speakerDriverProcessingConfiguration.isNeutral)
+            let before = SpeakerSetupState.capture(engine: second.engine, profiles: second.profiles)
+            let drivers = second.engine.speakerDriverProcessingConfiguration
+            if fromEditor {
+                try second.profiles.replaceSelectedSystemSpeakerRouting(Self.active)
+            } else {
+                var target = SpeakerSetupState()
+                target.routing = .captured(Self.active)
+                try second.profiles.changeSetup(target)
+            }
+            XCTAssertNil(second.engine.bassManagementConfiguration.physicalOutputMode, "editor \(fromEditor)")
+            XCTAssertTrue(second.engine.speakerDriverProcessingConfiguration.isNeutral, "editor \(fromEditor)")
+            try second.engine.start()
+            second.engine.stop()
+            let third = try launch()
+            XCTAssertNil(third.profiles.selectedSystemProfile?.state.speakerDriverProcessing)
+            XCTAssertNil(third.profiles.selectedSystemProfile?.state.bassManagement.physicalOutputMode)
+            try third.engine.start()
+            third.engine.stop()
+            guard !fromEditor else { continue }
+            // Going back (a setup Cancel) brings the old driver settings with the old setup.
+            try second.profiles.changeSetup(before, intent: .restore)
+            XCTAssertEqual(second.engine.speakerDriverProcessingConfiguration, drivers)
+            XCTAssertEqual(second.profiles.selectedSystemProfile?.state.speakerDriverProcessing, drivers)
+        }
+    }
+
     func testARebuildThatCannotKeepALimiterSaysSoAndChangesNothing() throws {
         try requireGraduated(.multiDAC)
         let first = try launch()
@@ -1367,8 +1532,9 @@ extension StoredCrossoverTests {
         XCTAssertEqual(third.engine.lifecycleState, .running)
     }
 
-    /// A system turned off before the old settings went with it: its driver limits are not silently left out.
-    func testLeftoverDriverSettingsStillRefuseARoutedStart() throws {
+    /// A system turned off before the old settings went with it: its driver limits are not silently left out of a
+    /// routed start, and saving a new speaker setup removes them (E36 G84).
+    func testLeftoverDriverSettingsRefuseARoutedStartUntilASetupIsSaved() throws {
         DriverPathForTests.engage()  // E36 S13: separate drivers play only on the driver path.
         let app = try launch()
         try storeOldSystem(app, limiter: -25)
@@ -1376,8 +1542,13 @@ extension StoredCrossoverTests {
         off.enabled = false
         try app.profiles.replaceSelectedSystemOutputRouting(off)
         try switchBassOff(app)
-        try setCrossover(Self.active, in: app)
+        try app.engine.replaceSpeakerRoutingConfiguration(Self.active)
         XCTAssertThrowsError(try app.engine.start()) { XCTAssertTrue($0 is LiveNChannelTransportError, "\($0)") }
+        app.engine.stop()
+        try app.engine.replaceSpeakerRoutingConfiguration(nil)
+        try setCrossover(Self.active, in: app)
+        XCTAssertTrue(app.engine.speakerDriverProcessingConfiguration.isNeutral)
+        try app.engine.start()
     }
 
     func testAFailedTurnOffChangesNothing() throws {

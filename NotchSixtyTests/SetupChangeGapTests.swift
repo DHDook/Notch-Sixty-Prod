@@ -286,7 +286,14 @@ final class SetupChangeGapTests: XCTestCase {
         _ = app.profiles.saveCurrentSystemProfile(named: "Active")
         let other = try XCTUnwrap(app.profiles.selectedSystemProfileID)
         try app.profiles.replaceSelectedSystemSpeakerRouting(Self.active)
+        // E36 S14: a switch would not drop the live crossover, so `other` takes it back once `one` is selected.
+        let wired = try XCTUnwrap(app.profiles.selectedSystemProfile?.state)
+        try app.profiles.replaceSelectedSystemSpeakerRouting(passive, lowerHighPass: .confirmed)
         XCTAssertEqual(app.profiles.selectSystemProfile(one), .applied)
+        var backup = app.profiles.makeBackupSnapshot()
+        let index = try XCTUnwrap(backup.systemProfiles.firstIndex { $0.id == other })
+        backup.systemProfiles[index].state = wired
+        _ = try app.profiles.restoreBackupSnapshot(backup, availableOutputUIDs: ["dac", "other", "third"])
         try app.engine.start()
         XCTAssertFalse(app.volume.isSilent(70))
         var silent: [Bool] = []
@@ -1029,7 +1036,10 @@ final class SetupChangeGapTests: XCTestCase {
                 app.engine.setOutputGroup(gone.outputGroup)
                 try app.profiles.replaceSelectedSystemSpeakerRouting(gone)
                 try app.profiles.replaceSelectedSystemGroupCalibration(routing: gone, roomCorrection: Self.room(-6))
-                if playing { try app.engine.start() }
+                // E36 S14: a system without the crossover is not applied over it; the user removes it first.
+                if !nextIsGroup { try app.profiles.replaceSelectedSystemSpeakerRouting(nil, lowerHighPass: .confirmed) }
+                // This rig builds routed sessions only, so nothing plays once the crossover is removed.
+                if playing && nextIsGroup { try app.engine.start() }
                 app.engine.transport.setupChangeRestart = {}
                 defer { app.engine.transport.setupChangeRestart = nil }
 
@@ -1196,6 +1206,7 @@ final class SetupChangeGapTests: XCTestCase {
         })
         var backup = app.profiles.makeBackupSnapshot()
         backup.systemProfiles[0].state.outputRouting = legacy
+        try app.profiles.replaceSelectedSystemSpeakerRouting(nil, lowerHighPass: .confirmed)  // E36 S14
         _ = try app.profiles.restoreBackupSnapshot(backup, availableOutputUIDs: ["dac", "other", "third"])
         XCTAssertEqual(app.profiles.selectSystemProfile(backup.systemProfiles[0].id), .applied)  // a restore only stores
         XCTAssertEqual(app.engine.multiOutputRoutingConfiguration, legacy)

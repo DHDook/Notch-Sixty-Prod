@@ -215,7 +215,14 @@ extension ProductProfileController {
         // Another correction ends a strength change that still designs, so the strength from before it stays (E30 G43).
         if target.roomCorrection != from.roomCorrection { stored.correctionStrength = settledCorrectionStrength }
         // Only what the change touches is written, so a part another page owns can never be reset on the way.
+        // E36 S14 (G84): the old routing's driver settings go with its crossover mode (the planner drops that).
+        let dropsOldDriverSettings = intent != .restore && !facts.legacyRoutingOn
+            && SpeakerSetupPlanner.savesSpeakerSetup(from: from, target: target)
         func merge(into state: inout PlaybackSystemState, _ asked: SpeakerSetupState?) {
+            if dropsOldDriverSettings { state.speakerDriverProcessing = nil }
+            if intent == .restore, let drivers = target.driverProcessing.value ?? nil {
+                state.speakerDriverProcessing = drivers
+            }
             if target.arrangement != from.arrangement || asked?.arrangement.isCaptured == true {
                 state.systemArrangement = target.arrangement.value ?? nil
             }

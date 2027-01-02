@@ -296,6 +296,10 @@ struct PlayedLevels {
         moved.linkwitz = way.linkwitz
         moved.linearisation = way.linearisation
         moved.importedFIR = way.importedFIR
+        // E36 S14 (G92): a rebuilt driver nobody named stays unnamed, whatever type the new layout gives its way.
+        if isWholeSpeaker, way.rebuiltFromOutput != nil {
+            (moved.rebuiltFromOutput, moved.roleInferred) = (way.rebuiltFromOutput, true)
+        }
         guard isWholeSpeaker, moved.highPass == nil, moved.lowPass == nil else { return }
         moved.highPass = way.highPass
         moved.lowPass = way.lowPass
@@ -303,6 +307,7 @@ struct PlayedLevels {
         if moved.role == nil {
             (moved.role, moved.roleInferred, moved.lowestSafeHz, moved.inheritedLowestSafeHz)
                 = (way.role, way.roleInferred, way.lowestSafeHz, way.inheritedLowestSafeHz)
+            moved.ownsLowestSafeHz = way.ownsLowestSafeHz
         }
     }
 

@@ -186,7 +186,8 @@ extension AudioIOEngine {
            current.subwooferSourceCount == configuration.subwooferSourceCount,
            current.programLayout == configuration.programLayout,
            // E36 S13: an edit that makes a separate driver rebuilds instead, and the build refuses it on capture.
-           separateDriversRefusal(ActiveSpeakerFailsafe.separateDriverKinds(configuration)) == nil {
+           separateDriversRefusal(ActiveSpeakerFailsafe.separateDriverKinds(configuration)) == nil,
+           ActiveSpeakerFailsafe.unnamedRebuiltDriver(in: configuration) == nil {
             try republishLiveGraph(currentLiveGraphInputs, routing: configuration)
             transport.setSpeakerRoutingConfiguration(configuration)
             clearLastErrorUnlessHeld()
