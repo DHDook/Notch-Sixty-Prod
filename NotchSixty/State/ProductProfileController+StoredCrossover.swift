@@ -103,8 +103,11 @@ extension ProductProfileController {
         target.outputDeviceProfile = .captured(state.outputDeviceProfile)
         let associated = ignoresAssociatedOutput() ? nil : outputToSelect(state)
         target.selectedOutputUID = .captured(associated ?? engine.routeConfiguration.selectedOutputUID)
+        // While the stored crossover is missing from the engine, the drivers are still wired for it.
+        let liveLegacy = engine.multiOutputRoutingConfiguration
+        let storedLegacy = storedCrossoverBlock == nil ? nil : selectedSystemProfile?.state.legacyCrossover
         try SpeakerSetupPlanner.checkSeparateDriversKept(
-            from: engine.speakerRoutingConfiguration, legacy: engine.multiOutputRoutingConfiguration,
+            from: speakerRoutingForEditing, legacy: liveLegacy?.enabled == true ? liveLegacy : storedLegacy,
             mode: engine.bassManagementConfiguration.physicalOutputMode, target: target,
             targetLegacy: state.outputRouting)
     }

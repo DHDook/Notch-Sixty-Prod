@@ -800,6 +800,14 @@ extension SpeakerRoutingMigrationTests {
         XCTAssertEqual(strict.configuration.speakers[0].ways.last?.effectiveLowestSafeHz, 3_000)
     }
 
+    /// E36 S14 (G88): a figure entered for a guessed midrange is no tweeter's figure.
+    func testAFigureLooserThanAnotherTypesLimitIsDroppedWhenThatTypeIsNamed() throws {
+        var way = try XCTUnwrap(try convertedLowTweeter().routing.speakers[0].ways.last)
+        (way.role, way.lowestSafeHz, way.inheritedLowestSafeHz, way.ownsLowestSafeHz) = (.midrange, 250, nil, true)
+        way.confirmDriverType(as: .tweeter)
+        XCTAssertEqual(way.effectiveLowestSafeHz, DriverRole.tweeter.defaultLowestSafeHz)
+    }
+
     /// E36 S14 (G88): a stored copy that has a figure and no type keeps the figure, even one below the inferred type's.
     func testAStoredFigureWithNoTypeAppliesUnderTheInferredType() throws {
         var state = oldState(.biAmp, .linkwitzRiley24, rate: 48_000, limiter: nil, severalDACs: false)
@@ -837,6 +845,8 @@ extension SpeakerRoutingMigrationTests {
         XCTAssertNil(model.roleRefusal)
         model.editWay(id, speaker: speaker) { $0.eq[index].gainDB = 2 }
         XCTAssertNil(model.roleRefusal, "a smaller boost is no new boost")
+        model.editWay(id, speaker: speaker) { $0.eq[index].frequencyHz = 1_000 }
+        XCTAssertNil(model.roleRefusal, "the same boost moved towards the limit is no new boost")
         model.editWay(id, speaker: speaker) { $0.eq[index].gainDB = 6 }
         XCTAssertNotNil(model.roleRefusal, "a larger one is")
         model.editWay(id, speaker: speaker) { $0.eq.append(RoutingEQSection(type: 0, frequencyHz: 1_100, gainDB: 3, q: 6)) }

@@ -353,11 +353,25 @@ enum SpeakerSetupPlanner {
             }
             var from = SpeakerSetupState()
             from.routing = .captured(wired)
+            // A switch asks no question about a lower corner. A system set up for the same driver type keeps its own
+            // corner; one that takes the output for something else may not go below this driver's safe frequency.
+            let newOwners = enabledRouting(target).map(owners) ?? [:]
+            if let (speaker, way) = owners(wired).values.first(where: { _, way in
+                guard let safe = way.effectiveLowestSafeHz, let new = newOwners[way.endpoint]?.1, new.role != way.role,
+                      let corner = new.effectiveHighPassHz else { return false }
+                return way.effectiveHighPassHz != nil && corner < safe
+            }) {
+                throw SpeakerSetupRefusal.crossoverLost(speaker: driverName(speaker, way))
+            }
             if oldRoutes.isEmpty {
                 try checkCrossoverKept(from: from, target: target)
             } else if let (speaker, way) = owners(wired).values.first(where: { _, way in
-                isFiltered(way) && oldRoutes.contains {
-                    $0.destination == way.endpoint && [.leftFullRange, .rightFullRange].contains($0.bus)
+                // A high-passed driver may only take a mid or high output; a low-passed one anything but full range.
+                let allowed: [SpeakerOutputBus] = way.effectiveHighPassHz != nil
+                    ? [.leftMid, .rightMid, .leftHigh, .rightHigh]
+                    : [.leftLow, .rightLow, .leftMid, .rightMid, .leftHigh, .rightHigh, .subMono]
+                return isFiltered(way) && oldRoutes.contains {
+                    $0.destination == way.endpoint && !allowed.contains($0.bus)
                 }
             }) {
                 throw SpeakerSetupRefusal.crossoverLost(speaker: driverName(speaker, way))
@@ -369,8 +383,12 @@ enum SpeakerSetupPlanner {
         let newOwners = enabledRouting(target).map(owners) ?? [:]
         for route in legacy.enabledRoutes where separate.contains(route.destination.deviceUID)
             && ![.leftFullRange, .rightFullRange, .subMono].contains(route.bus) {
+            // A midrange or tweeter output needs a high-pass; a low-pass alone would send it the bass.
+            let isLow = route.bus == .leftLow || route.bus == .rightLow
             let opened = oldRoutes.isEmpty
-                ? plain.contains(route.destination) || newOwners[route.destination].map { !isFiltered($0.1) } == true
+                ? plain.contains(route.destination) || newOwners[route.destination].map {
+                    isLow ? !isFiltered($0.1) : $0.1.effectiveHighPassHz == nil
+                } == true
                 : oldRoutes.contains { $0.destination == route.destination && $0.bus != route.bus }
             if opened {
                 throw SpeakerSetupRefusal.crossoverLost(speaker: route.name.isEmpty ? route.bus.displayName : route.name)
@@ -426,6 +444,12 @@ enum SpeakerSetupPlanner {
         let new = enabledRouting(target)
         let newOwners = new.map(owners) ?? [:]
         let plain = plainOutputs(target)
+        // E36 S14 (G92): a rebuilt driver nobody named has no filter to lose, and may still be a bare driver.
+        if let (speaker, way) = owners(old).values.first(where: { _, way in
+            way.rebuiltFromOutput != nil && way.roleInferred == true && plain.contains(way.endpoint)
+        }) {
+            throw SpeakerSetupRefusal.crossoverLost(speaker: driverName(speaker, way))
+        }
         func lost(_ way: RoutedWay, needsHighPass: Bool) -> Bool {
             if plain.contains(way.endpoint) { return true }
             guard let kept = newOwners[way.endpoint]?.1 else { return false }

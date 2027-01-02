@@ -149,11 +149,15 @@ extension SpeakerRoutingConfiguration {
                 RoutingBoostGuard.boostBelowSafe(way, safeHz: safe, sampleRate: sampleRate).map { ($0.gainDB, $0.hz) }
             }
             // Each added band alone, so a second boost cannot hide under a larger one the way already has.
-            let added = way.eq.filter { !earlier.eq.contains($0) }.compactMap { section -> (gainDB: Double, hz: Double)? in
+            let added = way.eq.enumerated().filter { !earlier.eq.contains($0.element) }.compactMap {
+                index, section -> (gainDB: Double, hz: Double)? in
                 var alone = way
                 (alone.eq, alone.linkwitz) = ([section], nil)
                 var replaced = alone
-                replaced.eq = earlier.eq.filter { $0.type == section.type && $0.frequencyHz == section.frequencyHz }
+                // With no band added or removed, the one in the same place is what this one was edited from.
+                replaced.eq = way.eq.count == earlier.eq.count && earlier.eq[index].type == section.type
+                    ? [earlier.eq[index]]
+                    : earlier.eq.filter { $0.type == section.type && $0.frequencyHz == section.frequencyHz }
                 guard let now = boost(alone), now.gainDB > (boost(replaced)?.gainDB ?? 0) else { return nil }
                 return now
             }.first

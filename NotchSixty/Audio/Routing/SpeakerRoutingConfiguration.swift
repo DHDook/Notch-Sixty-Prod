@@ -151,7 +151,7 @@ struct RoutedWay: Identifiable, Codable, Equatable, Sendable {
     /// guess the way cannot carry, so it is not taken for full range until the user names it. Additive.
     var rebuiltFromOutput: SpeakerOutputBus?
     /// E36 S14 (G88): the user entered the lowest safe frequency of a converted driver before naming its type, so it is
-    /// this driver's figure and a type pick keeps it. Additive.
+    /// this driver's figure and picking that type, or one with a looser limit, keeps it. Additive.
     var ownsLowestSafeHz: Bool?
     /// E8 S13: the long-term power limit; nil means none.
     var powerLimit: RoutingPowerLimit?
@@ -174,7 +174,9 @@ struct RoutedWay: Identifiable, Codable, Equatable, Sendable {
     /// converted driver. That inherited corner never outlives this.
     mutating func confirmDriverType(as role: DriverRole) {
         let stricter = (lowestSafeHz ?? 0) >= (role.defaultLowestSafeHz ?? 0)
-        let keeps = ownsLowestSafeHz == true || (inheritedLowestSafeHz != nil && stricter)
+        // A figure entered under another type's guess is kept only if it is no looser than the picked type's limit.
+        let keeps = (ownsLowestSafeHz == true && (self.role == role || stricter))
+            || (inheritedLowestSafeHz != nil && stricter)
         if self.role != role && !keeps { lowestSafeHz = nil }
         self.role = role
         roleInferred = nil

@@ -230,6 +230,46 @@ final class StoredCrossoverTests: XCTestCase {
             from: Self.active, legacy: nil, mode: nil, target: target, targetLegacy: nil))
     }
 
+    /// E36 S14: a switch asks nothing about a lower corner, a driver's own safe frequency is the floor; an old Mid or
+    /// High output needs a high-pass, and a rebuilt driver nobody named may not turn into a plain output.
+    func testASwitchMayNotWeakenAWiredDriversFilter() throws {
+        func kept(
+            _ live: SpeakerRoutingConfiguration?, legacy: MultiOutputRoutingConfiguration? = nil,
+            to routing: SpeakerRoutingConfiguration?
+        ) throws {
+            var target = SpeakerSetupState()
+            target.selectedOutputUID = .captured("dac")
+            target.routing = .captured(routing)
+            try SpeakerSetupPlanner.checkSeparateDriversKept(
+                from: live, legacy: legacy, mode: .biAmp, target: target, targetLegacy: nil)
+        }
+        func eachTweeter(_ change: (inout RoutedWay) -> Void) -> SpeakerRoutingConfiguration {
+            var routing = Self.active
+            for index in routing.speakers.indices {
+                change(&routing.speakers[index].ways[routing.speakers[index].ways.count - 1])
+            }
+            return routing
+        }
+        XCTAssertNoThrow(try kept(Self.active, to: eachTweeter { $0.highPass?.cornerHz = 1_800 }))
+        XCTAssertThrowsError(try kept(Self.active, to: eachTweeter {
+            $0.role = .fullRange
+            $0.highPass?.cornerHz = 80
+        }), "mains high-passed for a subwoofer on a tweeter's output")
+
+        let (_, legacy) = legacyTwoWay()
+        let lowPassed = eachTweeter { ($0.highPass, $0.lowPass) = (nil, Self.active.speakers[0].ways[0].lowPass) }
+        XCTAssertThrowsError(try kept(nil, legacy: legacy, to: lowPassed), "a low-pass sends a tweeter the bass")
+
+        var rebuilt = Self.active
+        for index in rebuilt.speakers.indices {
+            var way = rebuilt.speakers[index].ways[0]
+            (way.highPass, way.lowPass) = (nil, nil)
+            (way.role, way.roleInferred, way.rebuiltFromOutput) = (.woofer, true, .leftLow)
+            rebuilt.speakers[index].ways = [way]
+        }
+        XCTAssertThrowsError(try kept(rebuilt, to: nil))
+    }
+
     func testSaveAndSaveAsKeepTheCrossoverAndTheEditedMarkComparesIt() throws {
         let app = try launch()
         XCTAssertFalse(app.profiles.selectedSystemProfileIsDirty)
@@ -527,7 +567,15 @@ final class StoredCrossoverTests: XCTestCase {
         let app = try launch()
         let plain = try XCTUnwrap(app.profiles.selectedSystemProfileID)
         // E36 S14: the other system holds a crossover, as one without would not be applied over the old drivers.
-        try setCrossover(Self.active, in: app)
+        // Its channels follow the old outputs (lows on 1 and 2, highs on 3 and 4).
+        func ep(_ channel: UInt32) -> PhysicalOutputEndpoint {
+            PhysicalOutputEndpoint(deviceUID: "dac", channelIndex: channel)
+        }
+        let matching = try XCTUnwrap(SpeakerRoutingTemplate.twoWay.build(
+            mains: [.init(lane: 0, name: "Left", endpoints: [ep(0), ep(2)]),
+                    .init(lane: 1, name: "Right", endpoints: [ep(1), ep(3)])],
+            crossoverHz: [2_000]))
+        try setCrossover(matching, in: app)
         let legacyID = app.profiles.saveCurrentSystemProfile(named: "Legacy")
         var bass = BassManagementConfiguration()
         bass.enabled = false  // refused: the old routing needs bass management
@@ -550,7 +598,7 @@ final class StoredCrossoverTests: XCTestCase {
         XCTAssertNil(second.engine.speakerRoutingConfiguration)
         XCTAssertEqual(second.profiles.selectSystemProfile(plain), .applied)
         XCTAssertNotEqual(second.engine.multiOutputRoutingConfiguration?.enabled, true)
-        XCTAssertEqual(second.engine.speakerRoutingConfiguration, Self.active)
+        XCTAssertEqual(second.engine.speakerRoutingConfiguration, matching)
     }
 
     // MARK: Snapshots and backup
